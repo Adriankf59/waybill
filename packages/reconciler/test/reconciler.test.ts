@@ -5,6 +5,7 @@ import { test } from "node:test";
 
 import type { Invoice, Position, RawEvent, Settlement, Transfer } from "../../sdk/src/index.ts";
 import { decide } from "../src/decide.ts";
+import { clientKey, Nonces, RateLimiter } from "../src/guard.ts";
 import { formatUnits } from "../src/report.ts";
 import { maxVaults, parseState } from "../src/service.ts";
 import { isPublicAddress, paidEvent, post, signatureHeader, webhookUrlProblem } from "../src/webhook.ts";
@@ -356,6 +357,64 @@ test("the state file keeps a webhook only for a watched vault, and only when it 
   assert.deepEqual(parseState(text, 10).webhooks, { [VAULT]: hook });
   assert.deepEqual(parseState(JSON.stringify({ vaults: [VAULT], webhooks: { [VAULT]: { ...hook, after: "soon" } } }), 10).webhooks, {});
   assert.deepEqual(parseState("{}", 10).webhooks, {});
+});
+
+// --- guard -------------------------------------------------------------------
+
+test("clients are counted by address, and IPv6 clients by their /64", () => {
+  assert.equal(clientKey("203.0.113.9"), "203.0.113.9");
+  assert.equal(clientKey("::ffff:203.0.113.9"), "203.0.113.9");
+  assert.equal(clientKey("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::/64");
+  assert.equal(clientKey("2001:0db8:0001:0002:ffff:ffff:ffff:ffff"), "2001:db8:1:2::/64");
+  assert.equal(clientKey("2001:db8::7"), "2001:db8:0:0::/64");
+  assert.equal(clientKey("::1"), "0:0:0:0::/64");
+});
+
+test("a client gets its allowance at once, then one more as each share of the window passes", () => {
+  const limiter = new RateLimiter(3, 60_000);
+  const start = 1_800_000_000_000;
+  for (let i = 0; i < 3; i++) assert.equal(limiter.take("a", start), true);
+  assert.equal(limiter.take("a", start), false);
+  // Another client is not affected.
+  assert.equal(limiter.take("b", start), true);
+  // A third of the window gives back one request, not more.
+  assert.equal(limiter.take("a", start + 20_000), true);
+  assert.equal(limiter.take("a", start + 20_000), false);
+});
+
+test("the limiter forgets the clients seen longest ago once it holds too many", () => {
+  const limiter = new RateLimiter(1, 60_000, 3);
+  const now = 1_800_000_000_000;
+  for (const key of ["a", "b", "c", "d"]) limiter.take(key, now);
+  assert.equal(limiter.size, 3);
+  // "a" was forgotten, so it starts again with a full allowance; "d" was not.
+  assert.equal(limiter.take("a", now), true);
+  assert.equal(limiter.take("d", now), false);
+});
+
+test("a webhook nonce is good once, for its vault, until it expires", () => {
+  const nonces = new Nonces(60_000);
+  const now = Date.now();
+  const nonce = nonces.issue(VAULT, now);
+  assert.equal(nonces.valid(nonce, VAULT, now + 1000), true);
+  assert.equal(nonces.valid(nonce, XLM, now + 1000), false, "another vault");
+  assert.equal(nonces.valid(nonce, VAULT, now + 61_000), false, "expired");
+  // Checking does not use it up; only an accepted request does.
+  assert.equal(nonces.valid(nonce, VAULT, now + 2000), true);
+  nonces.spend(nonce, now + 2000);
+  assert.equal(nonces.valid(nonce, VAULT, now + 3000), false, "used");
+});
+
+test("a webhook nonce cannot be made up or stretched", () => {
+  const nonces = new Nonces(60_000);
+  const now = Date.now();
+  const [expires, salt, mac] = nonces.issue(VAULT, now).split(".");
+  assert.equal(nonces.valid(`${Number(expires) + 3_600_000}.${salt}.${mac}`, VAULT, now), false, "later expiry");
+  assert.equal(nonces.valid(`${expires}.${"0".repeat(16)}.${mac}`, VAULT, now), false, "other salt");
+  assert.equal(nonces.valid(`${expires}.${salt}.${"0".repeat(64)}`, VAULT, now), false, "made-up signature");
+  // Another process holds another key.
+  assert.equal(new Nonces(60_000).valid(`${expires}.${salt}.${mac}`, VAULT, now), false);
+  for (const junk of ["", "abc", "1.2.3", `${expires}.${salt}`]) assert.equal(nonces.valid(junk, VAULT, now), false, junk);
 });
 
 test("the watch list limit comes from the setting only when it is a whole number above zero", () => {

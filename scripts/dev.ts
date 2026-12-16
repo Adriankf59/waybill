@@ -36,7 +36,8 @@ const web = spawn(process.execPath, [nextBin, "dev", at("../web"), "--port", Str
   // docs page reads `examples/` from there.
   cwd: at(".."),
   stdio: "inherit",
-  env: { ...process.env, NEXT_PUBLIC_WAYBILL_API: `http://localhost:${SERVICE_PORT}` },
+  // The service listens on 127.0.0.1 only; `localhost` can resolve to ::1 first.
+  env: { ...process.env, NEXT_PUBLIC_WAYBILL_API: `http://127.0.0.1:${SERVICE_PORT}` },
 });
 web.on("exit", (code) => process.exit(code ?? 0));
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => web.kill(signal));

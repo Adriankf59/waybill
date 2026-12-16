@@ -176,7 +176,7 @@ Without arguments the first three read the example vault on testnet.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK and web logic, 70 tests, no network
+npm test       # reconciler, SDK and web logic, 75 tests, no network
 npm run typecheck
 cargo test     # contract, 35 tests, no network
 ```
@@ -238,7 +238,7 @@ Its two invoices were opened by the checkout key and paid with
 | Reconciler | Working on testnet, one pass or `--watch` |
 | `verify` | Working on testnet |
 | One-command demo | Working on testnet |
-| Reconciler service (many vaults, HTTP) | Working locally through `npm run dev`; not hosted anywhere yet |
+| Reconciler service (many vaults, HTTP) | Working locally through `npm run dev` and `npm run service`; a server set-up is in `deploy/`, not hosted anywhere yet |
 | Pay page | Working on testnet with the demo wallet, in USDC (trustline, swap, transfer) and XLM. Real wallets go through Stellar Wallets Kit and are not tested yet |
 | Merchant dashboard | Working on testnet: deploy vault, create (USDC or XLM), refund, cancel, verify, send back payments no invoice took, share a bill on WhatsApp, export CSV |
 | Receipt | Working on testnet: a paid invoice's pay link shows who paid, when, and the transactions, and prints |
@@ -259,6 +259,7 @@ web/                       landing page, pay page, dashboard, guide (Next.js, st
 examples/                  small scripts the integration guide shows
 scripts/demo.ts            the one-command demo
 scripts/dev.ts             web app and reconciler service together
+deploy/                    nginx and systemd set-up for a server
 ```
 
 ### The web app's stack
@@ -269,16 +270,28 @@ framework's server-side parts (Server Actions, middleware, the image
 optimizer, rendering on request) are not there to attack; every page talks to
 Stellar testnet and the reconciler service from the browser.
 
-Versions are pinned exactly in `package.json` (`next` 16.5.1, `react` and
+Versions are pinned exactly in `package.json` (`next` 16.5.2, `react` and
 `react-dom` 19.3.1) and are raised by hand after reading the release notes and
-advisories. Next.js announced a security release on the 16.5 line for
-15 December 2026; until its patched version is on npm the app stays on 16.5.1,
-the newest release.
+advisories. 16.5.2 is the security release of 15 December 2026; the five
+advisories it fixes are in server features (Server Actions, route handlers,
+image optimization, `distDir`) that a static export does not run.
 
-A static host cannot set response headers from the app, so set these on the
-host: `Content-Security-Policy`, `X-Content-Type-Options: nosniff`,
+A static host cannot set response headers from the app, so the host sets
+them. [`deploy/nginx.conf`](deploy/nginx.conf) has the set the site was
+checked with: a `Content-Security-Policy` (inline scripts and styles allowed,
+because Next.js puts each page's data inline; `frame-ancestors 'none'`),
+`Strict-Transport-Security`, `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: strict-origin-when-cross-origin` and
 `Permissions-Policy: camera=(), microphone=(), geolocation=()`.
+
+### Running it on a server
+
+[`deploy/README.md`](deploy/README.md) sets up a Linux VPS: nginx with TLS
+serving `web/out` and passing `/api/` to the service, the service under
+systemd as its own user with its state in `/var/lib/waybill`, and a firewall.
+The service listens on `127.0.0.1` unless `WAYBILL_HOST` says otherwise, and
+limits each client to 20 writes a minute (`WAYBILL_TRUST_PROXY=1` counts
+clients by the proxy's `X-Real-IP`). Never run `npm run dev` on a server.
 
 ### How the web app stays honest
 
@@ -352,8 +365,10 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
   signers. The signing secret sits in the service's state file next to the
   reconciler's key.
 - Anyone can register a vault with the reconciler service, and the service
-  does not limit how often. A public one needs a rate limit in front of it,
-  or its watch list can be filled with vaults made for that purpose.
+  limits each client to 20 registrations, webhook challenges and webhook
+  changes a minute. Someone with many addresses can still fill its watch list
+  (200 vaults by default) with vaults made for that purpose; the nginx
+  limits in `deploy/` slow that down further.
 - Invoices opened by a checkout key show in the dashboard without a
   description, because that text stays with the server that made them.
 - The owner cannot be changed after deployment.

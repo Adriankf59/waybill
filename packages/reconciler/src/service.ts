@@ -12,9 +12,15 @@
  *
  * Anyone may register a vault. It is only served if that vault names this
  * reconciler in its own on-chain config, so registering someone else's vault
- * does nothing. Only a vault's owner may set its webhook: the request is a
- * transaction signed by the owner's key that cannot be submitted (see
- * `webhookProof` in the SDK), so there are no accounts or passwords here.
+ * does nothing. POST and PUT count against a per-client allowance
+ * (`WRITES_PER_MINUTE`); reads are answered from memory.
+ *
+ * It listens on 127.0.0.1 unless told otherwise: on a server, a reverse
+ * proxy with TLS faces the internet (see `deploy/`).
+ *
+ * Only a vault's owner may set its webhook: the request is a transaction
+ * signed by the owner's key that cannot be submitted (see `webhookProof` in
+ * the SDK), so there are no accounts or passwords here.
  *
  * Kept on disk: the reconciler's key, the list of vault ids, and for each
  * webhook its address, its signing secret and the last event delivered.
@@ -39,14 +45,19 @@ import {
   PUBLISHED_WASM_HASH,
   Vault,
 } from "../../sdk/src/index.ts";
+import { clientKey, Nonces, RateLimiter } from "./guard.ts";
 import { NotReconciler, reconcileOnce } from "./reconcile.ts";
 import { reconcileLines } from "./report.ts";
 import { paidEvent, post, signatureHeader, webhookUrlProblem } from "./webhook.ts";
 
 const ROUND_INTERVAL_MS = 3000;
-/** How long a challenge for setting a webhook can be answered, and how many wait at once. */
+/** How long a challenge for setting a webhook can be answered. */
 const NONCE_LIFETIME_MS = 5 * 60_000;
-const MAX_NONCES = 2000;
+/** Requests that make the service do work (register, challenge, set a webhook): this many per client per minute. */
+const WRITES_PER_MINUTE = 20;
+/** A client gets this long to send its headers, and its whole request. */
+const HEADERS_TIMEOUT_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 15_000;
 /** With nothing new settled here, how often a vault's events are still read for paid invoices to tell the shop about. */
 const HOOK_CATCH_UP_MS = 60_000;
 /** After a failed delivery the wait doubles each time, from the first to the last of these. */
@@ -92,6 +103,17 @@ interface StoredState {
 
 export interface ServiceOptions {
   port: number;
+  /**
+   * Address to listen on. 127.0.0.1 unless given: in front of the internet
+   * sits a reverse proxy with TLS, not this process.
+   */
+  host?: string;
+  /**
+   * Counts requests against the address in the `X-Real-IP` header instead of
+   * the connection's. Only behind a proxy that sets that header itself;
+   * WAYBILL_TRUST_PROXY=1 sets it when this is left out.
+   */
+  trustProxy?: boolean;
   /** Folder for the key and the vault list. Must stay out of version control. */
   stateDir: string;
   chain?: Chain;
@@ -205,13 +227,20 @@ function send(response: ServerResponse, status: number, body: unknown) {
   response.end(JSON.stringify(body));
 }
 
+/** A request the client got wrong. Its message is safe to send back. */
+class BadRequest extends Error {}
+
 async function readJson(request: IncomingMessage): Promise<unknown> {
   let body = "";
   for await (const chunk of request) {
     body += chunk;
-    if (body.length > MAX_BODY_BYTES) throw new Error("Request body too large");
+    if (body.length > MAX_BODY_BYTES) throw new BadRequest("Request body too large");
   }
-  return JSON.parse(body);
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new BadRequest("The body is not JSON");
+  }
 }
 
 export async function startService(
@@ -274,18 +303,13 @@ export async function startService(
 
   const allowLocal = options.allowLocalWebhooks ?? process.env.WAYBILL_WEBHOOK_ALLOW_LOCAL === "1";
   if (allowLocal) log("Webhooks may go to local addresses: development only.");
-  // One-time values an owner signs into a webhook request, by value.
-  const nonces = new Map<string, { vault: string; expires: number }>();
+  // One-time values an owner signs into a webhook request. Handing one out stores nothing.
+  const nonces = new Nonces(NONCE_LIFETIME_MS);
   // Per vault with a webhook: how many deliveries failed in a row, and when to look again.
   const hookHealth = new Map<string, { failures: number; nextAt: number }>();
 
   function challenge(id: string): [number, unknown] {
-    const now = Date.now();
-    for (const [nonce, issued] of nonces) if (issued.expires < now) nonces.delete(nonce);
-    if (nonces.size >= MAX_NONCES) return [503, { error: "Too many requests waiting; try again in a few minutes" }];
-    const nonce = randomBytes(16).toString("hex");
-    nonces.set(nonce, { vault: id, expires: now + NONCE_LIFETIME_MS });
-    return [200, { nonce }];
+    return [200, { nonce: nonces.issue(id) }];
   }
 
   function hookStatus(id: string) {
@@ -304,9 +328,7 @@ export async function startService(
     if ((url !== null && typeof url !== "string") || typeof nonce !== "string" || typeof proof !== "string") {
       return [400, { error: "Send url (or null), nonce and proof" }];
     }
-    const issued = nonces.get(nonce);
-    nonces.delete(nonce);
-    if (issued === undefined || issued.vault !== id || issued.expires < Date.now()) {
+    if (!nonces.valid(nonce, id)) {
       return [403, { error: "That request is too old or was already used; sign a new one" }];
     }
     if (url !== null) {
@@ -317,6 +339,8 @@ export async function startService(
     if (!provesWebhook(proof, owner, chain.networkPassphrase, { vaultId: id, url: url ?? "", nonce })) {
       return [403, { error: "Not signed by the key of this vault's owner" }];
     }
+    // Only now: a request someone else made up must not use up the owner's value.
+    nonces.spend(nonce);
 
     hookHealth.delete(id);
     if (url === null) {
@@ -383,10 +407,25 @@ export async function startService(
     }
   }
 
+  const trustProxy = options.trustProxy ?? process.env.WAYBILL_TRUST_PROXY === "1";
+  const writes = new RateLimiter(WRITES_PER_MINUTE, 60_000);
+  /** Who a request counts against: the client's address, or the one the proxy in front reports. */
+  const clientOf = (request: IncomingMessage): string => {
+    const forwarded = request.headers["x-real-ip"];
+    const address = trustProxy && typeof forwarded === "string" && forwarded !== "" ? forwarded : request.socket.remoteAddress;
+    return clientKey(address ?? "unknown");
+  };
+
   const server = createServer(async (request, response) => {
     try {
       const path = new URL(request.url ?? "/", "http://localhost").pathname;
       if (request.method === "OPTIONS") return send(response, 204, {});
+      // Reads are answered from memory. Anything that makes the service call
+      // the network or sign counts against the client's allowance.
+      if ((request.method === "POST" || request.method === "PUT") && !writes.take(clientOf(request))) {
+        response.setHeader("Retry-After", "10");
+        return send(response, 429, { error: "Too many requests; wait a little and try again" });
+      }
       if (request.method === "GET" && path === "/api/info") return send(response, 200, info());
       if (request.method === "POST" && path === "/api/vaults") {
         const body = (await readJson(request)) as { id?: unknown };
@@ -416,10 +455,20 @@ export async function startService(
       }
       send(response, 404, { error: "Not found" });
     } catch (error) {
-      send(response, 400, { error: error instanceof Error ? error.message : "Bad request" });
+      if (error instanceof BadRequest) return send(response, 400, { error: error.message });
+      // Network and RPC trouble stays in the log: its text is no business of the caller's.
+      log(`Request ${request.method} ${request.url ?? ""} failed: ${error instanceof Error ? error.message : String(error)}`);
+      if (!response.headersSent) send(response, 500, { error: "Something went wrong; try again" });
     }
   });
-  await new Promise<void>((resolve) => server.listen(options.port, resolve));
+  server.headersTimeout = HEADERS_TIMEOUT_MS;
+  server.requestTimeout = REQUEST_TIMEOUT_MS;
+  const host = options.host ?? "127.0.0.1";
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port, host, resolve);
+  });
+  log(`Listening on ${host}:${options.port}${trustProxy ? ", counting clients by X-Real-IP" : ""}`);
 
   // Skipped transfers are looked at again every round; print each one once.
   const printed = new Set<string>();

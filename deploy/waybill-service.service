@@ -1,0 +1,46 @@
+# The reconciler service under systemd, as its own unprivileged user.
+# Goes in /etc/systemd/system/waybill-service.service; see deploy/README.md.
+
+[Unit]
+Description=Waybill reconciler service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=waybill
+Group=waybill
+WorkingDirectory=/srv/waybill/app
+# Node itself rather than npm, which wants to write logs to a home folder.
+# Use the path `command -v node` prints if Node is not in /usr/bin.
+ExecStart=/usr/bin/node node_modules/tsx/dist/cli.mjs packages/reconciler/src/serve.ts
+Restart=on-failure
+RestartSec=5
+
+Environment=NODE_ENV=production
+Environment=PORT=8787
+Environment=WAYBILL_HOST=127.0.0.1
+# nginx sets X-Real-IP; nothing else can reach 127.0.0.1:8787.
+Environment=WAYBILL_TRUST_PROXY=1
+# Outside the code folder, created and locked down by systemd.
+Environment=WAYBILL_STATE_DIR=/var/lib/waybill
+StateDirectory=waybill
+StateDirectoryMode=0700
+UMask=0077
+
+# What the process may touch: its state folder, nothing else on disk.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -18,6 +18,10 @@ TypeScript reconciler that reports incoming payments to it. See
 - `packages/*/test/` — unit tests for the pure parts (`node:test` through `tsx`)
 - `packages/reconciler/src/service.ts` — the reconciler as a service: watches
   many vaults, answers `/api/info` and `/api/vaults`, sends webhooks
+- `packages/reconciler/src/guard.ts` — per-client rate limit and the signed,
+  stateless webhook nonces
+- `deploy/` — nginx config, systemd unit and the server guide; the headers in
+  `nginx.conf` are the ones the site was checked with
 - `packages/reconciler/src/webhook.ts` — what a webhook may be sent to, its
   signature and its body; `packages/sdk/src/webhook.ts` — the request an owner
   signs to set one (shared with the web app, so no Node imports)
@@ -141,6 +145,13 @@ vault is a payment.
 - A webhook goes only where `webhookUrlProblem` and the guarded lookup in
   `packages/reconciler/src/webhook.ts` allow. Do not add a way around them,
   and do not return a delivery's error text over HTTP.
+- The service listens on 127.0.0.1 by default and answers unexpected errors
+  with a generic 500; only `BadRequest` messages go back to the caller. Any
+  new endpoint that makes the service call the network or sign is a POST or
+  PUT, so the per-client limit covers it. `npm run dev` is for one machine
+  only: it allows webhooks to local addresses.
+- A change that loads something new in the browser (a wallet module, a font,
+  an image host) must still work under the CSP in `deploy/nginx.conf`.
 - `getEvents` scans at most 10,000 ledgers per request and refuses expensive
   ranges; read history through `fetchEvents`, which windows and retries.
 - Pages that read the query string (`pay`, `dashboard`) render inside
