@@ -1,0 +1,365 @@
+# Waybill
+
+Invoice payments on Stellar that need no checkout integration: every invoice
+gets its own deposit address, and the payer just sends a normal transfer to it.
+
+Built for Stellar Hacks: Full Orbit.
+
+## Who it is for
+
+Freelancers and small businesses that get paid in stablecoins, and developers
+who want invoice payments without running a custodial payment processor. The
+payer needs nothing but a wallet or exchange that can send to an address.
+
+## How it works
+
+A merchant deploys one `invoice_vault` contract. Each invoice gets a number,
+and that number becomes the mux id of a muxed contract address (`W…`, CAP-84)
+that points at the vault. So the vault has one balance and as many deposit
+addresses as it has invoices.
+
+1. The merchant calls `create_invoice` and gets a number, for example `1`.
+2. The payer sends a plain token transfer to the vault's `W` address with mux
+   id `1`. The payer never calls the vault.
+3. The token contract credits the vault and puts `to_muxed_id: 1` in its
+   `transfer` event.
+4. The reconciler reads that event and reports it to the vault with `settle`.
+5. Once the invoice is covered, the vault releases the funds to the merchant's
+   payout address in the same call, minus a capped fee.
+
+### What the reconciler can and cannot do
+
+The reconciler is the only off-chain part, so the vault limits it:
+
+- It can only call `settle`. It cannot withdraw, refund, or change any address.
+- A report must fit inside funds the vault actually holds and has not already
+  attributed to an invoice. Funds cannot be counted twice.
+- Every report carries the position of the event it is about, and positions
+  must move forward. An event cannot be reported twice.
+- A position cannot be in a ledger that has not closed yet. Because the cursor
+  only moves forward, one such report would otherwise shut out every transfer
+  that came after it.
+
+### A checkout key for shops
+
+The owner can name one more address, the invoicer, that may open invoices and
+do nothing else. A shop's server holds that key instead of the owner's, so it
+can bill every order without being able to refund, withdraw, or redirect
+funds. `examples/checkout-server.ts` is such a server in one file.
+
+The reconciler keeps no database. Its only state is the cursor stored in the
+vault, so it can be stopped, restarted or replaced at any time.
+
+What is left: a faulty reconciler could attribute a real payment to the wrong
+invoice of the same merchant. Released funds still go only to the merchant's
+payout address, and `verify` (below) detects it.
+
+## How to run
+
+### The web app
+
+Needs Node 20 or newer.
+
+```sh
+npm install
+npm run dev
+```
+
+Open the dashboard link it prints (http://localhost:5173/dashboard/) and:
+
+1. Pick **Testnet demo wallet** when asked to connect. It is a throwaway key
+   made in your browser and funded by friendbot, so no extension is needed.
+   Freighter, xBull, Albedo and other wallets found by Stellar Wallets Kit are
+   listed next to it.
+2. Deploy a vault, create an invoice, and open its pay page.
+3. Pay it there with the demo wallet. The page shows the transfer, then turns
+   to "Paid in full" by itself when the reconciler has settled it.
+4. Back on the dashboard: the invoice's activity, **Run verify**, refund and
+   cancel.
+
+`npm run dev` also starts the reconciler service that settles the payments. On
+first run it makes its own testnet account and keeps the key in `.waybill/`,
+which is git-ignored. If ports 5173 or 8787 are taken, set `WAYBILL_WEB_PORT`
+and `WAYBILL_SERVICE_PORT`.
+
+The service watches at most 200 vaults; `WAYBILL_MAX_VAULTS` changes that. A
+vault whose owner names another reconciler is dropped from the list.
+
+### Webhooks
+
+A shop's server can be told when an invoice is paid. The vault's owner opens
+**Webhook** at the bottom of the dashboard and enters an address; the
+dashboard then shows a signing secret, once. From then on the reconciler
+service sends one POST per paid invoice:
+
+```json
+{
+  "id": "26984476361957376-1",
+  "type": "invoice.paid",
+  "vault": "C…",
+  "invoice": "2",
+  "asset": "C… (token contract)",
+  "amount": "20000000",
+  "net": "19900000",
+  "fee": "100000",
+  "payout": "G…",
+  "ledger": 6282851,
+  "tx": "b65bb6b0…",
+  "paidAt": "2026-12-16T16:20:11Z"
+}
+```
+
+- `Waybill-Signature: t=<unix seconds>,v1=<hex>` is an HMAC-SHA256 of
+  `<t>.<body>` under the secret. `examples/webhook-receiver.ts` checks it.
+- A delivery is repeated until the server answers 2xx, waiting from 5 seconds
+  up to 5 minutes between tries. What is owed is read from the vault's own
+  events, so a payment settled while the service or the shop was down is
+  still delivered while the RPC serves its event. The same event can arrive
+  twice; its `id` does not change.
+- Setting a webhook needs no account with the service. The owner's wallet
+  signs a transaction that names the vault, the address and a one-time value
+  from the service, and that cannot be submitted (its sequence number is 0).
+  The service checks it against the owner in the vault's on-chain config.
+- The service sends only to public `https` addresses. It checks what a name
+  resolves to at the moment it connects, and does not follow redirects.
+  `npm run dev` also allows local addresses, as does
+  `WAYBILL_WEBHOOK_ALLOW_LOCAL=1` for the service on its own; neither belongs
+  on a public host.
+
+To build the site as static files (`web/out/`, served by any static host):
+
+```sh
+npm run build
+```
+
+Set `NEXT_PUBLIC_WAYBILL_API` to the reconciler service's address when
+building for a host that does not also serve the service at `/api`.
+
+A vault that already has paid invoices, to look at without a wallet:
+http://localhost:5173/dashboard/?vault=CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF
+
+### The demo: one command, Node only
+
+The same flow without a browser. No keys, no accounts, no setup.
+
+```sh
+npm run demo
+```
+
+It takes about two minutes and runs everything on Stellar testnet: it creates
+throwaway accounts, deploys a new vault, opens three invoices, pays them with
+plain transfers to their `W` addresses, lets the reconciler settle them, shows
+the vault refusing two forged reports, and audits the result. Every
+transaction hash is printed with an explorer link.
+
+If the contract has been built locally the demo uploads that build. Otherwise
+it deploys from the copy of the code already on testnet and says so.
+
+### Integrate it
+
+The integration guide is part of the web app: http://localhost:5173/docs/
+(English and Indonesian). It covers pay links, deposit addresses for your own
+checkout, reading and waiting for an invoice, and creating invoices from code.
+
+Every code sample on that page is a file in `examples/` that runs as it is:
+
+```sh
+npx tsx examples/deposit-address.ts <vault id> <invoice number>
+npx tsx examples/check-invoice.ts <vault id> <invoice number>
+npx tsx examples/wait-for-payment.ts <vault id> <invoice number>
+WAYBILL_OWNER_SECRET=S... npx tsx examples/create-invoice.ts <vault id>
+WAYBILL_INVOICER_SECRET=S... npx tsx examples/checkout-server.ts <vault id>
+```
+
+Without arguments the first three read the example vault on testnet.
+
+### Tests
+
+```sh
+npm test       # reconciler, SDK and web logic, 70 tests, no network
+npm run typecheck
+cargo test     # contract, 35 tests, no network
+```
+
+### Build the contract
+
+Needs Rust 1.84 or newer with the `wasm32v1-none` target, and Stellar CLI 30.
+
+```sh
+rustup target add wasm32v1-none
+stellar contract build
+```
+
+### Reconciler and verify against any vault
+
+```sh
+# one pass; add --watch to keep running
+WAYBILL_RECONCILER_SECRET=S... npm run reconcile -- --vault <contract id>
+
+# read-only audit, no key needed; exits 1 on a mismatch
+npm run verify -- --vault <contract id>
+```
+
+`verify` replays the token transfers into the vault and the vault's own
+events, then checks that every settlement points at a real transfer addressed
+to that invoice, in that invoice's asset, for that amount, and that the totals
+add up. Anyone can run it against anyone's vault.
+
+`WAYBILL_RPC_URL` and `WAYBILL_NETWORK_PASSPHRASE` select another network; the
+default is testnet.
+
+## On testnet
+
+Vault: [`CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF`](https://stellar.expert/explorer/testnet/contract/CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF)
+
+| Step | Transaction |
+|---|---|
+| Deploy | [`44c87f82…aa6793`](https://stellar.expert/explorer/testnet/tx/44c87f8297c6a79c07af00c924941dff14da543e0900a54dc8a73511ceaa6793) |
+| `create_invoice` → invoice 1, 25 XLM | [`6d5d470c…967807`](https://stellar.expert/explorer/testnet/tx/6d5d470cd1435c3fafcd2138344585365a631235fa95a0833e0c5e0c01967807) |
+| Payer transfers 25 XLM to `WAT6N25U…AHRUM` | [`7c643311…1b70b8`](https://stellar.expert/explorer/testnet/tx/7c64331141a4a42c19bf93521f5df6fd622caf5c289323c30bb620f3881b70b8) |
+| `settle` → paid: 24.875 XLM to payout, 0.125 XLM fee | [`1fc55ca1…6385b7`](https://stellar.expert/explorer/testnet/tx/1fc55ca151dde4b47e373ab23d532d22b09d08db3fdd9d5f1f3f1435ad6385b7) |
+| Payer transfers 3 XLM to invoice 2 | [`1b3b816e…520f95`](https://stellar.expert/explorer/testnet/tx/1b3b816e286c71deaf60de2516de8e00b985b6d7b47f85ad0861be5b43520f95) |
+| Reconciler finds it and settles | [`33764d89…068d3d`](https://stellar.expert/explorer/testnet/tx/33764d89c55b5f67ba49991346132fd9e9e8d82f30e8630d1e0be235fa068d3d) |
+
+A full run of `npm run demo` is also on testnet, as vault
+[`CAZWVZDLQV5N4TM4EATMSUY4BNBALJE7QWTN6UDSHJF35WOJ2ZKS4DQK`](https://stellar.expert/explorer/testnet/contract/CAZWVZDLQV5N4TM4EATMSUY4BNBALJE7QWTN6UDSHJF35WOJ2ZKS4DQK).
+
+A vault with the invoicer role, billed through `examples/checkout-server.ts`:
+[`CCCJ3XA6AOOBRZY6DAZAFAOF3G4RTD5PKXIDSK7HOJTWQXMWSAGL62NU`](https://stellar.expert/explorer/testnet/contract/CCCJ3XA6AOOBRZY6DAZAFAOF3G4RTD5PKXIDSK7HOJTWQXMWSAGL62NU).
+Its two invoices were opened by the checkout key and paid with
+[`e2ec34ee…78ce2e`](https://stellar.expert/explorer/testnet/tx/e2ec34ee78d3d5d347c98cfcce49157a694e7d0bb638428f4d54fcaa5278ce2e) and
+[`561a2344…667af5`](https://stellar.expert/explorer/testnet/tx/561a23445721f5d1fda2f22d8f8351275fe388a5d3c478b290f5c5e07e667af5).
+
+## Status
+
+| Part | State |
+|---|---|
+| `invoice_vault` contract | Working, 35 unit tests, deployed on testnet |
+| Reconciler | Working on testnet, one pass or `--watch` |
+| `verify` | Working on testnet |
+| One-command demo | Working on testnet |
+| Reconciler service (many vaults, HTTP) | Working locally through `npm run dev`; not hosted anywhere yet |
+| Pay page | Working on testnet with the demo wallet, in USDC (trustline, swap, transfer) and XLM. Real wallets go through Stellar Wallets Kit and are not tested yet |
+| Merchant dashboard | Working on testnet: deploy vault, create (USDC or XLM), refund, cancel, verify, send back payments no invoice took, share a bill on WhatsApp, export CSV |
+| Receipt | Working on testnet: a paid invoice's pay link shows who paid, when, and the transactions, and prints |
+| Landing page | Working, English and Indonesian |
+| Integration guide and `examples/` | Working; the examples were run on testnet |
+| Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
+| Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
+| Pay widget, npm package | Not built |
+| Live site | Not deployed yet |
+
+## Layout
+
+```
+contracts/invoice_vault/   the contract (Rust, Soroban SDK 30)
+packages/sdk/              W addresses, vault client, event reader
+packages/reconciler/       reconcile, verify, and their CLI
+web/                       landing page, pay page, dashboard, guide (Next.js, static export)
+examples/                  small scripts the integration guide shows
+scripts/demo.ts            the one-command demo
+scripts/dev.ts             web app and reconciler service together
+```
+
+### The web app's stack
+
+The web app is Next.js 16 (App Router) with React 19, exported as static files
+(`output: "export"`). No Next.js server runs in production, so the
+framework's server-side parts (Server Actions, middleware, the image
+optimizer, rendering on request) are not there to attack; every page talks to
+Stellar testnet and the reconciler service from the browser.
+
+Versions are pinned exactly in `package.json` (`next` 16.5.1, `react` and
+`react-dom` 19.3.1) and are raised by hand after reading the release notes and
+advisories. Next.js announced a security release on the 16.5 line for
+15 December 2026; until its patched version is on npm the app stays on 16.5.1,
+the newest release.
+
+A static host cannot set response headers from the app, so set these on the
+host: `Content-Security-Policy`, `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: strict-origin-when-cross-origin` and
+`Permissions-Policy: camera=(), microphone=(), geolocation=()`.
+
+### How the web app stays honest
+
+- There is no login and no server-side account. The dashboard reads any vault;
+  writing needs the wallet that owns it.
+- An invoice's description and the merchant's name stay off-chain. The vault
+  stores their hash. A pay link carries the text, and the pay page shows it
+  only if it hashes to what the vault stores.
+- The page never decides that an invoice is paid. It shows what the vault says.
+
+## Contract interface
+
+| Function | Caller | Notes |
+|---|---|---|
+| `__constructor(owner, payout, reconciler, fee_recipient, fee_bps)` | deployer | `fee_bps` is capped at 300 (3%) |
+| `create_invoice(asset, amount, expires_at, meta_hash) -> u64` | owner | Numbers start at 1. `expires_at` 0 means no expiry |
+| `settle(cursor, invoice_id, amount) -> Status` | reconciler | `cursor` is `{toid, event}` from the RPC event id; it must be after the last one and not ahead of the ledger |
+| `issue_invoice(asset, amount, expires_at, meta_hash) -> u64` | invoicer | Same as `create_invoice`, for a shop's server |
+| `set_invoicer(Option<Address>)` | owner | Names or removes the invoicer |
+| `cancel(invoice_id)` | owner | Open or partially paid invoices only |
+| `refund(invoice_id, to, amount)` | owner | From funds still held for that invoice |
+| `withdraw_unallocated(asset, to, amount)` | owner | Funds sent with no or an unknown mux id |
+| `set_payout(addr)`, `set_reconciler(addr)` | owner | |
+| `get_invoice`, `config`, `invoicer`, `cursor`, `next_invoice_id`, `allocated`, `unallocated` | anyone | Read only |
+
+Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
+
+## Known limits
+
+- Expiry is checked when `settle` runs, not when the payer's transfer landed.
+  A payment made just before expiry and reported after it stays in the vault
+  as unallocated funds until the owner refunds or withdraws it.
+- An overpayment is released in full to the merchant; there is no automatic
+  change back to the payer.
+- Only `transfer` carries a mux id. Tokens that arrive by `mint` or
+  `transfer_from` reach the vault without an invoice number.
+- The reconciler and `verify` read events from the RPC, which keeps about
+  seven days of history on testnet. A reconciler that was down for longer
+  misses the transfers in between; `verify` then checks settlements but not
+  totals, and says so.
+- A transfer the reconciler skips (unknown number, closed or expired invoice)
+  stays in the vault as unallocated funds until the owner sends it out. The
+  dashboard lists these transfers with the reason and sends each one back to
+  its sender with `withdraw_unallocated`. It lists only tokens the app knows
+  or the vault bills in, because anyone can deploy a token whose events name
+  a vault, and only transfers the RPC still serves; older funds show as one
+  amount to withdraw.
+- A paid invoice's pay link is its receipt: when it was paid, by whom, and the
+  transactions that show it. Those come from events, so after about seven
+  days on testnet the page shows that the invoice is paid and no more.
+- The web app makes invoices in USDC and XLM, on testnet. The contract takes
+  any token; the web app knows only these two, and USDC only by its testnet
+  issuer.
+- USDC needs a trustline on every account it reaches. The dashboard checks
+  the payout address before it opens a USDC invoice, the pay page checks the
+  payer's wallet, and the reconciler service opens one for the fee account
+  when it holds that account's key. A fee account without one makes `settle`
+  fail for USDC invoices.
+- The pay page's swap from XLM to test USDC uses the testnet DEX and is
+  offered on testnet only.
+- Descriptions are kept in the browser that created the invoice and in its
+  pay link. On another device the dashboard shows the invoice without one.
+- The reconciler service only watches vaults that were registered with it,
+  which the dashboard does when it deploys or opens one.
+- A vault's code cannot be upgraded. The two vaults listed above were deployed
+  before the invoicer role existed and do not have it; new vaults do. Vaults
+  deployed before 16 Dec 2026 also accept a cursor ahead of the ledger: there,
+  a faulty reconciler could stop all later settlements with one report.
+- A webhook can be set only for a vault whose owner is a plain account (`G…`),
+  and the request is checked against that account's own key, not its other
+  signers. The signing secret sits in the service's state file next to the
+  reconciler's key.
+- Anyone can register a vault with the reconciler service, and the service
+  does not limit how often. A public one needs a rate limit in front of it,
+  or its watch list can be filled with vaults made for that purpose.
+- Invoices opened by a checkout key show in the dashboard without a
+  description, because that text stays with the server that made them.
+- The owner cannot be changed after deployment.
+- Amounts are printed with seven decimals, which is right for Stellar assets
+  but not for every custom token.
+
+## License
+
+[MIT](LICENSE)

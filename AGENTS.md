@@ -1,0 +1,171 @@
+# Agent instructions
+
+Waybill is a Soroban contract (`contracts/invoice_vault`, SDK 30) plus a
+TypeScript reconciler that reports incoming payments to it. See
+[README.md](README.md) for what it does.
+
+## Layout
+
+- `Cargo.toml` — workspace root; contract crates inherit `soroban-sdk` from here
+- `contracts/invoice_vault/src/lib.rs` — contract entry points
+- `contracts/invoice_vault/src/types.rs` — stored types and error codes
+- `contracts/invoice_vault/src/events.rs` — one event per state change
+- `contracts/invoice_vault/src/test.rs` — host-side unit tests
+- `packages/sdk/src/` — `address.ts` (W addresses), `chain.ts` (simulate, sign,
+  send), `vault.ts` (contract client), `events.ts` (event reader and parsers)
+- `packages/reconciler/src/` — `decide.ts` (settle or skip, pure),
+  `reconcile.ts` (one pass), `verify.ts` (audit), `report.ts`, `cli.ts`
+- `packages/*/test/` — unit tests for the pure parts (`node:test` through `tsx`)
+- `packages/reconciler/src/service.ts` — the reconciler as a service: watches
+  many vaults, answers `/api/info` and `/api/vaults`, sends webhooks
+- `packages/reconciler/src/webhook.ts` — what a webhook may be sent to, its
+  signature and its body; `packages/sdk/src/webhook.ts` — the request an owner
+  signs to set one (shared with the web app, so no Node imports)
+- `web/` — Next.js 16 App Router app, exported as static files
+  (`next.config.ts`: `output: "export"`). Two route groups with their own root
+  layout and stylesheet: `app/(site)/` (landing, `styles/site.css`) and
+  `app/(app)/` (`pay/`, `dashboard/`, `docs/`, `styles/app.css`)
+- `examples/` — runnable scripts; `web/app/(app)/docs/page.tsx` reads these
+  same files at build time as the guide's code samples, so change the example,
+  not a copy of it
+- `web/components/` — `pay.tsx`, `dashboard.tsx` + `dashboard-forms.tsx`,
+  `docs.tsx`, `wallet-dialog.tsx`, `ui.tsx` (header, dialogs, copy button),
+  `landing/` (page, drawn pieces, motion hooks)
+- `web/lib/` — no React: `wallet.ts` (Stellar Wallets Kit and the demo wallet),
+  `data.ts` (views, invoice details, history, funds outside invoices,
+  receipts), `format.ts` (amounts, CSV), `ui.ts` (copy,
+  dates, labels), `strings.ts` and `site-strings.ts` (English and Indonesian
+  copy), `config.ts`, `docs-content.ts` (the guide's prose), `strkey.ts`
+- `web/hooks/` — `language.tsx` (EN/ID context), `poll.ts`, `ask.ts`
+- `scripts/demo.ts` — the whole flow on testnet in one command
+- `scripts/dev.ts` — web app plus reconciler service
+
+## Quick check
+
+```sh
+npm install
+npm run demo        # full flow on testnet, about two minutes, needs no keys
+```
+
+The demo exits non-zero if any step gives an unexpected result.
+
+For the web app: `npm run dev`, then http://localhost:5173/dashboard/.
+It needs no wallet extension; pick the testnet demo wallet. `npm run build`
+writes the static site to `web/out/`. `npm run typecheck` checks the web app
+with tsc (`next build` skips type checking: it cannot load TypeScript 7).
+
+## Build and test
+
+From the workspace root:
+
+```sh
+npm test            # TypeScript unit tests, no network
+npm run typecheck
+cargo test          # contract unit tests, no network
+cargo fmt --all
+cargo clippy --all-targets -- -D warnings
+stellar contract build
+```
+
+TypeScript runs through `tsx`; there is no build step and imports keep their
+`.ts` extension.
+
+`stellar contract build` writes `target/wasm32v1-none/release/invoice_vault.wasm`.
+Do not replace it with `cargo build --target wasm32v1-none`; the CLI applies the
+flags and metadata the network expects. Rust 1.84 or newer is required.
+
+## Run the flow by hand on testnet
+
+`npm run demo` does all of this by itself. The steps below do the same with
+the Stellar CLI. Identities live in the CLI's own config, never in this repo.
+
+```sh
+for k in owner reconciler payer payout fee; do
+  stellar keys generate waybill-$k --network testnet --fund
+done
+
+stellar contract deploy \
+  --wasm target/wasm32v1-none/release/invoice_vault.wasm \
+  --source waybill-owner --network testnet --alias waybill-vault \
+  -- --owner waybill-owner --payout waybill-payout \
+     --reconciler waybill-reconciler --fee_recipient waybill-fee --fee_bps 50
+
+XLM=$(stellar contract id asset --asset native --network testnet)
+
+stellar contract invoke --id waybill-vault --source waybill-owner --network testnet \
+  -- create_invoice --asset $XLM --amount 250000000 --expires_at 0 \
+     --meta_hash 0707070707070707070707070707070707070707070707070707070707070707
+```
+
+`create_invoice` prints the invoice number. The payer then transfers to the
+vault's muxed address for that number (the `W…` form of the vault id with the
+invoice number as mux id):
+
+```sh
+stellar contract invoke --id $XLM --source waybill-payer --network testnet \
+  -- transfer --from waybill-payer --to <W address> --amount 250000000
+```
+
+Then let the reconciler find the transfer and settle it, and audit the result:
+
+```sh
+WAYBILL_RECONCILER_SECRET=$(stellar keys secret waybill-reconciler) \
+  npm run reconcile -- --vault <vault id>
+npm run verify -- --vault <vault id>
+```
+
+To call `settle` by hand instead: the transfer event's id from RPC `getEvents`
+has the form `<toid>-<index>`, and both numbers go into the cursor.
+
+```sh
+stellar contract invoke --id waybill-vault --source waybill-reconciler --network testnet \
+  -- settle --cursor '{"toid":<toid>,"event":<index>}' --invoice_id 1 --amount 250000000
+```
+
+With the CLI, an `Option<Address>` argument such as `set_invoicer --invoicer`
+takes a JSON string: `--invoicer '"G..."'`. A bare identity name is refused.
+
+A native-asset transaction also emits fee events on the same token contract.
+Only the event whose first topic is `transfer` and whose destination is the
+vault is a payment.
+
+## Rules for changes
+
+- Every contract rule has a unit test. Add one with any new rule.
+- Keep decisions pure and tested (`decide.ts`, `audit` in `verify.ts`); network
+  code only fetches and submits.
+- The reconciler stores nothing about payments locally. Its only state for a
+  vault is the vault's cursor. The service keeps its key, its vault list, and
+  per webhook the address, the signing secret and the last event delivered;
+  what a webhook still owes is read from the vault's events, never queued.
+- A webhook goes only where `webhookUrlProblem` and the guarded lookup in
+  `packages/reconciler/src/webhook.ts` allow. Do not add a way around them,
+  and do not return a delivery's error text over HTTP.
+- `getEvents` scans at most 10,000 ledgers per request and refuses expensive
+  ranges; read history through `fetchEvents`, which windows and retries.
+- Pages that read the query string (`pay`, `dashboard`) render inside
+  `<Suspense>` and only in the browser; keep `localStorage` and `location`
+  out of anything rendered at build time.
+- Polling replaces state, and React keeps the DOM nodes, so a poll never pulls
+  a button out from under a click. Keep form state apart from polled data.
+- Every string shown in the app screens lives in `web/lib/strings.ts`, the
+  landing page's in `web/lib/site-strings.ts`, both in both languages (a test
+  checks the keys match); the guide's prose lives in `web/lib/docs-content.ts`.
+- `next`, `react` and `react-dom` are pinned exactly. Raise them only to a
+  release that the Next.js/React security advisories name as patched.
+- No Next.js server features (Server Actions, route handlers, middleware):
+  the site must stay a static export.
+- The guide documents only what works. Anything planned goes under "Not
+  available yet", and a new example is run on testnet before it is shown. Text from the chain or a link goes into JSX as text,
+  never through `dangerouslySetInnerHTML`.
+- Error codes in `types.rs` are part of the interface; do not renumber them.
+- A deployed vault keeps the code it was deployed with. After changing the
+  contract, upload the new build and put its hash in
+  `packages/sdk/src/published.ts`; older vaults will not have new functions,
+  so the SDK must cope with their absence (see `Vault.invoicer`).
+- Never start a scan for token transfers over the RPC's whole history for a
+  vault that has no invoices; it takes minutes. `reconcileOnce` returns early
+  in that case.
+- No secrets, private keys or `.env` files in the repo.
+- Compute transaction time bounds from the ledger close time, not the local
+  clock.

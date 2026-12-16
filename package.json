@@ -1,0 +1,37 @@
+{
+  "name": "waybill",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Invoice payments on Stellar through muxed contract addresses",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx scripts/dev.ts",
+    "demo": "tsx scripts/demo.ts",
+    "build": "next build web",
+    "service": "tsx packages/reconciler/src/serve.ts",
+    "reconcile": "tsx packages/reconciler/src/cli.ts reconcile",
+    "verify": "tsx packages/reconciler/src/cli.ts verify",
+    "test": "tsx --test --test-reporter=spec packages/*/test/*.test.ts web/test/*.test.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web"
+  },
+  "dependencies": {
+    "@creit.tech/stellar-wallets-kit": "^2.8.0",
+    "@stellar/stellar-sdk": "^17.5.0",
+    "buffer": "^6.0.3",
+    "next": "16.5.1",
+    "qrcode-generator": "^2.0.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  }
+}

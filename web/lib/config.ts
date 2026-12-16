@@ -1,0 +1,108 @@
+// Where the web app reads from: Stellar testnet, and the reconciler service
+// that `npm run dev` starts next to it.
+import { Asset } from "@stellar/stellar-sdk";
+
+import { Chain, knownAssets, type KnownAsset } from "../../packages/sdk/src/index.ts";
+
+export const chain = new Chain();
+/** Contract of native XLM. */
+export const XLM = Asset.native().contractId(chain.networkPassphrase);
+/** Assets invoices can be made in from the dashboard, USDC first. */
+export const ASSETS: KnownAsset[] = knownAssets(chain.networkPassphrase);
+/** The known asset behind a token contract, if the app knows it. */
+export const assetOf = (contract: string | undefined): KnownAsset | undefined =>
+  ASSETS.find((known) => known.contract === contract);
+/** Testnet Horizon, for DEX paths. Contract calls go through `chain` (RPC). */
+export const HORIZON = "https://horizon-testnet.stellar.org";
+/** A vault on testnet with paid invoices, for looking around without a wallet. */
+export const EXAMPLE_VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
+
+export const explorerTx = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
+
+/**
+ * Where the reconciler service answers. `npm run dev` sets it to the local
+ * service; empty means the same origin as the page.
+ */
+const API = process.env.NEXT_PUBLIC_WAYBILL_API ?? "";
+
+export interface ServiceInfo {
+  reconciler: string;
+  feeRecipient: string;
+  feeBps: number;
+  wasmHash: string;
+}
+
+async function api<T>(path: string, init?: RequestInit): Promise<T | null> {
+  try {
+    const response = await fetch(`${API}${path}`, { ...init, signal: AbortSignal.timeout(8000) });
+    const type = response.headers.get("content-type") ?? "";
+    if (!type.includes("application/json")) return null; // a static host answering with a page
+    const body = (await response.json()) as T & { error?: string };
+    return response.ok ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+let cachedInfo: ServiceInfo | null = null;
+/** The reconciler service's terms, or null when it can't be reached. */
+export async function serviceInfo(): Promise<ServiceInfo | null> {
+  cachedInfo ??= await api<ServiceInfo>("/api/info");
+  return cachedInfo;
+}
+
+/** Asks the service to watch a vault. False when it refused or can't be reached. */
+export async function registerVault(id: string): Promise<boolean> {
+  const result = await api<{ watched: boolean }>("/api/vaults", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  return result?.watched === true;
+}
+
+/** What the service says about a vault's webhook. It names only the host: the answer is public. */
+export interface WebhookStatus {
+  set: boolean;
+  host: string | null;
+  /** The last delivery did not get through; the service keeps trying. */
+  failing: boolean;
+}
+
+export const webhookStatus = (id: string) => api<WebhookStatus>(`/api/vaults/${id}/webhook`);
+
+/** A one-time value for the owner to sign into a webhook request. Null when the service can't be reached. */
+export async function webhookNonce(id: string): Promise<string | null> {
+  return (await api<{ nonce: string }>(`/api/vaults/${id}/webhook/challenge`, { method: "POST" }))?.nonce ?? null;
+}
+
+/**
+ * Sets a vault's webhook, or removes it with `url: null`. `proof` is the
+ * request signed by the vault's owner. On success, `secret` is the new signing
+ * secret, shown this once; on refusal, `error` is the service's reason.
+ */
+export async function saveWebhook(
+  id: string,
+  url: string | null,
+  nonce: string,
+  proof: string,
+): Promise<{ secret: string | null } | { error: string }> {
+  try {
+    const response = await fetch(`${API}/api/vaults/${id}/webhook`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, nonce, proof }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const body = (await response.json()) as { secret?: string; error?: string };
+    if (!response.ok) return { error: body.error ?? `HTTP ${response.status}` };
+    return { secret: body.secret ?? null };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export async function isWatched(id: string): Promise<boolean | null> {
+  const result = await api<{ watched: boolean }>(`/api/vaults/${id}`);
+  return result === null ? null : result.watched;
+}

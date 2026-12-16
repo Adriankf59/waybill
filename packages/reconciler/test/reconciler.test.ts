@@ -1,0 +1,364 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { test } from "node:test";
+
+import type { Invoice, Position, RawEvent, Settlement, Transfer } from "../../sdk/src/index.ts";
+import { decide } from "../src/decide.ts";
+import { formatUnits } from "../src/report.ts";
+import { maxVaults, parseState } from "../src/service.ts";
+import { isPublicAddress, paidEvent, post, signatureHeader, webhookUrlProblem } from "../src/webhook.ts";
+import { audit, type AuditInput } from "../src/verify.ts";
+
+const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
+const XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+const OTHER_TOKEN = "CCAT62BEIRIVMCPVL6LYRJNBXHAMD2A37VO7PZ2DKLEEP7LSCW33CVV4";
+const NOW = 1_800_000_000;
+
+const at = (ledger: number, event = 0): Position => ({ toid: BigInt(ledger) << 32n, event });
+
+function transfer(overrides: Partial<Transfer> = {}): Transfer {
+  return {
+    position: at(100),
+    ledger: 100,
+    txHash: "aa".repeat(32),
+    token: XLM,
+    from: "GCPKBQCAVO5JLNSJHUYG2IHHG7NVMZPD3RHTJXP47FBNHKWMUD7H2AM5",
+    to: VAULT,
+    amount: 100n,
+    muxId: 1n,
+    ...overrides,
+  };
+}
+
+function invoice(overrides: Partial<Invoice> = {}): Invoice {
+  return {
+    asset: XLM,
+    amount: 100n,
+    received: 0n,
+    refunded: 0n,
+    paidOut: 0n,
+    expiresAt: 0n,
+    metaHash: Buffer.alloc(32, 7),
+    status: "Open",
+    ...overrides,
+  };
+}
+
+function settlement(overrides: Partial<Settlement> = {}): Settlement {
+  return {
+    txHash: "bb".repeat(32),
+    invoiceId: 1n,
+    amount: 100n,
+    reported: at(100),
+    ...overrides,
+  };
+}
+
+// --- decide ----------------------------------------------------------------
+
+test("a transfer to an open invoice is settled", () => {
+  assert.deepEqual(decide(transfer(), invoice(), NOW), { action: "settle", invoiceId: 1n });
+  assert.deepEqual(decide(transfer(), invoice({ status: "Partial" }), NOW), {
+    action: "settle",
+    invoiceId: 1n,
+  });
+});
+
+test("a transfer without an invoice number is left alone", () => {
+  for (const muxId of [null, 0n]) {
+    assert.deepEqual(decide(transfer({ muxId }), null, NOW), {
+      action: "skip",
+      reason: "no invoice number",
+    });
+  }
+});
+
+test("a transfer to a number that names no invoice is left alone", () => {
+  assert.deepEqual(decide(transfer({ muxId: 999n }), null, NOW), {
+    action: "skip",
+    reason: "unknown invoice",
+  });
+});
+
+test("a look-alike token does not pay an invoice", () => {
+  assert.deepEqual(decide(transfer({ token: OTHER_TOKEN }), invoice(), NOW), {
+    action: "skip",
+    reason: "wrong asset",
+  });
+});
+
+test("closed invoices are not paid out again", () => {
+  for (const status of ["Paid", "Cancelled", "Refunded"] as const) {
+    assert.deepEqual(decide(transfer(), invoice({ status }), NOW), {
+      action: "skip",
+      reason: "invoice closed",
+    });
+  }
+});
+
+test("an invoice is payable up to its expiry second, not after", () => {
+  const expiring = invoice({ expiresAt: BigInt(NOW) });
+  assert.equal(decide(transfer(), expiring, NOW).action, "settle");
+  assert.deepEqual(decide(transfer(), expiring, NOW + 1), {
+    action: "skip",
+    reason: "invoice expired",
+  });
+});
+
+// --- audit -----------------------------------------------------------------
+
+function books(overrides: Partial<AuditInput> = {}): AuditInput {
+  return {
+    transfers: [transfer()],
+    settlements: [settlement()],
+    invoices: new Map([[1n, invoice({ received: 100n, paidOut: 100n, status: "Paid" })]]),
+    allocated: new Map([[XLM, 0n]]),
+    cursor: at(100),
+    scannedFrom: 50,
+    complete: true,
+    ...overrides,
+  };
+}
+
+const mismatches = (input: AuditInput) =>
+  audit(input)
+    .filter((finding) => finding.level === "mismatch")
+    .map((finding) => finding.message);
+const notes = (input: AuditInput) =>
+  audit(input)
+    .filter((finding) => finding.level === "note")
+    .map((finding) => finding.message);
+
+test("books that match the ledger pass", () => {
+  assert.deepEqual(audit(books()), []);
+});
+
+test("a settlement with no transfer behind it is caught", () => {
+  const found = mismatches(books({ transfers: [] }));
+  assert.equal(found.length, 1);
+  assert.match(found[0]!, /no transfer into the vault exists there/);
+});
+
+test("a payment attributed to the wrong invoice is caught", () => {
+  const input = books({
+    transfers: [transfer({ muxId: 2n })],
+    invoices: new Map([
+      [1n, invoice({ received: 100n, paidOut: 100n, status: "Paid" })],
+      [2n, invoice()],
+    ]),
+  });
+  assert.match(mismatches(input)[0]!, /addressed to invoice 2/);
+});
+
+test("a stray transfer used to pay an invoice is caught", () => {
+  assert.match(mismatches(books({ transfers: [transfer({ muxId: null })] }))[0]!, /no invoice/);
+});
+
+test("a wrong amount is caught", () => {
+  const found = mismatches(books({ transfers: [transfer({ amount: 60n })] }));
+  assert.match(found[0]!, /reports 100, but the transfer moved 60/);
+});
+
+test("a transfer in another token is caught", () => {
+  const found = mismatches(books({ transfers: [transfer({ token: OTHER_TOKEN })] }));
+  assert.match(found[0]!, /not the invoice's asset/);
+});
+
+test("the same event settled twice is caught", () => {
+  const input = books({
+    settlements: [settlement(), settlement({ txHash: "cc".repeat(32) })],
+    invoices: new Map([[1n, invoice({ received: 200n, paidOut: 200n, status: "Paid" })]]),
+  });
+  assert.match(mismatches(input)[0]!, /already settled/);
+});
+
+test("an invoice total that settlements do not explain is caught", () => {
+  const input = books({
+    invoices: new Map([[1n, invoice({ received: 150n, paidOut: 150n, status: "Paid" })]]),
+  });
+  assert.match(mismatches(input)[0]!, /received 150, but its settlements add up to 100/);
+});
+
+test("an allocated total that invoices do not explain is caught", () => {
+  const input = books({
+    transfers: [transfer({ amount: 40n })],
+    settlements: [settlement({ amount: 40n })],
+    invoices: new Map([[1n, invoice({ received: 40n, status: "Partial" })]]),
+    allocated: new Map([[XLM, 10n]]),
+  });
+  assert.match(mismatches(input)[0]!, /10 of .* is allocated, but invoices hold 40/);
+});
+
+test("a transfer after the cursor is waiting, one before it was passed over", () => {
+  const input = books({
+    transfers: [transfer(), transfer({ position: at(90) }), transfer({ position: at(110) })],
+  });
+  assert.deepEqual(mismatches(input), []);
+  const found = notes(input);
+  assert.equal(found.length, 2);
+  assert.match(found[0]!, /was not attributed/);
+  assert.match(found[1]!, /waiting for the reconciler/);
+});
+
+test("a partial window checks settlements but not totals", () => {
+  const input = books({
+    complete: false,
+    // The invoice also received 400 before the window.
+    invoices: new Map([[1n, invoice({ amount: 500n, received: 500n, paidOut: 500n, status: "Paid" })]]),
+  });
+  assert.deepEqual(mismatches(input), []);
+  assert.match(notes(input).at(-1)!, /totals were not checked/);
+
+  const old = books({ complete: false, transfers: [], settlements: [settlement({ reported: at(40) })] });
+  assert.deepEqual(mismatches(old), []);
+  assert.match(notes(old)[0]!, /older than the window/);
+});
+
+// --- report ----------------------------------------------------------------
+
+test("amounts print with up to seven decimals", () => {
+  assert.equal(formatUnits(250000000n), "25");
+  assert.equal(formatUnits(1250000n), "0.125");
+  assert.equal(formatUnits(1n), "0.0000001");
+  assert.equal(formatUnits(0n), "0");
+  assert.equal(formatUnits(-15000000n), "-1.5");
+});
+
+// --- service state ---------------------------------------------------------
+
+test("the state file keeps the key and only real, distinct vault ids", () => {
+  const text = JSON.stringify({ secret: "S-kept", vaults: [VAULT, "not a vault", 7, null, VAULT, XLM] });
+  assert.deepEqual(parseState(text, 10), { secret: "S-kept", vaults: [VAULT, XLM], webhooks: {} });
+  assert.deepEqual(parseState(text, 1).vaults, [VAULT]);
+  assert.deepEqual(parseState("{}", 10), { secret: undefined, vaults: [], webhooks: {} });
+});
+
+test("a damaged state file is an error, never an empty state", () => {
+  // An empty state would make a new key and save it over the old one.
+  assert.throws(() => parseState('{"secret": "S-ke', 10), /not valid JSON/);
+  assert.throws(() => parseState("[]", 10), /not a JSON object/);
+  assert.throws(() => parseState('{"secret": 5}', 10), /"secret" is not text/);
+});
+
+// --- webhooks ----------------------------------------------------------------
+
+test("only addresses on the public internet count as public", () => {
+  for (const address of ["8.8.8.8", "203.0.114.7", "2606:4700:4700::1111"]) assert.equal(isPublicAddress(address), true, address);
+  const notPublic = [
+    "127.0.0.1",
+    "10.1.2.3",
+    "172.16.0.1",
+    "172.31.255.255",
+    "192.168.1.10",
+    "169.254.169.254", // cloud metadata
+    "100.64.0.1",
+    "0.0.0.0",
+    "255.255.255.255",
+    "::1",
+    "::",
+    "::ffff:127.0.0.1",
+    "::ffff:8.8.8.8",
+    "fd00::1",
+    "fe80::1",
+    "shop.example", // a name is not an address
+  ];
+  for (const address of notPublic) assert.equal(isPublicAddress(address), false, address);
+});
+
+test("a webhook address must be public https, unless local ones are allowed", () => {
+  assert.equal(webhookUrlProblem("https://shop.example/hooks/waybill", false), null);
+  assert.equal(webhookUrlProblem("https://shop.example:8443/hooks?k=1", false), null);
+  const refused = [
+    "http://shop.example/hooks",
+    "ftp://shop.example/",
+    "shop.example/hooks",
+    "https://localhost/hooks",
+    "https://api.localhost/hooks",
+    "https://127.0.0.1/hooks",
+    "https://10.0.0.8/hooks",
+    "https://[::1]/hooks",
+    "https://169.254.169.254/latest/meta-data",
+    "https://user:pass@shop.example/hooks",
+    `https://shop.example/${"a".repeat(300)}`,
+  ];
+  for (const url of refused) assert.notEqual(webhookUrlProblem(url, false), null, url);
+
+  // Development on one machine: the shop's server is next door.
+  assert.equal(webhookUrlProblem("http://localhost:8791/hooks", true), null);
+  assert.notEqual(webhookUrlProblem("file:///etc/passwd", true), null);
+});
+
+test("the signature covers the time and every byte of the body", () => {
+  const header = signatureHeader("secret", 1_800_000_000, '{"id":"1"}');
+  assert.match(header, /^t=1800000000,v1=[0-9a-f]{64}$/);
+  assert.equal(header, signatureHeader("secret", 1_800_000_000, '{"id":"1"}'));
+  assert.notEqual(header, signatureHeader("secret", 1_800_000_000, '{"id":"2"}'));
+  assert.notEqual(header, signatureHeader("secret", 1_800_000_001, '{"id":"1"}'));
+  assert.notEqual(header, signatureHeader("other", 1_800_000_000, '{"id":"1"}'));
+});
+
+test("a paid invoice becomes an event a shop can act on", () => {
+  const raw: RawEvent = {
+    id: `${at(120).toid}-1`,
+    ledger: 120,
+    ledgerClosedAt: "2026-12-16T15:23:00Z",
+    txHash: "cc".repeat(32),
+    contractId: VAULT,
+    topics: ["invoice_paid", 7n],
+    data: { payout: "GCPKBQCAVO5JLNSJHUYG2IHHG7NVMZPD3RHTJXP47FBNHKWMUD7H2AM5", net: 995n, fee: 5n },
+  };
+  assert.deepEqual(paidEvent(VAULT, raw, invoice({ amount: 1000n, status: "Paid" })), {
+    id: `${at(120).toid}-1`,
+    type: "invoice.paid",
+    vault: VAULT,
+    invoice: "7",
+    asset: XLM,
+    amount: "1000",
+    net: "995",
+    fee: "5",
+    payout: "GCPKBQCAVO5JLNSJHUYG2IHHG7NVMZPD3RHTJXP47FBNHKWMUD7H2AM5",
+    ledger: 120,
+    tx: "cc".repeat(32),
+    paidAt: "2026-12-16T15:23:00Z",
+  });
+  assert.equal(paidEvent(VAULT, { ...raw, topics: ["invoice_settled", 7n] }, invoice()), null);
+});
+
+test("a webhook is posted with its headers, and only to an address that may be used", async () => {
+  let seen: { signature: string | undefined; body: string } | null = null;
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      seen = { signature: request.headers["waybill-signature"] as string | undefined, body };
+      response.writeHead(204).end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/hooks`;
+  try {
+    assert.equal(await post(url, { "Waybill-Signature": "t=1,v1=ab" }, '{"id":"1"}', true), 204);
+    assert.deepEqual(seen, { signature: "t=1,v1=ab", body: '{"id":"1"}' });
+    // The same address is off limits when local ones are not allowed.
+    await assert.rejects(post(url, {}, "{}", false), /must start with https/);
+  } finally {
+    server.close();
+  }
+});
+
+test("the state file keeps a webhook only for a watched vault, and only when it is whole", () => {
+  const hook = { url: "https://shop.example/hooks", secret: "s", after: "515396075520-1" };
+  const text = JSON.stringify({
+    vaults: [VAULT],
+    webhooks: { [VAULT]: hook, [XLM]: hook, broken: { url: 1 } },
+  });
+  assert.deepEqual(parseState(text, 10).webhooks, { [VAULT]: hook });
+  assert.deepEqual(parseState(JSON.stringify({ vaults: [VAULT], webhooks: { [VAULT]: { ...hook, after: "soon" } } }), 10).webhooks, {});
+  assert.deepEqual(parseState("{}", 10).webhooks, {});
+});
+
+test("the watch list limit comes from the setting only when it is a whole number above zero", () => {
+  assert.equal(maxVaults("50"), 50);
+  for (const unusable of [undefined, "", "0", "-3", "2.5", "many"]) assert.equal(maxVaults(unusable), 200);
+});
