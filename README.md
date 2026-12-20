@@ -256,8 +256,8 @@ cargo test     # contract, 35 tests, no network
 
 [CI](.github/workflows/ci.yml) runs these on every push, together with
 `cargo fmt`, `cargo clippy`, the build of the static site and the build of
-the contract, whose hash it compares with the code new vaults are deployed
-from.
+the contract. It reports the hash of the contract it built and keeps the
+file as an artifact of the run.
 
 ### Build the contract
 
@@ -507,6 +507,11 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
   with an order's link can read that order and fetch its file. A payment in
   USDC needs the testnet DEX to have a path from XLM, which the demo wallet
   swaps from.
+- There is no verified build yet. The code on testnet was built on a
+  Windows machine; CI builds the same source on Linux with the same
+  compiler and Stellar CLI and gets other bytes, so the hash CI reports
+  (`74c8bc0c…` on 20 Dec 2026) is not the one vaults run (`2f528de7…`).
+  Building the published code from the CI's file would close that gap.
 - The owner cannot be changed after deployment.
 - Amounts are printed with seven decimals, which is right for Stellar assets
   but not for every custom token.

@@ -85,7 +85,10 @@ stellar contract build
 ```
 
 `.github/workflows/ci.yml` runs the same on every push and pull request, and
-builds the contract and the static site. Keep the two lists in step.
+builds the contract and the static site. Keep the two lists in step. The
+contract CI builds on Linux does not hash to `PUBLISHED_WASM_HASH`, which
+came from a build on Windows; do not make CI require that until the
+published code is one that CI built.
 
 TypeScript runs through `tsx`; there is no build step and imports keep their
 `.ts` extension.

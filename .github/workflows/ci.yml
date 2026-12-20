@@ -39,17 +39,19 @@ jobs:
       - uses: stellar/stellar-cli@v30.0.1
       - name: Build the contract
         run: stellar contract build
-      - name: Compare with the published code hash
+      # The code on testnet was built on a Windows machine. The same source
+      # built here has other bytes, so the two hashes are reported side by
+      # side and not required to match. See "Known limits" in the README.
+      - name: Report the code hash
         run: |
           built=$(sha256sum target/wasm32v1-none/release/invoice_vault.wasm | cut -d' ' -f1)
           published=$(grep -oE '[0-9a-f]{64}' packages/sdk/src/published.ts | head -n 1)
-          echo "built here: $built"
-          echo "published:  $published"
-          if [ "$built" = "$published" ]; then
-            echo "::notice title=Contract build::Byte for byte the code new vaults are deployed from ($built)."
-          else
-            echo "::warning title=Contract build::Differs from the published code hash (built $built, published $published)."
-          fi
+          echo "::notice title=Contract build::sha256 $built (Linux, rustc $RUST_VERSION, stellar-cli 30.0.1). On testnet: $published."
+      - uses: actions/upload-artifact@v7
+        with:
+          name: invoice_vault.wasm
+          path: target/wasm32v1-none/release/invoice_vault.wasm
+          if-no-files-found: error
 
   node:
     name: SDK, reconciler, shop and web (Node)
