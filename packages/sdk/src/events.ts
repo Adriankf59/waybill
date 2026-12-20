@@ -43,6 +43,12 @@ export interface RawEvent {
   /** Topics and data, already converted to native values. */
   topics: unknown[];
   data: unknown;
+  /**
+   * The same topics and data as the network gave them, as base64 XDR. There
+   * when the event was read from the RPC or from a recording, so that it can
+   * be recorded without losing anything.
+   */
+  xdr?: { topics: string[]; value: string };
 }
 
 /** A token `transfer` event. */
@@ -153,6 +159,9 @@ export interface EventScan {
   latestLedger: number;
 }
 
+/** Ranges longer than one window are read this many windows at a time. */
+const SCANS_AT_ONCE = 3;
+
 /**
  * Reads every event matching `filters` from `fromLedger` up to the ledger
  * that was latest when the scan began, or up to `toLedger` when given,
@@ -160,8 +169,8 @@ export interface EventScan {
  *
  * A start before the RPC's retention window is moved up to its oldest ledger;
  * the ledger actually used is returned. A range that ends before that window
- * reads nothing. The range is read in windows, and a window the RPC finds too
- * expensive is retried at half the size.
+ * reads nothing. The range is read in windows, a few at a time, and a window
+ * the RPC finds too expensive is retried at half the size.
  */
 export async function fetchEvents(
   server: rpc.Server,
@@ -175,13 +184,33 @@ export async function fetchEvents(
   if (latestLedger < oldest) return { events: [], startLedger: oldest, latestLedger };
   const startLedger = Math.min(Math.max(fromLedger, oldest), latestLedger);
 
+  // Windows do not overlap, so reading several at once finds each event once.
+  const windows: [number, number][] = [];
+  for (let first = startLedger; first <= latestLedger; first += MAX_WINDOW) {
+    windows.push([first, Math.min(first + MAX_WINDOW - 1, latestLedger)]);
+  }
+  const found: RawEvent[][] = [];
+  for (let index = 0; index < windows.length; index += SCANS_AT_ONCE) {
+    const batch = windows.slice(index, index + SCANS_AT_ONCE);
+    found.push(...(await Promise.all(batch.map(([first, last]) => scanWindow(server, filters, first, last)))));
+  }
+  return { events: found.flat(), startLedger, latestLedger };
+}
+
+/** Every matching event in ledgers `first` to `last`, both of which the RPC serves, oldest first. */
+async function scanWindow(
+  server: rpc.Server,
+  filters: rpc.Api.EventFilter[],
+  first: number,
+  last: number,
+): Promise<RawEvent[]> {
   const seen = new Set<string>();
   const events: RawEvent[] = [];
-  let start = startLedger;
+  let start = first;
   let size = MAX_WINDOW;
-  while (start <= latestLedger) {
+  while (start <= last) {
     // `endLedger` is exclusive.
-    const end = Math.min(start + size, latestLedger + 1);
+    const end = Math.min(start + size, last + 1);
     let page: rpc.Api.GetEventsResponse;
     try {
       page = await server.getEvents({ filters, startLedger: start, endLedger: end, limit: PAGE_SIZE });
@@ -203,22 +232,23 @@ export async function fetchEvents(
         contractId: event.contractId?.contractId() ?? "",
         topics: event.topic.map((topic) => scValToNative(topic)),
         data: scValToNative(event.value),
+        xdr: { topics: event.topic.map((topic) => topic.toXDR("base64")), value: event.value.toXDR("base64") },
       });
     }
 
-    const last = page.events.at(-1);
-    if (page.events.length < PAGE_SIZE || last === undefined) {
+    const newest = page.events.at(-1);
+    if (page.events.length < PAGE_SIZE || newest === undefined) {
       start = end;
       size = Math.min(MAX_WINDOW, size * 2);
-    } else if (last.ledger > start) {
+    } else if (newest.ledger > start) {
       // A full page: the window was cut short. Read on from the last ledger
       // seen, which may have more events than fitted on the page.
-      start = last.ledger;
+      start = newest.ledger;
     } else {
       throw new Error(`More than ${PAGE_SIZE} matching events in ledger ${start}`);
     }
   }
-  return { events, startLedger, latestLedger };
+  return events;
 }
 
 /** Matches token `transfer` events whose destination is `vaultId`, from any token. */
