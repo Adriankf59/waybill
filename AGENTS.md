@@ -84,6 +84,9 @@ cargo clippy --all-targets -- -D warnings
 stellar contract build
 ```
 
+`.github/workflows/ci.yml` runs the same on every push and pull request, and
+builds the contract and the static site. Keep the two lists in step.
+
 TypeScript runs through `tsx`; there is no build step and imports keep their
 `.ts` extension.
 

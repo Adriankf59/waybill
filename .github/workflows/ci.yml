@@ -1,0 +1,69 @@
+# What `AGENTS.md` lists under "Build and test", run on every push and pull
+# request. None of it needs a key or the network of Stellar.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: Contract (Rust)
+    runs-on: ubuntu-latest
+    env:
+      # The compiler the published code was built with. Another version may
+      # build the same contract into different bytes.
+      RUST_VERSION: "1.93.1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy --target wasm32v1-none
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Unit tests
+        run: cargo test
+      # Soroban SDK 30 builds a contract only through the Stellar CLI.
+      - uses: stellar/stellar-cli@v30.0.1
+      - name: Build the contract
+        run: stellar contract build
+      - name: Compare with the published code hash
+        run: |
+          built=$(sha256sum target/wasm32v1-none/release/invoice_vault.wasm | cut -d' ' -f1)
+          published=$(grep -oE '[0-9a-f]{64}' packages/sdk/src/published.ts | head -n 1)
+          echo "built here: $built"
+          echo "published:  $published"
+          if [ "$built" = "$published" ]; then
+            echo "::notice title=Contract build::Byte for byte the code new vaults are deployed from ($built)."
+          else
+            echo "::warning title=Contract build::Differs from the published code hash (built $built, published $published)."
+          fi
+
+  node:
+    name: SDK, reconciler, shop and web (Node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Unit tests
+        run: npm test
+      - name: Type check
+        run: npm run typecheck
+      - name: Build the static site
+        run: npm run build

@@ -1,5 +1,7 @@
 # Waybill
 
+[![CI](https://github.com/Adriankf59/waybill/actions/workflows/ci.yml/badge.svg)](https://github.com/Adriankf59/waybill/actions/workflows/ci.yml)
+
 Stablecoin checkout on Stellar where a paid order is a finished order. Every
 order gets its own deposit address. The moment it is paid, the merchant's
 contract pays the merchant out and the shop's server is told with a signed
@@ -251,6 +253,11 @@ npm test       # reconciler, SDK, shop and web logic, 107 tests, no network
 npm run typecheck
 cargo test     # contract, 35 tests, no network
 ```
+
+[CI](.github/workflows/ci.yml) runs these on every push, together with
+`cargo fmt`, `cargo clippy`, the build of the static site and the build of
+the contract, whose hash it compares with the code new vaults are deployed
+from.
 
 ### Build the contract
 
