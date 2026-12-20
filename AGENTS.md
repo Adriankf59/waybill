@@ -77,6 +77,16 @@ TypeScript reconciler that reports incoming payments to it. See
   copy), `config.ts`, `docs-content.ts` (the guide's prose), `strkey.ts`
 - `web/hooks/` — `language.tsx` (EN/ID context), `poll.ts`, `ask.ts`
 - `scripts/demo.ts` — the whole flow on testnet in one command
+- Order proofs: `packages/shop/src/proof.ts` (a published proof's schema
+  and its strict reader; imports nothing, because the browser bundles it),
+  `packages/shop/src/publish.ts` (makes proofs from the shop's answer; Node
+  only), `scripts/proof.ts` (`npm run proof:publish`),
+  `web/lib/proofs.json` (the published list, written by that command),
+  `web/lib/proof.ts` (the check of one proof against the ledger, and the
+  public receipt; pure but for the injected reads),
+  `web/components/proof.tsx` and `proof-receipt.tsx` (the page at
+  `/proof/`), `packages/release/src/ledger.ts` (what a contract runs, read
+  with the RPC alone, shared with the browser)
 - `scripts/recovery.ts` — a receiver outage replayed locally, no network;
   with `--write` it records the lab's scenarios (`npm run trace:recovery`)
 - `scripts/dev.ts` — web app plus reconciler service plus demo shop
@@ -266,6 +276,30 @@ vault is a payment.
   (webhook, deliveries, payout, fee), and the merchant's view of a live
   order reads only the fields listed in `PublicOrder`, which the shop tells
   any holder of the order's link. The hosted pay page shows none of it.
+- A published proof is public and is made on purpose. `publish.ts` picks
+  every field by name; nothing of an order is copied over as a whole, and
+  `parseProofs` refuses a field it does not know. A proof never holds an
+  order's id, the address of a file, a signature, a webhook's body or a
+  payer's address. Its id is a one-way hash of the order's id; do not add a
+  way from a proof back to an order, and do not make the shop's server
+  publish by itself.
+- `web/lib/proofs.json` is written by `npm run proof:publish`, never by
+  hand. A test makes the simulated example again and compares it with the
+  file: after a change to the engine or the shop that changes what happens,
+  run `npm run proof:publish -- --fixture`.
+- The proof page judges three layers apart (ledger, merchant record,
+  deployment) and never merges them into one verdict. One confirmed
+  difference is `MISMATCH` whatever else agrees or is missing; a check that
+  rests on a recording caps its layer at `PARTIAL`; `VERIFIED` is for
+  evidence read from a network, and a fixture that agrees is a "Fixture
+  match". A proof of one invoice is not an audit of its vault.
+- What the proof page draws, prints and exports is one `PublicReceipt`, made
+  field by field in `receiptOf`. Give `ReceiptView` nothing else: a fact
+  that is not in the receipt is not on the page. A simulated proof names no
+  transaction and gets no explorer link.
+- The proof page only reads. The id from the link goes through
+  `proofIdFrom` and is looked up by exact match in the bundled list; it is
+  never shown back and never put into a request.
 - The lab's page calls no network and keeps nothing in the browser, so it
   cannot touch a shop or another tab. `lab.ts` is Node only and stays out
   of `web/`; a test follows the page's imports to check both.

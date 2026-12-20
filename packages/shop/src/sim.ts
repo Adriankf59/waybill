@@ -23,6 +23,7 @@ export class SimLedger {
   private nextId = 1n;
   private readonly invoices = new Map<bigint, Invoice>();
   private readonly events: RawEvent[] = [];
+  private readonly transfers: Transfer[] = [];
   /** Before this ledger the pretend RPC serves nothing, as a real one drops what is older than a week. */
   oldest = 0;
   /** Invoices whose lookup answers "no such invoice" for now, as a node that lags behind would. */
@@ -32,7 +33,7 @@ export class SimLedger {
     readonly vault: string,
     /** Milliseconds. The ledger's clock is this one. */
     private readonly now: () => number,
-    private readonly feeBps = 50n,
+    readonly feeBps = 50n,
     firstLedger = 1000,
   ) {
     this.ledger = firstLedger;
@@ -84,6 +85,7 @@ export class SimLedger {
     const invoice = this.invoices.get(invoiceId) ?? null;
     const position = { toid: BigInt(this.ledger) << 32n, event: 0 };
     const transfer: Transfer = { position, ledger: this.ledger, txHash: "", token: token ?? invoice?.asset ?? "", from: PAYER, to: this.vault, amount, muxId: invoiceId };
+    this.transfers.push(transfer);
     const decision = decide(transfer, invoice, Math.floor(this.now() / 1000));
     if (decision.action === "skip" || invoice === null) return { skipped: decision.action === "skip" ? decision.reason : "unknown invoice" };
 
@@ -133,6 +135,11 @@ export class SimLedger {
     if (this.hidden.has(invoiceId)) return null;
     const invoice = this.invoices.get(invoiceId);
     return invoice === undefined ? null : { ...invoice };
+  }
+
+  /** Every transfer sent to the vault so far, counted or not: what the token's own events would show. */
+  incoming(): Transfer[] {
+    return this.transfers.map((transfer) => ({ ...transfer }));
   }
 
   /** Every event so far, for a test that wants to count them. */

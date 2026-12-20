@@ -257,6 +257,74 @@ npm run shop:setup   # once
 npm run shop
 ```
 
+### Order proofs
+
+`/proof/?id=<public id>` shows what anyone can check about one order,
+without a wallet. It is for a judge or a customer who wants to see that an
+order was paid and settled, not take the shop's word for it.
+
+A proof names one invoice (network, vault, number, asset) and carries the
+shop's own record of the order. The page reads the ledger's side again on
+every visit and on every press of **Verify again**: the invoice as the vault
+stores it, the events about it, the fee rate, and the code the vault runs.
+All of it is read-only from Stellar testnet; nothing is sent or signed, and
+the id in the link is never put into a request.
+
+What it shows, each with where it was read from:
+
+- **Invoice evidence**, **customer payment** (every counted transfer, with
+  its transaction), **merchant payout**, **protocol fee** and the
+  **settlement transaction**, from the ledger. Amounts are the ledger's own
+  whole numbers, never rounded through a floating-point number.
+- **Webhook acknowledgement** and **product entitlement**, from the
+  merchant's record. A right to the file is shown as granted only when the
+  event the shop acknowledged is the vault's own paid event for that invoice.
+- **Deployment provenance**: the code the vault runs against
+  [`deployments/testnet.json`](deployments/testnet.json), through the same
+  `judge` that `npm run verify:deployment` uses.
+- **Verification coverage**: every check, whether it agrees, differs or
+  could not be made, and why.
+
+Three layers are judged apart, and none stands in for another: the ledger,
+the merchant's record, the deployment. Each gets one of four words.
+`MISMATCH` when something that was read differs from what is claimed, and
+that outweighs everything that agrees or is missing. `PARTIAL` when nothing
+differs but not everything could be checked, or part of it rests on a
+recording of events the RPC no longer serves. `UNAVAILABLE` when nothing
+could be checked. `VERIFIED` only when everything was read and agrees. A
+check of one invoice is not an audit of the vault, and is not presented as
+one: the reconciler's `audit` is run over that invoice's own settlements and
+the transfers they point at.
+
+Two proofs ship with the site:
+
+- A **simulated example**: a payment in two parts, made by running the
+  delivery engine and the shop's server over a vault of fixtures. It is
+  labelled a simulation, names no network and no transaction, and its
+  verdict reads "Fixture match", never "Verified".
+- **Invoice #1 of the example vault on testnet**, a proof of the ledger
+  alone. No shop order stands behind it, so the page says nothing about a
+  webhook or a right to a file.
+
+No order of the live demo shop is published yet. Publishing is a decision,
+so it is a command the shop's operator runs, never something the server does
+by itself:
+
+```sh
+npm run proof:publish -- --fixture                         # the simulated example, made again
+npm run proof:publish -- --ledger --vault <C…> --invoice 1 # an invoice with no shop order; reads testnet
+npm run proof:publish -- --state <folder> --order <id>     # a shipped order, from the shop's own files
+npm run proof:publish -- --remove <proof id>
+```
+
+A proof's id is a one-way hash of the order's id. It opens the proof and
+nothing else: no order, no file and no pay link can be reached with it. A
+proof carries no order id, no address of a file, no signature, no webhook
+body and no payer's address, and the reader refuses any field it does not
+know. **Download JSON** and **Print** give the same facts as the screen:
+all three are drawn from one object,
+[`PublicReceipt`](web/lib/proof.ts).
+
 ### Webhooks
 
 A shop's server can be told when an invoice is paid. The vault's owner opens
@@ -364,7 +432,7 @@ Without arguments the first three read the example vault on testnet.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 192 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 210 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run typecheck
@@ -509,6 +577,7 @@ after the payment was confirmed.
 | Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
 | Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download. The order's page shows a customer view and a merchant view of the one order |
+| Order proof | Working: `/proof/?id=…` checks one published order without a wallet, in three layers judged apart (ledger, merchant record, deployment), with Verify again, a JSON export and a print view. Ships with a simulated example and a ledger-only proof of an invoice on testnet. No order of the live shop is published yet |
 | Recovery lab | Working: `/recovery/` replays a recording of the delivery engine and the shop's server through seven scenarios (an outage, a normal checkout, a duplicate notification, a payment in part, for another amount, too late, and after a cancellation), in the same two views. A simulation with a fixture ledger; a static page that calls nothing |
 | Verified deployment | The release workflow, the deployment manifest and `npm run verify:deployment` are in place and tested offline. No release has been cut: on testnet the command reports `NOT VERIFIED` |
 | Pay widget, npm package | Not built |
@@ -687,6 +756,12 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
   the contract's rules, and its times are a clock moved by hand. It holds
   seven recorded scenarios and as many repeats as were recorded; it is not
   a place to try arbitrary faults.
+- An order proof's merchant record is a copy made when the proof was
+  published. Verify again reads the ledger again, not the shop. Who built a
+  vault's code is not checked in the browser: that needs a signature check,
+  which `npm run verify:deployment` does. Events older than the RPC serves
+  are taken from the service's recording and the ledger's verdict is then
+  `PARTIAL`; without the service there is nothing to take them from.
 - The merchant view of an order is a demonstration of what a shop could
   show its own staff, drawn from the demo shop's public answer. Waybill has
   no merchant sign-in, and nothing in that view is private to the shop.

@@ -1,0 +1,87 @@
+{
+  "schema": "waybill-order-proofs/1",
+  "proofs": [
+    {
+      "id": "s1d4e8d821f61d9922ab5b04f",
+      "basis": "fixture",
+      "network": "simulated",
+      "vault": "CA5AJGIL2OKPJKK3PKVUYBT5BA4UUUAEJ4JVUAIXJZXAOR2B557D7EBF",
+      "invoice": "1",
+      "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "merchant": {
+        "product": "icons",
+        "currency": "XLM",
+        "asked": "100000000",
+        "state": "fulfilled",
+        "entitlements": 1,
+        "deliveries": 1,
+        "acknowledgedAt": "2026-12-20T12:01:00.000Z",
+        "fulfilledAt": "2026-12-20T12:01:00.000Z",
+        "review": null,
+        "event": {
+          "id": "4316442132480-1",
+          "tx": null,
+          "ledger": 1005,
+          "paidAt": "2026-12-20T12:01:00Z",
+          "asked": "100000000",
+          "net": "99500000",
+          "fee": "500000"
+        },
+        "recordedAt": "2026-12-20T12:01:00.000Z"
+      },
+      "fixture": {
+        "feeBps": 50,
+        "invoice": {
+          "status": "Paid",
+          "asked": "100000000",
+          "received": "100000000",
+          "refunded": "0",
+          "paidOut": "100000000"
+        },
+        "transfers": [
+          {
+            "position": "4303557230592-0",
+            "ledger": 1002,
+            "amount": "40000000"
+          },
+          {
+            "position": "4312147165184-0",
+            "ledger": 1004,
+            "amount": "60000000"
+          }
+        ],
+        "settlements": [
+          {
+            "position": "4307852197888-0",
+            "reports": "4303557230592-0",
+            "ledger": 1003,
+            "amount": "40000000"
+          },
+          {
+            "position": "4316442132480-0",
+            "reports": "4312147165184-0",
+            "ledger": 1005,
+            "amount": "60000000"
+          }
+        ],
+        "paid": {
+          "ledger": 1005,
+          "at": "2026-12-20T12:01:00Z",
+          "net": "99500000",
+          "fee": "500000",
+          "payout": "GCPKBQCAVO5JLNSJHUYG2IHHG7NVMZPD3RHTJXP47FBNHKWMUD7H2AM5"
+        }
+      }
+    },
+    {
+      "id": "l43e9370ea32a493b8bd9db6e",
+      "basis": "testnet",
+      "network": "Test SDF Network ; September 2015",
+      "vault": "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF",
+      "invoice": "1",
+      "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "merchant": null,
+      "fixture": null
+    }
+  ]
+}

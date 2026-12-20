@@ -296,6 +296,14 @@ async function sandbox(invoiceAsks: (ordered: bigint) => bigint = (ordered) => o
       return record({ kind: "reload" });
     },
 
+    /** The order as the shop answers for it, and all the simulated vault holds: what a published example is made from. */
+    async evidence() {
+      const now = await view();
+      const invoice = ledger.read(BigInt(now.invoice));
+      expect(invoice !== null, "the simulated vault has the invoice");
+      return { order: now, invoice, events: ledger.all(), transfers: ledger.incoming(), feeBps: Number(ledger.feeBps), at: new Date(clock.now).toISOString() };
+    },
+
     async close() {
       await shop.stop();
       await new Promise<void>((resolve) => {
@@ -512,6 +520,23 @@ export async function runScenario(id: ScenarioId): Promise<Scenario> {
     if (story.ships) expect(end.shop.rights === 1 && end.disk.shipped === 1 && end.shop.download === 200, "the order ends with one right to its file");
     else expect(end.shop.rights === 0 && end.disk.shipped === 0 && end.shop.download === 402, "the order ends with no right to its file");
     return { id, order, open, recovered, steps: lab.steps };
+  } finally {
+    await lab.close();
+  }
+}
+
+/**
+ * Plays the payment in two parts to its end, in a sandbox of its own, and
+ * returns the order and its simulated ledger. The published example at
+ * /proof/ is made from this, so it shows what the engine and the shop did.
+ */
+export async function playForProof() {
+  const story = STORIES.partial;
+  const lab = await sandbox(story.invoiceAsks);
+  try {
+    const order = await lab.order();
+    await story.play(lab, BigInt(order.amount));
+    return await lab.evidence();
   } finally {
     await lab.close();
   }

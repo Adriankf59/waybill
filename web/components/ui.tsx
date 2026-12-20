@@ -59,7 +59,7 @@ export function LangToggle() {
   );
 }
 
-type Page = "dashboard" | "shop" | "recovery" | "docs";
+type Page = "dashboard" | "shop" | "recovery" | "proof" | "docs";
 
 /** Top bar of the app screens. `nav` shows the links between them; `right` goes before the language switch. */
 export function AppHeader({ current, nav = true, right }: { current?: Page; nav?: boolean; right?: ReactNode }) {
@@ -80,6 +80,9 @@ export function AppHeader({ current, nav = true, right }: { current?: Page; nav?
             </Link>
             <Link className="top__link" href="/recovery/" aria-current={here("recovery")}>
               {t("common.recovery")}
+            </Link>
+            <Link className="top__link" href="/proof/" aria-current={here("proof")}>
+              {t("common.proof")}
             </Link>
             <Link className="top__link" href="/docs/" aria-current={here("docs")}>
               {t("common.docs")}

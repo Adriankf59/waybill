@@ -13,6 +13,7 @@
     "demo": "tsx scripts/demo.ts",
     "demo:recovery": "tsx scripts/recovery.ts",
     "trace:recovery": "tsx scripts/recovery.ts --write web/lib/recovery-trace.json",
+    "proof:publish": "tsx scripts/proof.ts",
     "build": "next build web",
     "service": "tsx packages/reconciler/src/serve.ts",
     "shop": "tsx packages/shop/src/serve.ts",

@@ -12,6 +12,7 @@ import {
   firstInvoiceLedger,
   held,
   ledgerOf,
+  mergeEvents,
   parseSettlement,
   parseTransfer,
   parseWithdrawal,
@@ -19,6 +20,7 @@ import {
   recordedEvents,
   transfersTo,
   type Invoice,
+  type LedgerRange,
   type Position,
   type RawEvent,
   type Recording,
@@ -576,4 +578,75 @@ export async function loadPaidRecord(
     recorded.transfers.map(parseTransfer).filter((transfer): transfer is Transfer => transfer !== null && transfer.to === vault.id),
   );
   return fromRecording === null ? null : { ...fromRecording, recorded: true };
+}
+
+/* ----------------------------------------------------- one invoice's events */
+
+/** What was read about one invoice: the vault's events that name it, and the transfers its settlements point at. */
+export interface InvoiceEvents {
+  /** The vault's events about the invoice, oldest first. */
+  own: RawEvent[];
+  /** Every transfer into the vault in the ledgers below. */
+  transfers: Transfer[];
+  /** The ledgers whose transfers were read. A settlement that reports one outside them could not be checked. */
+  ledgers: LedgerRange[];
+  /** The events reach back to the invoice's creation, so every one about it is here. */
+  complete: boolean;
+  /** Some of this is older than the RPC serves and comes from a recording. Whoever shows it says so. */
+  recorded: boolean;
+}
+
+/**
+ * Reads the events about one invoice, for a check of that invoice alone.
+ * Everything the RPC still serves comes from it. When that does not reach
+ * back to the invoice's creation, `recording` is asked for one of the same
+ * vault and network, and only what is older than the RPC serves is taken
+ * from it.
+ */
+export async function loadInvoiceEvents(vault: Vault, invoiceId: bigint, recording?: () => Promise<Recording | null>): Promise<InvoiceEvents> {
+  const server = vault.chain.server;
+  const live = await fetchEvents(server, [aboutInvoice(vault.id, invoiceId)], 0);
+  const created = (events: RawEvent[]) => events.some((event) => event.topics[0] === "invoice_created" && event.topics[1] === invoiceId);
+
+  let own = live.events;
+  let recorded = false;
+  let kept: ReturnType<typeof recordedEvents> | null = null;
+  if (!created(own) && recording !== undefined) {
+    const asked = await recording();
+    if (asked !== null && asked.vault === vault.id && asked.networkPassphrase === vault.chain.networkPassphrase) {
+      kept = recordedEvents(asked);
+      const older = kept.own.filter((event) => event.topics[1] === invoiceId && event.ledger < live.startLedger);
+      if (older.length > 0) {
+        own = mergeEvents(live.events, older);
+        recorded = true;
+      }
+    }
+  }
+
+  const wanted = new Set<number>();
+  for (const event of own) {
+    const settlement = parseSettlement(event);
+    if (settlement !== null) wanted.add(ledgerOf(settlement.reported));
+  }
+  const transfers: Transfer[] = [];
+  const ledgers: LedgerRange[] = [];
+  for (const ledger of wanted) {
+    if (ledger >= live.startLedger) {
+      const scan = await fetchEvents(server, [transfersTo(vault.id)], ledger, ledger);
+      for (const event of scan.events) {
+        const transfer = parseTransfer(event);
+        if (transfer !== null && transfer.to === vault.id) transfers.push(transfer);
+      }
+      ledgers.push([ledger, ledger]);
+    } else if (kept !== null) {
+      const found = kept.transfers.filter((event) => event.ledger === ledger).map(parseTransfer);
+      for (const transfer of found) if (transfer !== null && transfer.to === vault.id) transfers.push(transfer);
+      // A recording that holds nothing for that ledger has not shown there was nothing in it.
+      if (found.length > 0) {
+        ledgers.push([ledger, ledger]);
+        recorded = true;
+      }
+    }
+  }
+  return { own, transfers, ledgers, complete: created(own), recorded };
 }
