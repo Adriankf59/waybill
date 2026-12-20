@@ -1,20 +1,30 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Address, extractBaseAddress, Keypair, Networks } from "@stellar/stellar-sdk";
+import { Address, extractBaseAddress, Keypair, nativeToScVal, Networks, xdr } from "@stellar/stellar-sdk";
 
 import {
+  addToRecording,
   comparePositions,
   contractErrorCode,
+  covers,
   depositAddress,
+  emptyRecording,
   firstInvoiceLedger,
   ledgerOf,
   MAX_INVOICE_ID,
+  mergeEvents,
+  mergeRanges,
   parseEventId,
+  parseRecording,
   parseSettlement,
   parseTransfer,
   provesWebhook,
+  rawOf,
+  recordedEvents,
+  recordedOf,
   webhookProof,
   type RawEvent,
+  type RecordedEvent,
 } from "../src/index.ts";
 
 const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
@@ -184,4 +194,115 @@ test("the signed webhook request can never be submitted", () => {
   assert.equal(proof.sequence, "0");
   assert.equal(proof.source, owner);
   assert.deepEqual(proof.operations.map((operation) => operation.type), ["manageData"]);
+});
+
+// --- recordings --------------------------------------------------------------
+
+/** A transfer into the vault as the network encodes it, in `ledger`. */
+function recordedTransfer(ledger: number, amount = 250000000n, muxId = 1n): RecordedEvent {
+  const symbol = (text: string) => nativeToScVal(text, { type: "symbol" }).toXDR("base64");
+  const value = xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: nativeToScVal("amount", { type: "symbol" }), val: nativeToScVal(amount, { type: "i128" }) }),
+    new xdr.ScMapEntry({ key: nativeToScVal("to_muxed_id", { type: "symbol" }), val: nativeToScVal(muxId, { type: "u64" }) }),
+  ]);
+  return {
+    id: `${(BigInt(ledger) << 32n).toString().padStart(19, "0")}-0000000000`,
+    ledger,
+    ledgerClosedAt: "2026-12-15T01:00:00Z",
+    txHash: ledger.toString(16).padStart(64, "0"),
+    contractId: TOKEN,
+    topics: [symbol("transfer"), new Address(PAYER).toScVal().toXDR("base64"), new Address(VAULT).toScVal().toXDR("base64")],
+    value: value.toXDR("base64"),
+  };
+}
+const NOON = new Date("2026-12-20T12:00:00Z");
+
+test("ledger ranges that overlap or touch become one, and a gap stays a gap", () => {
+  assert.deepEqual(mergeRanges([[30, 40], [10, 20], [21, 25], [38, 50]]), [[10, 25], [30, 50]]);
+  assert.deepEqual(mergeRanges([]), []);
+  assert.equal(covers([[10, 25], [30, 50]], 25), true);
+  assert.equal(covers([[10, 25], [30, 50]], 27), false);
+});
+
+test("a recorded event decodes to what the RPC would have given, and keeps its XDR", () => {
+  const recorded = recordedTransfer(100);
+  const raw = rawOf(recorded);
+  assert.deepEqual(parseTransfer(raw), {
+    position: parseEventId(recorded.id),
+    ledger: 100,
+    txHash: recorded.txHash,
+    token: TOKEN,
+    from: PAYER,
+    to: VAULT,
+    amount: 250000000n,
+    muxId: 1n,
+  });
+  assert.deepEqual(recordedOf(raw), recorded);
+  // An event built by hand carries no XDR, so it cannot be recorded.
+  assert.equal(recordedOf(event({})), null);
+});
+
+test("a recording grows by what each read found, each event once, in order", () => {
+  const empty = emptyRecording(VAULT, Networks.TESTNET);
+  const first = addToRecording(empty, { range: [90, 200], own: [], transfers: [rawOf(recordedTransfer(150)), rawOf(recordedTransfer(100))] }, NOON);
+  assert.deepEqual(first.transfers.map((entry) => entry.ledger), [100, 150]);
+  assert.deepEqual(first.ranges, [[90, 200]]);
+  assert.equal(first.recordedAt, NOON.toISOString());
+
+  // The next read starts a few ledgers back and sees 150 again.
+  const second = addToRecording(first, { range: [198, 300], own: [], transfers: [rawOf(recordedTransfer(250))] }, NOON);
+  const third = addToRecording(second, { range: [140, 300], own: [], transfers: [rawOf(recordedTransfer(150))] }, NOON);
+  assert.deepEqual(third.transfers.map((entry) => entry.ledger), [100, 150, 250]);
+  assert.deepEqual(third.ranges, [[90, 300]]);
+  assert.equal(empty.transfers.length, 0, "the recording passed in is left as it was");
+});
+
+test("a recording carried on after a long silence shows the gap", () => {
+  const first = addToRecording(emptyRecording(VAULT, Networks.TESTNET), { range: [90, 200], own: [], transfers: [] }, NOON);
+  assert.deepEqual(addToRecording(first, { range: [5000, 5100], own: [], transfers: [] }, NOON).ranges, [[90, 200], [5000, 5100]]);
+});
+
+test("a full recording stops growing and never claims ledgers it does not hold", () => {
+  const two = addToRecording(
+    emptyRecording(VAULT, Networks.TESTNET),
+    { range: [90, 200], own: [], transfers: [rawOf(recordedTransfer(100)), rawOf(recordedTransfer(150))] },
+    NOON,
+    2,
+  );
+  assert.equal(two.truncated, false);
+  const full = addToRecording(two, { range: [198, 300], own: [], transfers: [rawOf(recordedTransfer(250))] }, NOON, 2);
+  assert.equal(full.truncated, true);
+  assert.deepEqual(full.ranges, [[90, 200]]);
+  assert.equal(full.transfers.length, 2);
+  assert.equal(addToRecording(full, { range: [300, 400], own: [], transfers: [] }, NOON, 2), full);
+});
+
+test("a recording survives being written and read, and anything else is refused whole", () => {
+  const recording = addToRecording(
+    emptyRecording(VAULT, Networks.TESTNET),
+    { range: [90, 200], own: [], transfers: [rawOf(recordedTransfer(100))] },
+    NOON,
+  );
+  const wire = () => JSON.parse(JSON.stringify(recording)) as Record<string, unknown>;
+  assert.deepEqual(parseRecording(wire()), recording);
+  assert.equal(recordedEvents(recording).transfers.length, 1);
+
+  assert.equal(parseRecording(null), null);
+  assert.equal(parseRecording({ ...wire(), v: 2 }), null);
+  assert.equal(parseRecording({ ...wire(), vault: "nope" }), null);
+  assert.equal(parseRecording({ ...wire(), ranges: [[200, 90]] }), null);
+  assert.equal(parseRecording({ ...wire(), ranges: [[90]] }), null);
+  const broken = { ...recordedTransfer(100), value: "AAAA" };
+  assert.equal(parseRecording({ ...wire(), transfers: [broken] }), null, "an event that does not decode");
+  assert.equal(parseRecording({ ...wire(), transfers: [{ ...recordedTransfer(100), txHash: "<script>" }] }), null);
+});
+
+test("events from the RPC and from a recording make one list, and the RPC's copy is kept", () => {
+  const old = rawOf(recordedTransfer(100));
+  const both = rawOf(recordedTransfer(150));
+  const fromRpc = { ...rawOf(recordedTransfer(150)), txHash: "ff".repeat(32) };
+  const fresh = rawOf(recordedTransfer(120));
+  const merged = mergeEvents([fromRpc, fresh], [both, old]);
+  assert.deepEqual(merged.map((entry) => entry.ledger), [100, 120, 150]);
+  assert.equal(merged[2]?.txHash, "ff".repeat(32));
 });

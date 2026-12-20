@@ -17,6 +17,7 @@
     "shop:setup": "tsx packages/shop/src/serve.ts setup",
     "reconcile": "tsx packages/reconciler/src/cli.ts reconcile",
     "verify": "tsx packages/reconciler/src/cli.ts verify",
+    "record": "tsx packages/reconciler/src/cli.ts record",
     "test": "tsx --test --test-reporter=spec packages/*/test/*.test.ts web/test/*.test.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web"
   },

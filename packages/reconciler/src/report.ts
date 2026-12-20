@@ -35,10 +35,25 @@ export function reconcileLines(report: ReconcileReport): string[] {
   return lines;
 }
 
+/** How many of a report's transfers and settlements only the recording vouches for. */
+export const recordedOnly = (report: VerifyReport): number =>
+  report.recorded === null ? 0 : report.recorded.transfers + report.recorded.settlements;
+
 export function verifyLines(report: VerifyReport): string[] {
-  const lines = [
-    `Read ledgers ${report.scannedFrom}–${report.scannedTo}: ${report.transfers} transfers in, ${report.settlements} settlements.`,
-  ];
+  const counts = `${report.transfers} transfers in, ${report.settlements} settlements.`;
+  const lines: string[] = [];
+  if (report.recorded === null) lines.push(`Read ledgers ${report.scannedFrom}–${report.scannedTo}: ${counts}`);
+  else {
+    const ranges = report.recorded.ranges.map(([from, to]) => `${from}–${to}`).join(", ");
+    lines.push(`Read ledgers ${report.live[0]}–${report.live[1]} from the RPC: ${counts}`);
+    lines.push(`Recording of ledgers ${ranges || "(none)"}, last added to ${report.recorded.recordedAt}.`);
+    lines.push(
+      recordedOnly(report) === 0
+        ? "  The RPC still serves everything in it, so nothing here rests on the recording."
+        : `  ${report.recorded.transfers} transfers and ${report.recorded.settlements} settlements are older than the RPC serves and come from the recording alone.\n` +
+            "  Each names its transaction, which an explorer or an archive node can confirm.",
+    );
+  }
   for (const [id, invoice] of report.invoices) {
     lines.push(
       `  invoice ${id}: ${invoice.status.padEnd(9)} due ${formatUnits(invoice.amount)}, received ${formatUnits(invoice.received)}, held ${formatUnits(held(invoice))}`,
@@ -51,7 +66,11 @@ export function verifyLines(report: VerifyReport): string[] {
   if (mismatches > 0) {
     lines.push(`${mismatches} mismatch${mismatches === 1 ? "" : "es"} found.`);
   } else if (report.complete) {
-    lines.push("No mismatches: every settlement matches a transfer, and the totals add up.");
+    lines.push(
+      recordedOnly(report) === 0
+        ? "No mismatches: every settlement matches a transfer, and the totals add up."
+        : "No mismatches: every settlement matches a transfer, and the totals add up, as far as the recording is true.",
+    );
   } else {
     lines.push("No mismatches in the settlements that could be checked.");
   }

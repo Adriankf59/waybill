@@ -31,6 +31,22 @@ export {
   type Withdrawal,
 } from "./events.ts";
 export { PUBLISHED_WASM_HASH } from "./published.ts";
+export {
+  addToRecording,
+  covers,
+  emptyRecording,
+  MAX_RECORDED_EVENTS,
+  mergeEvents,
+  mergeRanges,
+  parseRecording,
+  rawOf,
+  recordedEvents,
+  recordedOf,
+  recordVault,
+  type LedgerRange,
+  type RecordedEvent,
+  type Recording,
+} from "./recording.ts";
 export { provesWebhook, webhookProof, type WebhookRequest } from "./webhook.ts";
 export {
   held,

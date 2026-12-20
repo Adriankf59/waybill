@@ -1,16 +1,22 @@
 import {
   comparePositions,
+  covers,
   emittedBy,
   fetchEvents,
   firstInvoiceLedger,
   held,
   ledgerOf,
+  mergeEvents,
+  mergeRanges,
   parseSettlement,
   parseTransfer,
   positionKey,
+  recordedEvents,
   transfersTo,
   type Invoice,
+  type LedgerRange,
   type Position,
+  type Recording,
   type Settlement,
   type Transfer,
   type Vault,
@@ -34,7 +40,13 @@ export interface AuditInput {
   cursor: Position | null;
   /** First ledger of the window. */
   scannedFrom: number;
-  /** True when the window reaches back to the vault's first invoice. */
+  /**
+   * The ledger ranges that were read, when they are not simply everything
+   * from `scannedFrom` on: a recording can leave a gap before what the RPC
+   * serves.
+   */
+  ranges?: LedgerRange[];
+  /** True when what was read reaches back to the vault's first invoice without a gap. */
   complete: boolean;
 }
 
@@ -71,8 +83,11 @@ export function audit(input: AuditInput): Finding[] {
 
     const transfer = transferAt.get(key);
     if (transfer === undefined) {
-      if (ledgerOf(settlement.reported) < input.scannedFrom) {
+      const ledger = ledgerOf(settlement.reported);
+      if (ledger < input.scannedFrom) {
         note(`${label} reports event ${key}, which is older than the window and was not checked.`);
+      } else if (input.ranges !== undefined && !covers(input.ranges, ledger)) {
+        note(`${label} reports event ${key}, which lies in ledgers that were not read, and was not checked.`);
       } else {
         mismatch(`${label} reports event ${key}, but no transfer into the vault exists there.`);
       }
@@ -138,19 +153,37 @@ export interface VerifyReport {
   findings: Finding[];
   /** True when there is no mismatch. */
   ok: boolean;
+  /** The ledgers this run read from the RPC itself. */
+  live: LedgerRange;
+  /**
+   * Set when a recording was used: its ranges, when it was made, and how
+   * many of the transfers and settlements above are older than the RPC
+   * serves and so come from the recording alone. Those rest on whoever made
+   * the recording; their transactions can be checked in an explorer.
+   */
+  recorded: { ranges: LedgerRange[]; recordedAt: string; transfers: number; settlements: number } | null;
 }
 
 /**
  * Replays the vault's history from the network and audits it. Read-only; no
  * key is needed, so anyone can run it against any vault.
+ *
+ * Everything the RPC still serves is read from it. A `recording` of the same
+ * vault fills in what is older; the report says how much of the result rests
+ * on it.
  */
-export async function verify(vault: Vault, fromLedger = 0): Promise<VerifyReport> {
+export async function verify(vault: Vault, fromLedger = 0, recording: Recording | null = null): Promise<VerifyReport> {
+  // A recording of another vault, or of another network, says nothing here.
+  const usable =
+    recording !== null && recording.vault === vault.id && recording.networkPassphrase === vault.chain.networkPassphrase
+      ? recording
+      : null;
   // A settlement that lands while the snapshot is being taken would make the
   // pieces disagree. Every settlement moves the cursor, so a cursor that is
   // the same before and after means the snapshot is consistent.
   for (let attempt = 1; ; attempt++) {
     const before = await vault.cursor();
-    const report = await snapshot(vault, fromLedger, before);
+    const report = await snapshot(vault, fromLedger, before, usable);
     const after = await vault.cursor();
     const moved = (before === null) !== (after === null) ||
       (before !== null && after !== null && comparePositions(before, after) !== 0);
@@ -158,27 +191,52 @@ export async function verify(vault: Vault, fromLedger = 0): Promise<VerifyReport
   }
 }
 
+/**
+ * Whether what was read reaches from the vault's first invoice to the newest
+ * ledger without a gap. Only then can totals be checked: a settlement in a
+ * stretch nobody read would be missing from the sums.
+ */
+export function reachesBack(ranges: LedgerRange[], firstInvoice: number | null, latest: number): boolean {
+  if (firstInvoice === null) return false;
+  return mergeRanges(ranges).some(([from, to]) => from <= firstInvoice && to >= latest);
+}
+
 async function snapshot(
   vault: Vault,
   fromLedger: number,
   cursor: Position | null,
+  recording: Recording | null,
 ): Promise<VerifyReport> {
   const server = vault.chain.server;
+  const recorded = recording === null ? { own: [], transfers: [] } : recordedEvents(recording);
   // The vault's events first: every settlement found here points at a
   // transfer that is older, so the second read is sure to include it.
   const own = await fetchEvents(server, [emittedBy(vault.id)], fromLedger);
-  const firstInvoice = firstInvoiceLedger(own.events);
+  // For the ledgers the RPC serves, only the RPC is believed: a recorded
+  // event it does not show there is not an event.
+  const ownEvents = mergeEvents(
+    own.events,
+    recorded.own.filter((event) => event.ledger < own.startLedger),
+  );
+  const firstInvoice = firstInvoiceLedger(ownEvents);
   // A vault that did nothing in the window has nothing to check transfers
   // against, and scanning every token's transfers that far back is slow.
   const incoming =
-    own.events.length === 0
+    ownEvents.length === 0
       ? { events: [], startLedger: own.startLedger, latestLedger: own.latestLedger }
-      : await fetchEvents(server, [transfersTo(vault.id)], firstInvoice ?? own.startLedger);
+      : await fetchEvents(server, [transfersTo(vault.id)], Math.max(fromLedger, firstInvoice ?? own.startLedger));
+  const scannedTo = Math.min(incoming.latestLedger, own.latestLedger);
+  const live: LedgerRange = [incoming.startLedger, scannedTo];
+  const ranges = mergeRanges([...(recording?.ranges ?? []), live]);
 
-  const transfers = incoming.events
+  const transfers = mergeEvents(
+    incoming.events,
+    recorded.transfers.filter((event) => event.ledger < incoming.startLedger),
+  )
     .map(parseTransfer)
     .filter((transfer): transfer is Transfer => transfer !== null && transfer.to === vault.id);
-  const settlements = own.events
+  const settlementEvents = ownEvents.filter((event) => parseSettlement(event) !== null);
+  const settlements = settlementEvents
     .map(parseSettlement)
     .filter((settlement): settlement is Settlement => settlement !== null);
 
@@ -193,25 +251,29 @@ async function snapshot(
     allocated.set(asset, await vault.allocated(asset));
   }
 
-  const complete = nextId === 1n || firstInvoice !== null;
-  const findings = audit({
-    transfers,
-    settlements,
-    invoices,
-    allocated,
-    cursor,
-    scannedFrom: incoming.startLedger,
-    complete,
-  });
+  const complete = nextId === 1n || reachesBack(ranges, firstInvoice, scannedTo);
+  const scannedFrom = ranges[0]?.[0] ?? live[0];
+  const findings = audit({ transfers, settlements, invoices, allocated, cursor, scannedFrom, ranges, complete });
 
   return {
-    scannedFrom: own.startLedger,
-    scannedTo: Math.min(incoming.latestLedger, own.latestLedger),
+    scannedFrom: recording === null ? own.startLedger : scannedFrom,
+    scannedTo,
     complete,
     invoices,
     transfers: transfers.length,
     settlements: settlements.length,
     findings,
     ok: findings.every((finding) => finding.level !== "mismatch"),
+    live,
+    recorded:
+      recording === null
+        ? null
+        : {
+            ranges: recording.ranges,
+            recordedAt: recording.recordedAt,
+            // Older than this run read from the RPC itself: only the recording says they happened.
+            transfers: transfers.filter((transfer) => transfer.ledger < live[0]).length,
+            settlements: settlementEvents.filter((event) => event.ledger < own.startLedger).length,
+          },
   };
 }
