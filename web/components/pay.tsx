@@ -60,10 +60,16 @@ export function PayPage() {
   return useHydrated() ? <Pay /> : <AppHeader nav={false} />;
 }
 
-function Pay() {
+/**
+ * Paying one invoice, for any page that shows one: reads it from the vault,
+ * keeps the payer's wallet, and takes the payment through its steps. The pay
+ * page is built on it, and so is the demo shop's checkout.
+ *
+ * The state belongs to one invoice. A page that moves on to another invoice
+ * mounts the component that calls this anew (a `key` does it).
+ */
+export function usePayFlow(vaultId: string | null, invoiceId: bigint | null, linkMeta: string | null) {
   const t = useT();
-  const { lang } = useLanguage();
-  const { vaultId, invoiceId, linkMeta } = useLinkParams();
   const vault = useMemo(() => (vaultId === null ? null : new Vault(chain, vaultId)), [vaultId]);
 
   const [phase, setPhase] = useState<Phase>("idle");
@@ -282,11 +288,11 @@ function Pay() {
     }
   };
 
-  /* --------------------------------------------------------------- render */
-
   const isKnown = known !== undefined;
-  const merchantOf = (view: InvoiceView) =>
-    view.meta?.merchant ?? t("pay.fromUnknown", { owner: data.owner === null ? "—" : shorten(data.owner, 4) });
+  const merchant =
+    invoice === null
+      ? ""
+      : (invoice.meta?.merchant ?? t("pay.fromUnknown", { owner: data.owner === null ? "—" : shorten(data.owner, 4) }));
   const reserve = known?.needsTrustline === false ? XLM_RESERVE : 0n;
   const noTrust = !held.canHold;
   const poor = invoice !== null && held.balance < invoice.due + reserve;
@@ -294,6 +300,116 @@ function Pay() {
   // The payment this browser sent, or else the last one the ledger shows.
   const recorded = record?.payments.filter((payment) => payment.txHash !== null).at(-1);
   const shownTx = tx ?? (recorded?.txHash ? { hash: recorded.txHash, ledger: recorded.ledger } : null);
+
+  return {
+    phase,
+    wallet,
+    held,
+    preparing,
+    prepareError,
+    wrongNetwork,
+    /** The payment's transaction: the one this browser sent, or else the last one the ledger shows. */
+    tx: shownTx,
+    error,
+    data,
+    invoice,
+    known,
+    code,
+    isKnown,
+    record,
+    merchant,
+    noTrust,
+    poor,
+    connect,
+    pay,
+    prepare,
+    recheck: () => {
+      if (wallet !== null) void inspectWallet(wallet);
+    },
+    picker,
+    approval,
+  };
+}
+
+export type PayFlow = ReturnType<typeof usePayFlow>;
+
+/**
+ * What the payer does next for the flow's invoice, and what came of it:
+ * connect a wallet, get ready, pay, wait. `receipt` adds the paid invoice's
+ * record from the ledger; a page that shows that record itself leaves it out.
+ */
+export function PayActions({ flow, receipt = true }: { flow: PayFlow; receipt?: boolean }) {
+  if (flow.invoice === null) return null;
+  return (
+    <Actions
+      invoice={flow.invoice}
+      phase={flow.phase}
+      isKnown={flow.isKnown}
+      code={flow.code}
+      canSwap={flow.known?.needsTrustline === true && chain.networkPassphrase === Networks.TESTNET}
+      asset={flow.data.invoice?.asset ?? ""}
+      merchant={flow.merchant}
+      wallet={flow.wallet}
+      balance={flow.held.balance}
+      wrongNetwork={flow.wrongNetwork}
+      noTrust={flow.noTrust}
+      poor={flow.poor}
+      preparing={flow.preparing}
+      prepareError={flow.prepareError}
+      onPrepare={(step) => void flow.prepare(step)}
+      tx={flow.tx}
+      record={flow.record}
+      receipt={receipt}
+      error={flow.error}
+      onConnect={() => void flow.connect()}
+      onPay={() => void flow.pay()}
+      onRecheck={flow.recheck}
+    />
+  );
+}
+
+/** The wallet picker and the demo wallet's approval prompt. Render once on a page that holds a pay flow. */
+export function PayDialogs({ flow }: { flow: PayFlow }) {
+  const t = useT();
+  const { approval } = flow;
+  return (
+    <>
+      {flow.picker.dialog}
+      <Dialog open={approval.open !== null} onClose={() => approval.answer("")} labelledBy="approve-title" className="approve">
+        <form method="dialog" onSubmit={(event) => event.preventDefault()}>
+          <h2 id="approve-title">{approval.open?.title}</h2>
+          <dl>
+            {approval.open?.rows.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd className="mono">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <div className="dialog__row">
+            <button type="button" className="btn btn--ghost" onClick={() => approval.answer("no")}>
+              {t("approve.no")}
+            </button>
+            <button type="button" className="btn btn--blue" onClick={() => approval.answer("yes")}>
+              {t("approve.yes")}
+            </button>
+          </div>
+          <p className="dialog__note">{t("approve.demo")}</p>
+        </form>
+      </Dialog>
+    </>
+  );
+}
+
+function Pay() {
+  const t = useT();
+  const { lang } = useLanguage();
+  const { vaultId, invoiceId, linkMeta } = useLinkParams();
+  const flow = usePayFlow(vaultId, invoiceId, linkMeta);
+  const { phase, wallet, held, wrongNetwork, data, invoice, code, isKnown, merchant, noTrust, poor } = flow;
+  const shownTx = flow.tx;
+
+  /* --------------------------------------------------------------- render */
 
   let card: ReactNode;
   let qr: { on: boolean; text: string } = { on: false, text: t("pay.qrClosed") };
@@ -305,7 +421,6 @@ function Pay() {
     const closed = invoice.status === "expired" || invoice.status === "cancelled" || invoice.status === "refunded";
     const paid = invoice.status === "paid";
     const sent = phase === "sent" && !paid && !closed;
-    const merchant = merchantOf(invoice);
 
     let chip: ReactNode;
     if (paid) chip = <StatusChip kind="paid" label={t("status.paid")} />;
@@ -348,29 +463,7 @@ function Pay() {
         </div>
         {closed || paid ? null : <p className="invoice__note">{t("pay.note", { id: invoice.id })}</p>}
         <div className="invoice__actions">
-          <Actions
-            invoice={invoice}
-            phase={phase}
-            isKnown={isKnown}
-            code={code}
-            canSwap={known?.needsTrustline === true && chain.networkPassphrase === Networks.TESTNET}
-            asset={data.invoice?.asset ?? ""}
-            merchant={merchant}
-            wallet={wallet}
-            balance={held.balance}
-            wrongNetwork={wrongNetwork}
-            noTrust={noTrust}
-            poor={poor}
-            preparing={preparing}
-            prepareError={prepareError}
-            onPrepare={(step) => void prepare(step)}
-            tx={shownTx}
-            record={record}
-            error={error}
-            onConnect={() => void connect()}
-            onPay={() => void pay()}
-            onRecheck={() => wallet && void inspectWallet(wallet)}
-          />
+          <PayActions flow={flow} />
         </div>
       </section>
     );
@@ -412,29 +505,7 @@ function Pay() {
         </Link>
       </footer>
 
-      {picker.dialog}
-      <Dialog open={approval.open !== null} onClose={() => approval.answer("")} labelledBy="approve-title" className="approve">
-        <form method="dialog" onSubmit={(event) => event.preventDefault()}>
-          <h2 id="approve-title">{approval.open?.title}</h2>
-          <dl>
-            {approval.open?.rows.map(([label, value]) => (
-              <div key={label}>
-                <dt>{label}</dt>
-                <dd className="mono">{value}</dd>
-              </div>
-            ))}
-          </dl>
-          <div className="dialog__row">
-            <button type="button" className="btn btn--ghost" onClick={() => approval.answer("no")}>
-              {t("approve.no")}
-            </button>
-            <button type="button" className="btn btn--blue" onClick={() => approval.answer("yes")}>
-              {t("approve.yes")}
-            </button>
-          </div>
-          <p className="dialog__note">{t("approve.demo")}</p>
-        </form>
-      </Dialog>
+      <PayDialogs flow={flow} />
     </>
   );
 }
@@ -506,6 +577,8 @@ function Actions(props: {
   tx: { hash: string; ledger: number } | null;
   /** The ledger's record of the payment, once the invoice is paid. */
   record: PaidRecord | null | undefined;
+  /** Whether a paid invoice shows that record here. */
+  receipt: boolean;
   error: string;
   onPrepare: (step: "trust" | "buy") => void;
   onConnect: () => void;
@@ -526,10 +599,14 @@ function Actions(props: {
     return (
       <>
         <Message kind="good" title={t("pay.paidFull")} detail={`${money(invoice.amount)} ${props.code}`} />
-        <ReceiptBlock record={props.record} code={props.code} />
-        <p className="invoice__fine">
-          {t("pay.paidFine")} {tx === null || props.record ? null : txLink(tx.hash)}
-        </p>
+        {props.receipt ? (
+          <>
+            <ReceiptBlock record={props.record} code={props.code} />
+            <p className="invoice__fine">
+              {t("pay.paidFine")} {tx === null || props.record ? null : txLink(tx.hash)}
+            </p>
+          </>
+        ) : null}
       </>
     );
   }
