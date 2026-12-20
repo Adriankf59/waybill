@@ -6,7 +6,9 @@ gets its own deposit address, and the payer just sends a normal transfer to it.
 Built for Stellar Hacks: Full Orbit.
 
 **Try it:** [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com)
-(Stellar testnet; pick the testnet demo wallet, no extension needed).
+(Stellar testnet; pick the testnet demo wallet, no extension needed). The
+[demo shop](https://waybill.adrianfirmansyah.com/shop/) takes one order from
+checkout to download in about a minute.
 
 ## Who it is for
 
@@ -93,8 +95,10 @@ vault whose owner names another reconciler is dropped from the list.
 
 ### The demo shop
 
-http://localhost:5173/shop/ is a small shop that is paid through Waybill, to
-show the whole way from a checkout to a shipped order. `npm run dev` starts
+http://localhost:5173/shop/ (live:
+[waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/))
+is a small shop that is paid through Waybill, to show the whole way from a
+checkout to a shipped order. `npm run dev` starts
 its server too; on first run the shop sets itself up, which takes about a
 minute (testnet accounts, a vault of its own, a checkout key, a webhook).
 
@@ -274,6 +278,17 @@ Its two invoices were opened by the checkout key and paid with
 [`e2ec34ee…78ce2e`](https://stellar.expert/explorer/testnet/tx/e2ec34ee78d3d5d347c98cfcce49157a694e7d0bb638428f4d54fcaa5278ce2e) and
 [`561a2344…667af5`](https://stellar.expert/explorer/testnet/tx/561a23445721f5d1fda2f22d8f8351275fe388a5d3c478b290f5c5e07e667af5).
 
+The live demo shop's vault:
+[`CA5VSIYZNF72MA5UP5YGMO3GHGYVXGWZWZPVLYAB4MSJALCFB4NW6YLQ`](https://stellar.expert/explorer/testnet/contract/CA5VSIYZNF72MA5UP5YGMO3GHGYVXGWZWZPVLYAB4MSJALCFB4NW6YLQ).
+Its first order: invoice 1 opened by the shop's checkout key in
+[`a92397b3…b63f54`](https://stellar.expert/explorer/testnet/tx/a92397b3f2930eb48a61cb3612ca3d7b24865b4804f4d5c2ee6f8e72fcb63f54),
+paid with a plain transfer of 25 XLM in
+[`cb11e0f5…177ea7`](https://stellar.expert/explorer/testnet/tx/cb11e0f56ecdbed52bd3c72c0057efe9acd462694b8aedfe7c26aa8c43177ea7),
+settled and paid out in
+[`ae3453d0…5fc767`](https://stellar.expert/explorer/testnet/tx/ae3453d0e983fde55b406b62bbfb59d67e281fdba054c27425eca422c75fc767).
+The shop's server was told by webhook and released the file 12.5 seconds
+after the payment was confirmed.
+
 ## Status
 
 | Part | State |
@@ -290,7 +305,7 @@ Its two invoices were opened by the checkout key and paid with
 | Integration guide and `examples/` | Working; the examples were run on testnet |
 | Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
-| Demo shop | Working on testnet through `npm run dev`: order, payment in USDC or XLM, payout, signed webhook, download; not on the live site yet |
+| Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download |
 | Pay widget, npm package | Not built |
 | Live site | [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com) on testnet, set up as `deploy/README.md` describes, with its own reconciler service |
 

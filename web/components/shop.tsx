@@ -265,6 +265,10 @@ function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) 
   const net = record?.net ?? (event?.net !== undefined && /^\d+$/.test(event.net) ? BigInt(event.net) : null);
   const fee = record?.fee ?? (event?.fee !== undefined && /^\d+$/.test(event.fee) ? BigInt(event.fee) : null);
   const payout = record?.payout || event?.payout || null;
+  // A paid invoice's record takes a few seconds to read from the ledger. Until
+  // it is there, the ledger's side says so rather than "not yet".
+  const reading = paid && flow.record === undefined;
+  const awaited = reading ? <Spinner /> : <span className="facts__none">{paid ? "—" : t("shop.notYet")}</span>;
 
   // The first step that is not done is the one being waited for.
   const done = [true, arrived, paid, order.delivery !== null, shipped];
@@ -386,20 +390,18 @@ function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) 
               </div>
               <div>
                 <dt>{t("shop.paymentTx")}</dt>
-                <dd>{paymentTx !== null ? <TxLink hash={paymentTx} /> : <span className="facts__none">{t("shop.notYet")}</span>}</dd>
+                <dd>{paymentTx !== null ? <TxLink hash={paymentTx} /> : awaited}</dd>
               </div>
               <div>
                 <dt>{t("shop.settleTx")}</dt>
-                <dd>{record !== null ? <TxLink hash={record.settleTx} /> : <span className="facts__none">{t("shop.notYet")}</span>}</dd>
+                <dd>{record !== null ? <TxLink hash={record.settleTx} /> : awaited}</dd>
               </div>
               <div>
                 <dt>{t("shop.paidOut")}</dt>
                 <dd>
-                  {record !== null ? (
-                    t("shop.paidOutValue", { net: money(record.net), asset: code, payout: shorten(record.payout, 4) })
-                  ) : (
-                    <span className="facts__none">{t("shop.notYet")}</span>
-                  )}
+                  {record !== null
+                    ? t("shop.paidOutValue", { net: money(record.net), asset: code, payout: shorten(record.payout, 4) })
+                    : awaited}
                 </dd>
               </div>
               {record !== null ? (
@@ -411,6 +413,7 @@ function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) 
                 </div>
               ) : null}
             </dl>
+            {paid && flow.record === null ? <p className="invoice__fine panel__old">{t("receipt.old")}</p> : null}
             <p className="panel__links">
               <Link className="link" href={`/dashboard/?vault=${order.vault}`}>
                 {t("shop.audit")}

@@ -85,7 +85,15 @@ Two files appear in `/var/lib/waybill-shop`. `shop.json` is what the shop's
 server runs with: the vault's id, the checkout key and the webhook's signing
 secret. `shop-owner.json` holds the vault owner's and the payout account's
 keys; the server never reads it, so move it off the machine once the set-up
-is done. Then:
+is done, or at least out of the shop's reach:
+
+```sh
+sudo install -d -m 700 /root/waybill
+sudo mv /var/lib/waybill-shop/shop-owner.json /root/waybill/
+sudo chown root:root /root/waybill/shop-owner.json
+```
+
+Put it back before running the set-up again. Then:
 
 ```sh
 sudo cp deploy/waybill-shop.service /etc/systemd/system/

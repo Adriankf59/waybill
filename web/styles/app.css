@@ -2105,6 +2105,12 @@ td.desc.is-missing {
 .facts__none {
   color: var(--soft);
 }
+.facts .spinner {
+  display: block;
+}
+.panel__old {
+  margin-top: 16px;
+}
 .panel__links {
   display: flex;
   flex-wrap: wrap;
