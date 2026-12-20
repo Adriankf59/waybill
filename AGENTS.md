@@ -58,6 +58,8 @@ TypeScript reconciler that reports incoming payments to it. See
   not a copy of it
 - `web/components/` — `pay.tsx` (the pay page, and `usePayFlow` for any page
   that lets someone pay an invoice), `shop.tsx` (the demo shop),
+  `order-views.tsx` (one order's customer view and merchant view, and the
+  five steps above them; the shop's order page and the lab both draw these),
   `recovery.tsx` (the recovery lab at `/recovery/`),
   `dashboard.tsx` + `dashboard-forms.tsx`, `docs.tsx`, `wallet-dialog.tsx`,
   `ui.tsx` (header, dialogs, copy button), `landing/` (page, drawn pieces,
@@ -65,7 +67,9 @@ TypeScript reconciler that reports incoming payments to it. See
 - `web/lib/` — no React: `wallet.ts` (Stellar Wallets Kit and the demo wallet),
   `data.ts` (views, invoice details, history, funds outside invoices,
   receipts, what about an invoice needs attention), `shop.ts` (the demo
-  shop's server, as the page calls it), `recovery.ts` (the lab's model: a
+  shop's server, as the page calls it), `order.ts` (the one model both
+  views of an order are drawn from: a ledger reading and the shop's record
+  of the same invoice; pure), `recovery.ts` (the lab's model: a
   reducer over a recording, and what the screen shows at a step) and
   `recovery-trace.json` (the recording, written by `npm run trace:recovery`),
   `format.ts` (amounts, CSV), `ui.ts` (copy,
@@ -239,6 +243,29 @@ vault is a payment.
   no key, signature, header, body, order id or file address can ride along.
   Its ledger is `"fixture"` and the page says so; a recording never claims
   a network.
+- An order has one model, `modelOf` in `web/lib/order.ts`, and both of its
+  views take that model and nothing else about the order's state. Do not
+  work a status out in a view, and do not give one view a fact the model
+  does not hold. What only one caller has (a pay button, explorer links,
+  the webhook as it arrived) goes in through a slot.
+- The model joins a ledger reading and a shop record only when network,
+  vault and invoice all agree; a reading of anything else is dropped and
+  reported as `other-invoice`, never shown. Whether the file is released
+  comes from the shop's record alone (`access`): no ledger status, however
+  paid, may open it. With no ledger reading, only an event on the shop's
+  disk says the invoice was paid.
+- The order page keeps the shop's answers through `receive`, which ignores
+  an answer for another order than the one on screen, and each order is
+  rendered under its own `key`. Opening or refreshing an order's page only
+  reads; `placeOrder` is called from the buy button's handler and nowhere
+  else. A link may choose the currency (`?currency=XLM`, through
+  `currencyFrom`) and nothing more.
+- In a replay the customer's download is drawn switched off and is not a
+  link (`replay` on `CustomerView`). Only a live order the shop has
+  released gets one. The customer's view names nothing of the shop's own
+  (webhook, deliveries, payout, fee), and the merchant's view of a live
+  order reads only the fields listed in `PublicOrder`, which the shop tells
+  any holder of the order's link. The hosted pay page shows none of it.
 - The lab's page calls no network and keeps nothing in the browser, so it
   cannot touch a shop or another tab. `lab.ts` is Node only and stays out
   of `web/`; a test follows the page's imports to check both.

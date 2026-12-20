@@ -5,9 +5,10 @@
 // `packages/shop/src/lab.ts` goes in, and everything shown is read off it.
 // Nothing here decides what a payment, a delivery or a shop does. Those
 // answers were given by the code that was recorded.
-import { parseTrace, SCENARIOS, type After, type Delivery, type Scenario, type ScenarioId, type Step, type Trace } from "../../packages/shop/src/trace.ts";
+import { parseTrace, SCENARIOS, type After, type Delivery, type Payment, type Scenario, type ScenarioId, type Step, type Trace } from "../../packages/shop/src/trace.ts";
+import { modelOfStep, type OrderModel } from "./order.ts";
 
-export type { After, Delivery, Scenario, ScenarioId, Step, Trace };
+export type { After, Delivery, Payment, Scenario, ScenarioId, Step, Trace };
 export { SCENARIOS };
 
 export type Loaded = { ok: true; trace: Trace } | { ok: false; reason: string };
@@ -84,6 +85,8 @@ export function reduce(trace: Trace, state: LabState, action: LabAction): LabSta
 export type Phase =
   /** Ordered, not paid. */
   | "ordered"
+  /** Part of the price is in the vault. */
+  | "partial"
   /** Paid on the ledger; nothing sent to the shop yet. */
   | "paid"
   /** Paid, and every try so far stopped short of the shop's server. */
@@ -95,9 +98,14 @@ export type Phase =
   /** The story's end: the shop's state read back from disk. */
   | "kept"
   /** The same request has arrived again since. */
-  | "repeated";
+  | "repeated"
+  /** The shop was told something that does not match its order, and holds it. */
+  | "review"
+  | "expired"
+  | "cancelled";
 
-export type Mark = "done" | "now" | "todo" | "fail";
+/** A count or a status the last step changed. */
+export type ChangeKey = "requests" | "received" | "state" | "rights" | "download" | "shipped" | "failures" | "owed" | "ledger" | "counted" | "review";
 
 export interface LabView {
   scenario: Scenario;
@@ -107,10 +115,10 @@ export interface LabView {
   /** The steps so far, oldest first. */
   log: Step[];
   phase: Phase;
-  /** The five steps of an order, as the shop's order page names them. */
-  timeline: { key: "opened" | "payment" | "settled" | "webhook" | "shipped"; mark: Mark }[];
-  /** The payment step once it has happened: what was paid, and what the simulated vault paid out. */
-  payment: Extract<Step, { kind: "payment" }> | null;
+  /** The order at this step, as both of its views are drawn. */
+  model: OrderModel;
+  /** The last payment so far, counted or not. */
+  lastPayment: Payment | null;
   /** The last request so far. */
   lastDelivery: Delivery | null;
   /** The first request that reached the shop's server, if one has. */
@@ -133,35 +141,49 @@ export interface LabView {
     repeatsLeft: number;
   };
   /** What the last step changed, as before and after. */
-  changed: { key: "requests" | "received" | "rights" | "download" | "state" | "failures" | "owed" | "shipped"; from: string; to: string }[];
+  changed: { key: ChangeKey; from: string; to: string }[];
   can: { resume: boolean; pause: boolean; replay: boolean; back: boolean; next: boolean; reset: boolean };
 }
 
 const isDelivery = (step: Step): step is Delivery => step.kind === "delivery";
+const isPayment = (step: Step): step is Payment => step.kind === "payment";
 const ok = (status: number | null) => status !== null && status >= 200 && status < 300;
 
-function phaseOf(scenario: Scenario, index: number, log: Step[]): Phase {
+function phaseOf(scenario: Scenario, index: number, log: Step[], model: OrderModel): Phase {
   const { after } = log[index] as Step;
-  if (after.ledger !== "Paid") return "ordered";
   if (index > scenario.recovered) return "repeated";
   if (after.shop.rights === 1) {
     if (after.sender.owed) return "unacknowledged";
     return index === scenario.recovered ? "kept" : "delivered";
   }
-  return log.some(isDelivery) ? "undelivered" : "paid";
+  switch (model.stage) {
+    case "review":
+    case "cancelled":
+    case "expired":
+    case "partial":
+      return model.stage;
+    case "paid_pending":
+      return log.some(isDelivery) ? "undelivered" : "paid";
+    default:
+      return "ordered";
+  }
 }
 
-function changes(before: After | null, after: After): LabView["changed"] {
+function changes(before: { after: After; model: OrderModel } | null, after: After, model: OrderModel): LabView["changed"] {
   if (before === null) return [];
-  const pairs: [LabView["changed"][number]["key"], string, string][] = [
-    ["requests", String(before.requests), String(after.requests)],
-    ["received", String(before.shop.received), String(after.shop.received)],
-    ["state", before.shop.state, after.shop.state],
-    ["rights", String(before.shop.rights), String(after.shop.rights)],
-    ["download", String(before.shop.download), String(after.shop.download)],
-    ["shipped", String(before.disk.shipped), String(after.disk.shipped)],
-    ["failures", String(before.sender.failures), String(after.sender.failures)],
-    ["owed", String(before.sender.owed), String(after.sender.owed)],
+  const was = before.after;
+  const pairs: [ChangeKey, string, string][] = [
+    ["ledger", before.model.ledger?.status ?? "", model.ledger?.status ?? ""],
+    ["counted", was.ledger.received, after.ledger.received],
+    ["requests", String(was.requests), String(after.requests)],
+    ["received", String(was.shop.received), String(after.shop.received)],
+    ["state", was.shop.state, after.shop.state],
+    ["review", was.shop.review ?? "", after.shop.review ?? ""],
+    ["rights", String(was.shop.rights), String(after.shop.rights)],
+    ["download", String(was.shop.download), String(after.shop.download)],
+    ["shipped", String(was.disk.shipped), String(after.disk.shipped)],
+    ["failures", String(was.sender.failures), String(after.sender.failures)],
+    ["owed", String(was.sender.owed), String(after.sender.owed)],
   ];
   return pairs.filter(([, from, to]) => from !== to).map(([key, from, to]) => ({ key, from, to }));
 }
@@ -173,19 +195,9 @@ export function viewOf(trace: Trace, state: LabState): LabView {
   const index = Math.min(Math.max(state.at, 0), end);
   const log = scenario.steps.slice(0, index + 1);
   const step = log[index] as Step;
+  const model = modelOfStep(scenario, index);
   const deliveries = log.filter(isDelivery);
-  const payment = log.find((one): one is Extract<Step, { kind: "payment" }> => one.kind === "payment") ?? null;
-  const firstReached = deliveries.find((delivery) => delivery.reached) ?? null;
-  const shipped = step.after.shop.rights === 1;
-
-  const webhook: Mark = firstReached !== null ? "done" : deliveries.length > 0 ? "fail" : payment !== null ? "now" : "todo";
-  const timeline: LabView["timeline"] = [
-    { key: "opened", mark: "done" },
-    { key: "payment", mark: payment !== null ? "done" : "now" },
-    { key: "settled", mark: payment !== null ? "done" : "todo" },
-    { key: "webhook", mark: webhook },
-    { key: "shipped", mark: shipped ? "done" : firstReached !== null ? "now" : "todo" },
-  ];
+  const payments = log.filter(isPayment);
 
   const atEnd = index >= end;
   const story = index < scenario.recovered;
@@ -195,11 +207,11 @@ export function viewOf(trace: Trace, state: LabState): LabView {
     total: scenario.steps.length,
     step,
     log,
-    phase: phaseOf(scenario, index, log),
-    timeline,
-    payment,
+    phase: phaseOf(scenario, index, log, model),
+    model,
+    lastPayment: payments[payments.length - 1] ?? null,
     lastDelivery: deliveries[deliveries.length - 1] ?? null,
-    firstReached,
+    firstReached: deliveries.find((delivery) => delivery.reached) ?? null,
     counts: {
       requests: step.after.requests,
       initial: deliveries.filter((delivery) => delivery.try === "initial").length,
@@ -211,7 +223,7 @@ export function viewOf(trace: Trace, state: LabState): LabView {
       rights: step.after.shop.rights,
       repeatsLeft: end - Math.max(index, scenario.recovered),
     },
-    changed: changes(index === 0 ? null : (scenario.steps[index - 1] as Step).after, step.after),
+    changed: changes(index === 0 ? null : { after: (scenario.steps[index - 1] as Step).after, model: modelOfStep(scenario, index - 1) }, step.after, model),
     can: {
       resume: story && !state.playing,
       pause: state.playing,

@@ -1,8 +1,11 @@
 // The recovery lab's recording: that the runner still plays the outage as
 // before, that what it records is the same every time and is the file the
 // site ships, and that the recording says what stage 3A asks of it (A01 to
-// A03). The runner starts the real delivery engine and the real shop server
-// on local ports; nothing here reaches a network, a wallet or a ledger.
+// A03). The four scenarios about the payment itself (in part, for another
+// amount, too late, after a cancellation) are the fixtures stage 3B's two
+// views are checked with (S02). The runner starts the real delivery engine
+// and the real shop server on local ports; nothing here reaches a network,
+// a wallet or a ledger.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -78,8 +81,8 @@ test("A02 before recovery the order has no right to its file; after two 503s and
   // The lab opens on the problem: paid on the ledger, a try made, nothing at the shop.
   const open = outage.steps[outage.open] as Step;
   assert.equal(open, first);
-  assert.equal(open.after.ledger, "Paid");
-  assert.deepEqual(open.after.shop, { state: "pending", rights: 0, received: 0, download: 402 });
+  assert.deepEqual(open.after.ledger, { status: "Paid", expired: false, asked: "100000000", received: "100000000", paidOut: "100000000" });
+  assert.deepEqual(open.after.shop, { state: "pending", rights: 0, received: 0, download: 402, review: null });
   assert.deepEqual(open.after.disk, { orders: 1, shipped: 0 });
   assert.equal(open.after.sender.owed, true);
   assert.deepEqual(open.after.sender, { owed: true, failing: true, failures: 1, nextTryAt: 5000 });
@@ -102,14 +105,14 @@ test("A02 before recovery the order has no right to its file; after two 503s and
 
   // The third request is the first the shop's server sees, and it ships.
   assert.deepEqual([third.request, third.fault, third.reached, third.answer, third.seen, third.at], [3, null, true, 204, 204, 15000]);
-  assert.deepEqual(third.after.shop, { state: "fulfilled", rights: 1, received: 1, download: 200 });
+  assert.deepEqual(third.after.shop, { state: "fulfilled", rights: 1, received: 1, download: 200, review: null });
   assert.deepEqual(third.after.sender, { owed: false, failing: false, failures: 0, nextTryAt: null });
 
   // The story ends with the shop's server started once more, reading one shipped order from its files.
   const kept = outage.steps[outage.recovered] as Step;
   assert.equal(kept.kind, "reload");
   assert.equal(outage.steps.indexOf(kept), outage.steps.indexOf(third) + 1);
-  assert.deepEqual(kept.after.shop, { state: "fulfilled", rights: 1, received: 1, download: 200 });
+  assert.deepEqual(kept.after.shop, { state: "fulfilled", rights: 1, received: 1, download: 200, review: null });
   assert.deepEqual(kept.after.disk, { orders: 1, shipped: 1 });
 
   // Every step before the delivery has no right; every step from it on has exactly one.
@@ -151,11 +154,11 @@ test("a lost answer makes the sender send again, and the shop ships once", async
   assert.ok(first !== undefined && second !== undefined);
   // The shop took it and answered; the sender heard nothing and still owes it.
   assert.deepEqual([first.fault, first.reached, first.answer, first.seen], ["lost-answer", true, 204, null]);
-  assert.deepEqual(first.after.shop, { state: "fulfilled", rights: 1, received: 1, download: 200 });
+  assert.deepEqual(first.after.shop, { state: "fulfilled", rights: 1, received: 1, download: 200, review: null });
   assert.deepEqual(first.after.sender, { owed: true, failing: true, failures: 1, nextTryAt: 5000 });
   // Its retry is a repeat to the shop: acknowledged, counted, nothing new shipped.
   assert.deepEqual([second.try, second.by, second.seen, second.at], ["retry", "sender", 204, 5000]);
-  assert.deepEqual(second.after.shop, { state: "fulfilled", rights: 1, received: 2, download: 200 });
+  assert.deepEqual(second.after.shop, { state: "fulfilled", rights: 1, received: 2, download: 200, review: null });
   assert.equal(second.after.sender.owed, false);
   assert.deepEqual((duplicate.steps[duplicate.recovered] as Step).after.disk, { orders: 1, shipped: 1 });
 });
@@ -166,9 +169,91 @@ test("the normal scenario is a recording of its own, with no fault in it", async
   assert.equal(sent.length, 1);
   assert.deepEqual([sent[0]?.try, sent[0]?.fault, sent[0]?.seen], ["initial", null, 204]);
   assert.equal(normal.steps.length - 1, normal.recovered);
-  assert.deepEqual((normal.steps[normal.recovered] as Step).after.shop, { state: "fulfilled", rights: 1, received: 1, download: 200 });
+  assert.deepEqual((normal.steps[normal.recovered] as Step).after.shop, { state: "fulfilled", rights: 1, received: 1, download: 200, review: null });
   // Its opening step is the payment: nothing has been sent yet.
   assert.equal((normal.steps[normal.open] as Step).kind, "payment");
+});
+
+test("S02 a payment in two parts: the first releases nothing and sends nothing, the second covers the invoice", async () => {
+  const partial = await runScenario("partial");
+  const [first, second] = partial.steps.filter((step) => step.kind === "payment");
+  assert.ok(first?.kind === "payment" && second?.kind === "payment");
+  // Four tenths in: counted, held by the vault, nothing paid out and no paid event to send.
+  assert.deepEqual([first.amount, first.counted, first.net, first.fee], ["40000000", true, null, null]);
+  assert.deepEqual(first.after.ledger, { status: "Partial", expired: false, asked: "100000000", received: "40000000", paidOut: "0" });
+  assert.deepEqual([first.after.sender.owed, first.after.requests, first.after.shop.rights, first.after.shop.download], [false, 0, 0, 402]);
+  // The rest, a minute later on the lab's clock: paid, and paid out less the fee.
+  assert.equal(second.at - first.at, 60_000);
+  assert.deepEqual(second.after.ledger, { status: "Paid", expired: false, asked: "100000000", received: "100000000", paidOut: "100000000" });
+  assert.equal(BigInt(second.net ?? 0) + BigInt(second.fee ?? 0), 100000000n);
+  // Paid out is not shipped: the file opens only with the delivery after it.
+  assert.deepEqual([second.after.shop.rights, second.after.shop.download, second.after.sender.owed], [0, 402, true]);
+  assert.equal(deliveries(partial).length, 1);
+  assert.deepEqual((partial.steps[partial.recovered] as Step).after.shop, { state: "fulfilled", rights: 1, received: 1, download: 200, review: null });
+});
+
+test("S02 paid for another amount than the order asks: the shop takes the event, holds it for a person and releases nothing", async () => {
+  const mismatch = await runScenario("mismatch");
+  // The shop's order asks ten; the invoice the event names asks five.
+  assert.equal(mismatch.order.amount, "100000000");
+  assert.equal((mismatch.steps[0] as Step).after.ledger.asked, "50000000");
+  const [sent] = deliveries(mismatch);
+  assert.ok(sent !== undefined && deliveries(mismatch).length === 1);
+  // On the ledger the invoice is paid and paid out, and the event is genuine: the shop answers 2xx, so it is not sent for ever.
+  assert.deepEqual([sent.after.ledger.status, sent.after.ledger.paidOut], ["Paid", "50000000"]);
+  assert.deepEqual([sent.reached, sent.answer, sent.seen, sent.after.sender.owed], [true, 204, 204, false]);
+  // And still nothing is released: a settlement alone opens no file.
+  assert.deepEqual(sent.after.shop, { state: "needs_review", rights: 0, received: 1, download: 402, review: "other-amount" });
+  assert.deepEqual(sent.after.disk, { orders: 1, shipped: 0 });
+  // Read back by a new server, the order is still held.
+  const kept = mismatch.steps[mismatch.recovered] as Step;
+  assert.equal(kept.kind, "reload");
+  assert.deepEqual(kept.after.shop, sent.after.shop);
+});
+
+test("S02 a payment after the invoice expired or was cancelled is not counted, and no event is ever owed", async () => {
+  const expired = await runScenario("expired");
+  const waited = expired.steps[1] as Step;
+  assert.equal(waited.kind, "wait");
+  // An hour and a minute on the lab's clock, which nobody waited for.
+  assert.equal(waited.at, 3_660_000);
+  assert.deepEqual(waited.after.ledger, { status: "Open", expired: true, asked: "100000000", received: "0", paidOut: "0" });
+
+  const cancelled = await runScenario("cancelled");
+  assert.equal((cancelled.steps[1] as Step).kind, "cancel");
+  assert.equal((cancelled.steps[1] as Step).after.ledger.status, "Cancelled");
+
+  for (const [scenario, reason] of [[expired, "invoice expired"], [cancelled, "invoice closed"]] as const) {
+    const late = scenario.steps[2] as Step;
+    assert.ok(late.kind === "payment", scenario.id);
+    assert.deepEqual([late.amount, late.counted, late.reason, late.net, late.fee], ["100000000", false, reason, null, null], scenario.id);
+    // The invoice is as it was before the payment, and nothing went to the shop.
+    assert.deepEqual(late.after.ledger, (scenario.steps[1] as Step).after.ledger, scenario.id);
+    assert.equal(deliveries(scenario).length, 0, scenario.id);
+    for (const step of scenario.steps) {
+      assert.deepEqual([step.after.sender.owed, step.after.requests, step.after.shop.rights, step.after.shop.download, step.after.disk.shipped], [false, 0, 0, 402, 0], scenario.id);
+    }
+    assert.equal(scenario.steps.length - 1, scenario.recovered, scenario.id);
+  }
+});
+
+test("S02 in every scenario a right to the file follows a delivery the shop took, never the ledger alone", async () => {
+  let paidAndLocked = 0;
+  for (const id of SCENARIOS) {
+    const scenario = await runScenario(id);
+    scenario.steps.forEach((step, index) => {
+      const where = `${id}, step ${index + 1}`;
+      const { ledger, shop, disk } = step.after;
+      // Released means: paid on the ledger, an event reached the server, and the disk holds a shipped order.
+      if (shop.rights === 1) assert.deepEqual([ledger.status, step.after.reached > 0, disk.shipped, shop.download, shop.review], ["Paid", true, 1, 200, null], where);
+      else assert.deepEqual([disk.shipped, shop.download], [0, 402], where);
+      if (ledger.status === "Paid" && shop.rights === 0) paidAndLocked += 1;
+      // The vault pays out exactly when the invoice is paid.
+      assert.equal(ledger.paidOut !== "0", ledger.status === "Paid", where);
+    });
+  }
+  // The other way round does not hold, and the recording shows it: paid out and paid, with the file still locked.
+  assert.ok(paidAndLocked >= 8, `only ${paidAndLocked} steps are paid and locked`);
 });
 
 test("the shipped recording carries nothing private", () => {
@@ -183,6 +268,7 @@ test("the shipped recording carries nothing private", () => {
     "schema", "ledger", "clock", "scenarios", "id", "order", "product", "currency", "amount", "invoice", "open", "recovered", "steps",
     "kind", "at", "after", "shop", "state", "rights", "received", "download", "disk", "orders", "shipped", "sender", "owed", "failing",
     "failures", "nextTryAt", "requests", "reached", "net", "fee", "request", "try", "by", "fault", "answer", "seen", "who",
+    "status", "expired", "asked", "paidOut", "review", "counted", "reason",
   ]);
   for (const [, key] of text.matchAll(/"([A-Za-z]+)":/g)) assert.ok(allowed.has(key as string), `an unexpected field: ${key}`);
 });
@@ -191,7 +277,7 @@ test("A05 a recording that is damaged is refused whole, with the reason", () => 
   const good = () => shipped() as Record<string, any>;
   assert.doesNotThrow(() => parseTrace(good()));
   const damage: [RegExp, (trace: Record<string, any>) => void][] = [
-    [/is not a waybill-recovery-trace\/1/, (trace) => (trace.schema = "waybill-recovery-trace/2")],
+    [/is not a waybill-recovery-trace\/2/, (trace) => (trace.schema = "waybill-recovery-trace/1")],
     [/claims a ledger/, (trace) => (trace.ledger = "testnet")],
     [/clock is not the lab's own/, (trace) => (trace.clock = "wall")],
     [/does not hold the normal scenario exactly once/, (trace) => (trace.scenarios = trace.scenarios.filter((one: any) => one.id !== "normal"))],
@@ -212,6 +298,19 @@ test("A05 a recording that is damaged is refused whole, with the reason", () => 
     [/download is neither 200 nor 402/, (trace) => (trace.scenarios[0].steps[0].after.shop.download = 500)],
     [/is not an amount/, (trace) => (trace.scenarios[0].order.amount = "10.5")],
     [/has no steps/, (trace) => (trace.scenarios[0].steps = [])],
+    // What stage 3B added to a step: the invoice's own figures, why an order is held, and what became of a payment.
+    [/does not hold the cancelled scenario exactly once/, (trace) => (trace.scenarios = trace.scenarios.filter((one: any) => one.id !== "cancelled"))],
+    [/ledger status is not one of/, (trace) => (trace.scenarios[0].steps[1].after.ledger.status = "Settled")],
+    [/ledger is not an object/, (trace) => (trace.scenarios[0].steps[1].after.ledger = "Paid")],
+    [/expired is not yes or no/, (trace) => (trace.scenarios[0].steps[0].after.ledger.expired = "no")],
+    [/paidOut is not an amount/, (trace) => (trace.scenarios[0].steps[1].after.ledger.paidOut = -1)],
+    [/review is not one of/, (trace) => (trace.scenarios[0].steps[5].after.shop.review = "whim")],
+    [/lacks review/, (trace) => delete trace.scenarios[0].steps[5].after.shop.review],
+    [/a payment is counted, or has a reason why not/, (trace) => (trace.scenarios[0].steps[1].reason = "because")],
+    [/a payment is counted, or has a reason why not/, (trace) => (trace.scenarios[0].steps[1].counted = false)],
+    [/reason is not a reason/, (trace) => (trace.scenarios[0].steps[1].reason = "<b>")],
+    [/a payout has a net and a fee/, (trace) => (trace.scenarios[0].steps[1].fee = null)],
+    [/a field this lab does not know: txHash/, (trace) => (trace.scenarios[0].steps[1].txHash = "00")],
   ];
   for (const [reason, change] of damage) {
     const trace = good();

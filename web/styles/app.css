@@ -1979,11 +1979,6 @@ td.desc.is-missing {
   gap: 32px;
   align-items: start;
 }
-.board__col {
-  display: grid;
-  gap: 32px;
-  min-width: 0;
-}
 .panel {
   min-width: 0;
   padding: 28px;
@@ -2142,13 +2137,6 @@ td.desc.is-missing {
   .board {
     grid-template-columns: minmax(0, 1fr);
   }
-  /* One column, in the order things happen: checkout, order, webhook, ledger. */
-  .board__col {
-    display: contents;
-  }
-  .panel--ledger {
-    order: 4;
-  }
   .panel {
     padding: 22px;
   }
@@ -2178,12 +2166,6 @@ td.desc.is-missing {
   margin-top: 16px;
 }
 
-/* The shop's own record of an order, under its steps */
-.facts--shop {
-  margin-top: 22px;
-  padding-top: 20px;
-  border-top: 1px solid var(--line);
-}
 .panel__note {
   margin-top: 14px;
 }
@@ -2249,8 +2231,11 @@ td.desc.is-missing {
   font-size: 13px;
   color: var(--body);
 }
+.lab__pick .seg {
+  flex-wrap: wrap;
+}
 .lab__pick p {
-  flex: 1 1 300px;
+  flex: 1 1 100%;
   font-size: 14px;
 }
 .lab__status .msg {
@@ -2548,5 +2533,119 @@ td.desc.is-missing {
 @media (prefers-reduced-motion: reduce) {
   .lab__track li {
     transition: none;
+  }
+}
+
+/* ------------------------------------------------- one order, from both sides */
+/* The customer's view and the merchant's, side by side under the order's five
+   steps. The demo shop's order page and the recovery lab draw the same ones. */
+.view__steps {
+  margin-bottom: 32px;
+}
+.views__switch {
+  display: none;
+}
+.view > .msg {
+  margin-bottom: 22px;
+}
+.view__pay {
+  margin-top: 2px;
+}
+/* A line about the network can be longer than a narrow card is wide: it wraps rather than leave the card. */
+.view__pay .btn--wait {
+  height: auto;
+  min-height: 48px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  white-space: normal;
+  text-align: left;
+}
+.view__pay .btn--wait .spinner {
+  flex: none;
+}
+.view__label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+  font-weight: 500;
+}
+/* Drawn as the button it would be, and not one: a replay has no file to give. */
+.view .btn[aria-disabled="true"] {
+  opacity: 0.35;
+  cursor: default;
+}
+.view--merchant .lab__side {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.view--merchant .panel__links {
+  margin-top: 22px;
+}
+.lab__below {
+  margin-top: 32px;
+}
+.lab__stack {
+  display: grid;
+  gap: 32px;
+  min-width: 0;
+}
+@media (min-width: 981px) {
+  /* The five steps in a row: each under its mark, joined by a line. */
+  .steps--row {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0 20px;
+  }
+  .steps--row li {
+    display: block;
+    min-height: 0;
+    padding: 32px 0 0;
+    font-size: 14px;
+    line-height: 1.35;
+  }
+  .steps--row li::before {
+    position: absolute;
+    top: 0;
+    left: 0;
+  }
+  .steps--row li:not(:last-child)::after {
+    top: 9.25px;
+    right: -20px;
+    bottom: auto;
+    left: 20px;
+    width: auto;
+    height: 1.5px;
+  }
+  .steps--row li small {
+    display: block;
+    margin-top: 6px;
+  }
+}
+@media (max-width: 980px) {
+  /* One side at a time, chosen with two buttons. Both stay in the page. */
+  .views__switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+    margin-bottom: 16px;
+  }
+  .views__switch button {
+    height: 40px;
+  }
+  .views[data-show="customer"] .view--merchant,
+  .views[data-show="merchant"] .view--customer {
+    display: none;
+  }
+  .view__steps {
+    margin-bottom: 20px;
+  }
+  .lab__below {
+    margin-top: 20px;
+  }
+  .lab__stack {
+    gap: 20px;
   }
 }

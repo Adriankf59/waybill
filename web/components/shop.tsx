@@ -1,22 +1,25 @@
 "use client";
-// The demo shop: a storefront, and for each order one page that shows its
-// four sides at once: the customer's checkout, the shop's order, the webhook
-// the shop's server received, and what Stellar's ledger says.
+// The demo shop: a storefront, and for each order one page that shows it
+// from both sides at once: what the customer sees, and what the shop's own
+// back office would show. Both are drawn from one model of the order
+// (`lib/order.ts`), under the five steps an order goes through.
 //
-// Each side is read from where it lives. The checkout and the ledger come
-// from the vault, by this browser. The order and the webhook come from the
-// shop's server. Nothing here decides that an order is paid.
+// Each fact is read from where it lives. The invoice, the payment and the
+// payout come from the vault, by this browser. The order, the webhook and
+// the right to the file come from the shop's server. Nothing here decides
+// that an order is paid.
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useReducer, useState, type ReactNode } from "react";
 
-import { drawingOf } from "../../packages/shop/src/goods.ts";
 import { useHydrated } from "../hooks/hydrated.ts";
 import { useLanguage, useT } from "../hooks/language.tsx";
 import { usePoll } from "../hooks/poll.ts";
-import { assetOf, explorerContract, explorerTx } from "../lib/config.ts";
+import { assetOf, chain, explorerContract, explorerTx } from "../lib/config.ts";
 import { money } from "../lib/format.ts";
+import { ledgerReadingOf, modelOf, opened, receive, shopRecordOf, type StepKey } from "../lib/order.ts";
 import {
+  currencyFrom,
   downloadUrl,
   loadCatalog,
   loadOrder,
@@ -27,17 +30,12 @@ import {
   type OrderView,
 } from "../lib/shop.ts";
 import { invoiceLabel, reason, shorten, when } from "../lib/ui.ts";
+import { artOf, CustomerView, MerchantView, OrderTimeline, OrderViews } from "./order-views.tsx";
 import { PayActions, PayDialogs, usePayFlow } from "./pay.tsx";
-import { AppHeader, CopyButton, Message, Spinner, StatusChip } from "./ui.tsx";
+import { AppHeader, CopyButton, Message, Spinner } from "./ui.tsx";
 
 const CATALOG_POLL_MS = 4000;
 const ORDER_POLL_MS = 2500;
-
-/** A product's drawing as an image address. The drawings are this repo's own files, not anything read at run time. */
-function artOf(product: string): string | undefined {
-  const drawing = drawingOf(product);
-  return drawing === null ? undefined : `data:image/svg+xml;utf8,${encodeURIComponent(drawing)}`;
-}
 
 /** The order comes from the link, which the server does not have: until hydration only the header is drawn. */
 export function ShopPage() {
@@ -51,19 +49,21 @@ function Shop() {
   return (
     <>
       <AppHeader current="shop" />
-      {orderId === null ? <Storefront /> : <OrderPage key={orderId} id={orderId} />}
+      {/* A new order is a new page: what was read for the one before goes with it. */}
+      {orderId === null ? <Storefront preferred={currencyFrom(params.get("currency"))} /> : <OrderPage key={orderId} id={orderId} />}
     </>
   );
 }
 
 /* --------------------------------------------------------------- storefront */
 
-function Storefront() {
+function Storefront({ preferred }: { preferred: Currency }) {
   const t = useT();
   const router = useRouter();
   // Undefined until the shop was asked; null when it did not answer.
   const [catalog, setCatalog] = useState<Catalog | null | undefined>(undefined);
-  const [currency, setCurrency] = useState<Currency>("USDC");
+  // USDC unless the link asked for XLM. Either way nothing is ordered until a button is pressed.
+  const [currency, setCurrency] = useState<Currency>(preferred);
   const [buying, setBuying] = useState<string | null>(null);
   const [error, setError] = useState("");
 
@@ -153,19 +153,17 @@ function Storefront() {
 
 function OrderPage({ id }: { id: string }) {
   const t = useT();
-  // Undefined until the shop was asked; null when it has no such order.
-  const [order, setOrder] = useState<OrderView | null | undefined>(undefined);
-  const [offline, setOffline] = useState(false);
+  // What the shop said of this order. An answer that comes late for another one is dropped by `receive`.
+  const [{ order, offline }, dispatch] = useReducer(receive, id, opened);
 
   // A shipped order does not change any more, and one the shop does not know will not appear.
   const settled = order === null || (order !== undefined && order.fulfilledAt !== null);
   usePoll(
     async () => {
       try {
-        setOrder(await loadOrder(id));
-        setOffline(false);
+        dispatch({ id, order: await loadOrder(id) });
       } catch {
-        setOffline(true); // keep what was last read and try again on the next tick
+        dispatch({ id, failed: true }); // keep what was last read and try again on the next tick
       }
     },
     ORDER_POLL_MS,
@@ -204,22 +202,11 @@ const BackLink = () => {
   );
 };
 
-function PanelHead({ id, who, title }: { id: string; who: string; title: string }) {
-  return (
-    <div className="panel__head">
-      <h2 id={id}>{title}</h2>
-      <span className="panel__who">{who}</span>
-    </div>
-  );
-}
-
 const TxLink = ({ hash }: { hash: string }) => (
   <a className="mono" href={explorerTx(hash)} target="_blank" rel="noopener" title={hash}>
     {shorten(hash, 6)}
   </a>
 );
-
-type StepState = "done" | "now" | "todo";
 
 function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) {
   const t = useT();
@@ -263,11 +250,18 @@ function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) 
     return `POST /shop-api/webhook\nContent-Type: application/json\nWaybill-Signature: ${order.delivery.signature}\n\n${body}`;
   }, [order.delivery]);
 
-  const status = flow.invoice?.status;
-  const paid = status === "paid";
   const record = flow.record ?? null;
   const paymentTx = flow.tx?.hash ?? null;
-  const arrived = paid || status === "partial" || paymentTx !== null;
+  // Both views below are this one model: the shop's answer and the ledger's, of the same invoice.
+  const network = chain.networkPassphrase;
+  // Until the vault has answered once, the ledger's side is on its way, which is not the same as out of reach.
+  const pending = !flow.data.loaded && !flow.data.offline;
+  const model = modelOf(shopRecordOf(order, network), ledgerReadingOf(order, network, flow.invoice, flow.record), null, paymentTx !== null, pending);
+  const paid = model.ledger?.status === "paid";
+  const arrived = model.timeline[1]?.mark === "done";
+  const settled = model.timeline[2]?.mark === "done";
+  /** A step that will not happen for this order as it stands: its invoice closed, or the shop holds it. */
+  const ended = (key: StepKey) => model.timeline.some((item) => item.key === key && item.mark === "ended");
   const net = record?.net ?? (event?.net !== undefined && /^\d+$/.test(event.net) ? BigInt(event.net) : null);
   const fee = record?.fee ?? (event?.fee !== undefined && /^\d+$/.test(event.fee) ? BigInt(event.fee) : null);
   const payout = record?.payout || event?.payout || null;
@@ -275,31 +269,6 @@ function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) 
   // it is there, the ledger's side says so rather than "not yet".
   const reading = paid && flow.record === undefined;
   const awaited = reading ? <Spinner /> : <span className="facts__none">{paid ? "—" : t("shop.notYet")}</span>;
-
-  // The first step that is not done is the one being waited for.
-  const done = [true, arrived, paid, order.delivery !== null, shipped];
-  const stateOf = (index: number): StepState => (done[index] ? "done" : done.slice(0, index).every(Boolean) ? "now" : "todo");
-  const steps: { title: string; sub: ReactNode }[] = [
-    { title: t("shop.step.opened", { id: invoiceLabel(invoiceId) }), sub: <TxLink hash={order.openTx} /> },
-    { title: t("shop.step.payment"), sub: paymentTx !== null ? <TxLink hash={paymentTx} /> : arrived ? "" : t("shop.step.paymentWait") },
-    {
-      title: t("shop.step.settled"),
-      sub:
-        paid && net !== null && fee !== null && payout !== null
-          ? t("shop.step.settledSub", { net: money(net), asset: code, payout: shorten(payout, 4), fee: money(fee) })
-          : paid
-            ? ""
-            : t("shop.step.settledWait"),
-    },
-    {
-      title: t("shop.step.webhook"),
-      sub: order.delivery !== null ? when(lang, Date.parse(order.delivery.receivedAt), true) : t("shop.step.webhookWait"),
-    },
-    {
-      title: t("shop.step.shipped"),
-      sub: shipped ? (seconds === null ? "" : t("shop.step.shippedSub", { seconds })) : t("shop.step.shippedWait"),
-    },
-  ];
 
   const [forged, setForged] = useState<{ kind: "good" | "bad"; text: string } | null>(null);
   const [forging, setForging] = useState(false);
@@ -318,22 +287,8 @@ function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) 
     setForging(false);
   };
 
-  // Where the order stands at the shop, from the shop's own record. A server
-  // from before these fields existed sends none; then it is read off the rest.
-  const state = order.state ?? (order.fulfilledAt !== null ? "fulfilled" : "pending");
-  const paidOver = order.paid != null && BigInt(order.paid.received) > BigInt(order.paid.asked) ? order.paid : null;
-
-  const file = downloadUrl(order);
-  const chip = paid ? (
-    <StatusChip kind="paid" label={t("status.paid")} />
-  ) : status === "expired" || status === "cancelled" || status === "refunded" ? (
-    <StatusChip kind={status === "expired" ? "expired" : "cancelled"} label={t(`status.${status === "refunded" ? "cancelled" : status}`)} />
-  ) : status === "partial" ? (
-    <StatusChip kind="partial" label={t("status.partial")} />
-  ) : status === undefined ? null : (
-    <StatusChip kind="awaiting" label={t("status.awaitingPayment")} />
-  );
-
+  const ledgerTag = t("shop.who.ledger");
+  const shopTag = t("order.src.shop");
   return (
     <main className="shop">
       <header className="shop__head">
@@ -345,178 +300,168 @@ function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) 
       </header>
       {offline ? <Message kind="warn" title={t("shop.offline")} /> : null}
 
-      <div className="board">
-        <div className="board__col">
-          <section className="card panel panel--checkout" aria-labelledby="shop-checkout" aria-live="polite">
-            <PanelHead id="shop-checkout" who={t("shop.who.customer")} title={t("shop.checkout")} />
-            <div className="panel__item">
-              <img alt="" src={artOf(order.product)} />
-              <span>
-                <b>{productName}</b>
-                <small>{t("shop.file")}</small>
-              </span>
-              <p>
-                {money(amount)} <small>{code}</small>
-              </p>
-            </div>
-            <p className="invoice__label">{paid ? t("pay.sentTo") : t("pay.sendTo")}</p>
-            <div className="address">
-              <code>{order.address}</code>
-              <CopyButton className="copy" text={order.address} label={t("common.copy")} />
-            </div>
-            <p className="invoice__note">
-              {t("shop.memo")}: {t("shop.memoNone")}. {t("pay.note", { id: order.invoice })}
-            </p>
-            <div className="invoice__actions">
-              {flow.invoice === null ? (
-                <span className="btn btn--wait">
-                  <Spinner />
-                  {flow.data.offline ? t("pay.offline") : t("pay.loading")}
-                </span>
-              ) : (
-                <PayActions flow={flow} receipt={false} />
-              )}
-            </div>
-          </section>
+      <OrderTimeline
+        model={model}
+        title={t("views.timeline")}
+        who={`${ledgerTag} · ${shopTag}`}
+        note={t("views.timelineNote")}
+        titles={{
+          opened: t("shop.step.opened", { id: invoiceLabel(invoiceId) }),
+          payment: t("shop.step.payment"),
+          settled: t("shop.step.settled"),
+          webhook: t("shop.step.webhook"),
+          shipped: t("shop.step.shipped"),
+        }}
+        notes={{
+          opened: <TxLink hash={order.openTx} />,
+          payment: paymentTx !== null ? <TxLink hash={paymentTx} /> : arrived ? "" : ended("payment") ? t("order.step.closed") : t("shop.step.paymentWait"),
+          settled:
+            settled && net !== null && fee !== null && payout !== null
+              ? t("shop.step.settledSub", { net: money(net), asset: code, payout: shorten(payout, 4), fee: money(fee) })
+              : settled
+                ? ""
+                : ended("settled")
+                  ? t("order.step.closed")
+                  : t("shop.step.settledWait"),
+          webhook:
+            order.delivery !== null
+              ? when(lang, Date.parse(order.delivery.receivedAt), true)
+              : order.review != null
+                ? when(lang, Date.parse(order.review.at), true)
+                : ended("webhook")
+                ? t("order.step.unsent")
+                : t("shop.step.webhookWait"),
+          shipped: shipped
+            ? seconds === null
+              ? ""
+              : t("shop.step.shippedSub", { seconds })
+            : model.stage === "review"
+              ? t("order.step.held")
+              : ended("shipped")
+                ? t("order.step.unshipped")
+                : t("shop.step.shippedWait"),
+        }}
+      />
 
-          <section className="card panel panel--ledger" aria-labelledby="shop-ledger">
-            <PanelHead id="shop-ledger" who={t("shop.who.ledger")} title={t("shop.ledgerTitle")} />
-            <p className="panel__lede">{t("shop.ledgerLede")}</p>
-            <dl className="facts">
-              <div>
-                <dt>{t("shop.vault")}</dt>
-                <dd>
-                  <a className="mono" href={explorerContract(order.vault)} target="_blank" rel="noopener" title={order.vault}>
-                    {shorten(order.vault, 6)}
-                  </a>
-                </dd>
+      <OrderViews
+        customer={
+          <CustomerView
+            model={model}
+            product={order.product}
+            asset={code}
+            who={t("shop.who.customer")}
+            file={downloadUrl(order)}
+            pay={
+              <div className="view__pay">
+                <p className="invoice__label">{paid ? t("pay.sentTo") : t("pay.sendTo")}</p>
+                <div className="address">
+                  <code>{order.address}</code>
+                  <CopyButton className="copy" text={order.address} label={t("common.copy")} />
+                </div>
+                <p className="invoice__note">
+                  {t("shop.memo")}: {t("shop.memoNone")}. {t("pay.note", { id: order.invoice })}
+                </p>
+                <div className="invoice__actions">
+                  {flow.invoice === null ? (
+                    <span className="btn btn--wait">
+                      <Spinner />
+                      {flow.data.offline ? t("pay.offline") : t("pay.loading")}
+                    </span>
+                  ) : (
+                    <PayActions flow={flow} receipt={false} />
+                  )}
+                </div>
               </div>
-              <div>
-                <dt>{t("shop.invoice")}</dt>
-                <dd className="mono">{invoiceLabel(invoiceId)}</dd>
-              </div>
-              <div>
-                <dt>{t("shop.status")}</dt>
-                <dd>{chip ?? <Spinner />}</dd>
-              </div>
-              <div>
-                <dt>{t("shop.paymentTx")}</dt>
-                <dd>{paymentTx !== null ? <TxLink hash={paymentTx} /> : awaited}</dd>
-              </div>
-              <div>
-                <dt>{t("shop.settleTx")}</dt>
-                <dd>{record !== null ? <TxLink hash={record.settleTx} /> : awaited}</dd>
-              </div>
-              <div>
-                <dt>{t("shop.paidOut")}</dt>
-                <dd>
-                  {record !== null
-                    ? t("shop.paidOutValue", { net: money(record.net), asset: code, payout: shorten(record.payout, 4) })
-                    : awaited}
-                </dd>
-              </div>
-              {record !== null ? (
+            }
+          />
+        }
+        merchant={
+          <MerchantView
+            model={model}
+            asset={code}
+            who={t("shop.who.shop")}
+            note={t("views.merchantNote")}
+            ledgerTag={ledgerTag}
+            shopTag={shopTag}
+            reading={reading}
+            ledgerRows={
+              <>
                 <div>
-                  <dt>{t("shop.fee")}</dt>
+                  <dt>{t("shop.vault")}</dt>
                   <dd>
-                    {money(record.fee)} {code}
+                    <a className="mono" href={explorerContract(order.vault)} target="_blank" rel="noopener" title={order.vault}>
+                      {shorten(order.vault, 6)}
+                    </a>
                   </dd>
                 </div>
-              ) : null}
-            </dl>
-            {paid && flow.record === null ? <p className="invoice__fine panel__old">{t("receipt.old")}</p> : null}
-            {record?.recorded ? <p className="invoice__fine panel__old">{t("receipt.recorded")}</p> : null}
-            <p className="panel__links">
-              <Link className="link" href={`/dashboard/?vault=${order.vault}`}>
-                {t("shop.audit")}
-              </Link>
-              <a className="link" href={order.payLink} target="_blank" rel="noopener">
-                {paid ? t("shop.receipt") : t("shop.hosted")}
-              </a>
-            </p>
-          </section>
-        </div>
-
-        <div className="board__col">
-          <section className="card panel panel--order" aria-labelledby="shop-order" aria-live="polite">
-            <PanelHead id="shop-order" who={t("shop.who.shop")} title={t("shop.orderTitle")} />
-            <ol className="progress steps">
-              {steps.map((step, index) => (
-                <li key={step.title} data-p={stateOf(index)}>
-                  <span>{step.title}</span>
-                  {step.sub ? <small>{step.sub}</small> : null}
-                </li>
-              ))}
-            </ol>
-            <dl className="facts facts--shop">
-              <div>
-                <dt>{t("shop.state")}</dt>
-                <dd>{t(`shop.state.${state}`)}</dd>
-              </div>
-              <div>
-                <dt>{t("shop.deliveries")}</dt>
-                <dd className="mono">{order.attempts ?? order.delivery?.times ?? 0}</dd>
-              </div>
-              <div>
-                <dt>{t("shop.entitlements")}</dt>
-                <dd className="mono">{order.entitlements ?? (order.fulfilledAt !== null ? 1 : 0)}</dd>
-              </div>
-            </dl>
-            {state === "retrying" ? <Message kind="warn" className="panel__note" title={t("shop.retrying")} /> : null}
-            {state === "needs_review" && order.review != null ? (
-              <Message kind="warn" className="panel__note" title={t(`shop.review.${order.review.reason}`)} />
-            ) : null}
-            {paidOver !== null ? (
-              <Message
-                className="panel__note"
-                title={t("shop.paidOver", { received: money(BigInt(paidOver.received)), asked: money(BigInt(paidOver.asked)), asset: code })}
-              />
-            ) : null}
-            {file !== null ? (
-              <div className="panel__ship">
-                <a className="btn btn--blue" href={file} download>
-                  <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
-                    <path d="M7 1v8M3.5 6 7 9.5 10.5 6M2 12.5h10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                  <span>{t("shop.download")}</span>
-                </a>
-                <p className="invoice__fine">{t("shop.downloadFine")}</p>
-              </div>
-            ) : null}
-          </section>
-
-          <section className="card panel panel--hook" aria-labelledby="shop-hook" aria-live="polite">
-            <PanelHead id="shop-hook" who={t("shop.who.server")} title={t("shop.hookTitle")} />
-            {order.delivery === null ? (
-              <Message title={t("shop.hookNone")} detail={t("shop.hookNoneFine")} />
-            ) : (
-              <>
-                <figure className="code">
-                  <figcaption className="code__bar">
-                    <span>invoice.paid</span>
-                    <CopyButton text={hookText} label={t("common.copy")} />
-                  </figcaption>
-                  <pre tabIndex={0}>
-                    <code>{hookText}</code>
-                  </pre>
-                </figure>
-                <Message
-                  kind="good"
-                  title={t("shop.hookGot", { time: when(lang, Date.parse(order.delivery.receivedAt), true) })}
-                  detail={order.delivery.times > 1 ? t("shop.hookRepeats", { times: order.delivery.times }) : undefined}
-                />
+                <div>
+                  <dt>{t("shop.paymentTx")}</dt>
+                  <dd>{paymentTx !== null ? <TxLink hash={paymentTx} /> : awaited}</dd>
+                </div>
+                <div>
+                  <dt>{t("shop.settleTx")}</dt>
+                  <dd>{record !== null ? <TxLink hash={record.settleTx} /> : awaited}</dd>
+                </div>
+                <div>
+                  <dt>{t("order.ledger.payout")}</dt>
+                  <dd>{record !== null ? <span className="mono">{shorten(record.payout, 4)}</span> : awaited}</dd>
+                </div>
               </>
-            )}
-            <div className="panel__forge">
-              <button type="button" className="btn btn--ghost btn--small" disabled={forging} onClick={() => void forge()}>
-                {t("shop.forge")}
-              </button>
-              <p className="invoice__fine">{t("shop.forgeFine")}</p>
-              {forged !== null ? <Message kind={forged.kind} title={forged.text} /> : null}
-            </div>
-          </section>
-        </div>
-      </div>
+            }
+            ledgerNotes={
+              <>
+                {paid && flow.record === null ? <p className="invoice__fine panel__old">{t("receipt.old")}</p> : null}
+                {record?.recorded ? <p className="invoice__fine panel__old">{t("receipt.recorded")}</p> : null}
+              </>
+            }
+            more={
+              <>
+                <div className="lab__side panel--hook">
+                  <h3>
+                    {t("shop.hookTitle")}
+                    <span className="panel__who">{t("shop.who.server")}</span>
+                  </h3>
+                  {order.delivery === null ? (
+                    <Message title={t("shop.hookNone")} detail={t("shop.hookNoneFine")} />
+                  ) : (
+                    <>
+                      <figure className="code">
+                        <figcaption className="code__bar">
+                          <span>invoice.paid</span>
+                          <CopyButton text={hookText} label={t("common.copy")} />
+                        </figcaption>
+                        <pre tabIndex={0}>
+                          <code>{hookText}</code>
+                        </pre>
+                      </figure>
+                      <Message
+                        kind="good"
+                        title={t("shop.hookGot", { time: when(lang, Date.parse(order.delivery.receivedAt), true) })}
+                        detail={order.delivery.times > 1 ? t("shop.hookRepeats", { times: order.delivery.times }) : undefined}
+                      />
+                    </>
+                  )}
+                  <div className="panel__forge">
+                    <button type="button" className="btn btn--ghost btn--small" disabled={forging} onClick={() => void forge()}>
+                      {t("shop.forge")}
+                    </button>
+                    <p className="invoice__fine">{t("shop.forgeFine")}</p>
+                    {forged !== null ? <Message kind={forged.kind} title={forged.text} /> : null}
+                  </div>
+                </div>
+                <p className="panel__links">
+                  <Link className="link" href={`/dashboard/?vault=${order.vault}`}>
+                    {t("shop.audit")}
+                  </Link>
+                  <a className="link" href={order.payLink} target="_blank" rel="noopener">
+                    {paid ? t("shop.receipt") : t("shop.hosted")}
+                  </a>
+                </p>
+              </>
+            }
+          />
+        }
+      />
       <PayDialogs flow={flow} />
     </main>
   );

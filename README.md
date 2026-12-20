@@ -127,19 +127,43 @@ checkout to a shipped order. `npm run dev` starts
 its server too; on first run the shop sets itself up, which takes about a
 minute (testnet accounts, a vault of its own, a checkout key, a webhook).
 
-Buy one of its three files with the testnet demo wallet, in USDC or XLM. The
-order's page then shows four sides of the same payment, each read from where
-it lives:
+Buy one of its three files with the testnet demo wallet, in USDC or XLM.
+USDC is the choice the shop opens with; a link with `?currency=XLM` opens it
+on XLM, which only chooses: nothing is ordered or sent until a button is
+pressed. The order's page then shows the one order from both of its sides,
+under the five steps it goes through (invoice opened, payment arrived, vault
+paid out, webhook received, order shipped):
 
-1. **Checkout** (the customer): the invoice's own deposit address, and the
-   same pay flow as the pay page.
-2. **The shop's order**: invoice opened, payment arrived, vault paid out,
-   webhook received, order shipped. The download appears at the last step.
-3. **Webhook** (the shop's server): the request as it arrived, header and
-   body. A button sends the shop a forged "paid" event from your browser, and
-   the shop answers 401.
-4. **On the ledger**: the vault, the payment and the settlement, read by the
-   page from Stellar and not from the shop.
+- **Customer view**: what was bought, the invoice's own deposit address with
+  the same pay flow as the pay page, where the payment stands, and the file.
+  The download is a link only once the shop has released it.
+- **Merchant view**: what a shop's back office would show. The settlement
+  (asked, received, paid out, fee, the payment and settlement transactions),
+  read by the page from Stellar and not from the shop; whether the webhook
+  arrived and how often; the order's status and its right to the file; and
+  the webhook as it arrived, header and body. A button sends the shop a
+  forged "paid" event from your browser, and the shop answers 401.
+
+Both views are drawn from one model of the order
+([`web/lib/order.ts`](web/lib/order.ts)), made from two readings of the same
+invoice: the ledger's, and the shop's own record. Three things follow from
+that, and each has a test:
+
+- The two sides cannot disagree, and they are joined by network, vault and
+  invoice. A reading of anything else is set aside and said to be, never
+  shown as this order's.
+- The file follows the shop's record and never the ledger. An invoice that
+  is paid and paid out, with the shop not told yet, shows as exactly that on
+  both sides, with the file locked.
+- Each order is a page of its own. An answer that arrives late for the
+  order before does not overwrite the one on screen, and opening or
+  refreshing an order's page only reads: an order is placed by the buy
+  button and by nothing else.
+
+On a narrow screen the two views are shown one at a time, chosen with two
+buttons; both stay in the page. A real shop keeps its back office to itself:
+the merchant view here reads only what the demo shop's server tells anyone
+who holds the order's link, and the hosted pay page shows none of it.
 
 The shop's server ([`packages/shop/`](packages/shop/src/shop.ts)) holds two
 secrets: the vault's checkout key, which can open invoices and nothing else,
@@ -180,7 +204,10 @@ the shop's server in it are the real ones.
 
 The same run can be stepped through in a browser at `/recovery/`, with no
 wallet and no ledger: a customer has paid, the shop has not been told, and
-the buttons take it from there.
+the buttons take it from there. At every step the page shows the order in
+the same customer view and merchant view as the demo shop's order page, fed
+from the recording instead of a live order. In a replay the download is
+drawn switched off: there is no file to serve.
 
 - **Resume delivery** plays the sender's retries, the restart and the
   delivery that gets through, then starts the shop's server once more to
@@ -190,10 +217,15 @@ the buttons take it from there.
   right.
 - **Reset** goes back to the opening step. Arrow keys step back and forward.
 
-Three scenarios were recorded, each on its own: the shop offline (two 503s,
-then recovery after a restart), a normal checkout, and a duplicate
-notification (the shop takes the event, its answer is lost, and the sender
-has to send again).
+Seven scenarios were recorded, each on its own. Three are about delivery:
+the shop offline (two 503s, then recovery after a restart), a normal
+checkout, and a duplicate notification (the shop takes the event, its answer
+is lost, and the sender has to send again). Four are about the payment: paid
+in two parts (the first releases nothing and sends nothing), paid for
+another amount than the shop asked (the shop takes the event, holds the
+order for a person and releases nothing), paid after the invoice expired,
+and paid after it was cancelled (neither payment is counted, and no event is
+ever owed).
 
 The page replays a recording, [`web/lib/recovery-trace.json`](web/lib/recovery-trace.json),
 and shows nothing it does not hold. The recording is made by running the
@@ -203,8 +235,8 @@ disk, the sender's engine and state file. No key, signature, body, order id
 or file address is in it.
 
 ```sh
-npm run trace:recovery            # record the three scenarios again
-npm run demo:recovery -- --scenario duplicate   # tell one in the terminal
+npm run trace:recovery            # record the seven scenarios again
+npm run demo:recovery -- --scenario mismatch    # tell one in the terminal
 ```
 
 A test records them afresh and compares the result with the file, so a
@@ -332,7 +364,7 @@ Without arguments the first three read the example vault on testnet.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 178 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 192 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run typecheck
@@ -476,8 +508,8 @@ after the payment was confirmed.
 | Integration guide and `examples/` | Working; the examples were run on testnet |
 | Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
-| Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download |
-| Recovery lab | Working: `/recovery/` replays a recording of the delivery engine and the shop's server through an outage, a normal checkout and a duplicate notification. A simulation with a fixture ledger; a static page that calls nothing |
+| Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download. The order's page shows a customer view and a merchant view of the one order |
+| Recovery lab | Working: `/recovery/` replays a recording of the delivery engine and the shop's server through seven scenarios (an outage, a normal checkout, a duplicate notification, a payment in part, for another amount, too late, and after a cancellation), in the same two views. A simulation with a fixture ledger; a static page that calls nothing |
 | Verified deployment | The release workflow, the deployment manifest and `npm run verify:deployment` are in place and tested offline. No release has been cut: on testnet the command reports `NOT VERIFIED` |
 | Pay widget, npm package | Not built |
 | Live site | [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com) on testnet, set up as `deploy/README.md` describes, with its own reconciler service |
@@ -653,8 +685,11 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
 - The recovery lab shows how the sender and the shop behave around an
   outage, not what the contract does: its vault is a fixture that follows
   the contract's rules, and its times are a clock moved by hand. It holds
-  three recorded scenarios and as many repeats as were recorded; it is not
+  seven recorded scenarios and as many repeats as were recorded; it is not
   a place to try arbitrary faults.
+- The merchant view of an order is a demonstration of what a shop could
+  show its own staff, drawn from the demo shop's public answer. Waybill has
+  no merchant sign-in, and nothing in that view is private to the shop.
 - The owner cannot be changed after deployment.
 - Amounts are printed with seven decimals, which is right for Stellar assets
   but not for every custom token.

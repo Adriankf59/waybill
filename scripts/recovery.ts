@@ -27,6 +27,8 @@ import { recordTrace, runScenario } from "../packages/shop/src/lab.ts";
 import { SCENARIOS, type Scenario, type ScenarioId, type Step } from "../packages/shop/src/trace.ts";
 
 const seconds = (ms: number) => `t+${String(ms / 1000).padStart(2, " ")}s`;
+/** Which stories are about an outage. The others are told under a plainer heading. */
+const FAULTY: readonly ScenarioId[] = ["outage", "duplicate"];
 /** Smallest units as a plain amount, for a line of text. */
 const amount = (units: string) => (Number(BigInt(units)) / 1e7).toString();
 
@@ -37,8 +39,13 @@ function line(step: Step, scenario: Scenario): string {
   const held = `Shop: ${shop.state}; deliveries received: ${shop.received}; rights to the file: ${shop.rights}`;
   if (step.kind === "order") return `the order is invoice ${scenario.order.invoice}; status at the shop: ${shop.state}`;
   if (step.kind === "payment") {
-    return `the simulated vault marks the invoice paid: ${amount(step.net)} ${scenario.order.currency} out, ${amount(step.fee)} fee. ${held}`;
+    const paid = `a payment of ${amount(step.amount)} ${scenario.order.currency} arrives`;
+    if (!step.counted) return `${paid} and is not counted (${step.reason}). Invoice at the simulated vault: ${step.after.ledger.status}. ${held}`;
+    if (step.net === null || step.fee === null) return `${paid}; the simulated vault holds it, the invoice is ${step.after.ledger.status}. ${held}`;
+    return `${paid}; the simulated vault marks the invoice paid: ${amount(step.net)} ${scenario.order.currency} out, ${amount(step.fee)} fee. ${held}`;
   }
+  if (step.kind === "wait") return `time passes on the lab's clock${step.after.ledger.expired ? "; the invoice is past its expiry" : ""}. ${held}`;
+  if (step.kind === "cancel") return `the vault's owner cancels the invoice. ${held}`;
   if (step.kind === "restart") return `${step.who.join(" and ")} restarted; they know only what is on disk. ${held}`;
   if (step.kind === "reload") return `the shop's server starts anew and reads its files. ${held}; shipped orders on disk: ${step.after.disk.shipped}`;
   const door =
@@ -91,8 +98,9 @@ try {
     console.log(`Wrote ${values.write}. Recorded on this machine: no ledger, no wallet, no network.`);
   } else {
     if (!(SCENARIOS as readonly string[]).includes(values.scenario)) throw new Error(`No such scenario: ${values.scenario}. There are ${SCENARIOS.join(", ")}.`);
-    console.log("SIMULATED OUTAGE: a local replay. No ledger, no wallet, no network.\n");
-    tell(await runScenario(values.scenario as ScenarioId));
+    const id = values.scenario as ScenarioId;
+    console.log(`${FAULTY.includes(id) ? "SIMULATED OUTAGE" : "SIMULATION"}: a local replay. No ledger, no wallet, no network.\n`);
+    tell(await runScenario(id));
   }
 } catch (error) {
   console.error(`\n${error instanceof Error ? error.message : String(error)}`);

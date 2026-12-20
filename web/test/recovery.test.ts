@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { test } from "node:test";
 
+import { PRODUCTS } from "../../packages/shop/src/orders.ts";
 import { begin, loadTrace, reduce, scenarioOf, SCENARIOS, viewOf, type LabAction, type LabState, type Trace } from "../lib/recovery.ts";
 import { STRINGS } from "../lib/strings.ts";
 
@@ -47,7 +48,9 @@ test("A05 a recording that is missing or damaged is not replayed, and the page i
   const damaged: [unknown, RegExp][] = [
     [{}, /lacks schema/],
     ["not json at all", /not an object/],
-    [{ ...raw(), schema: "something-else/1" }, /is not a waybill-recovery-trace\/1/],
+    [{ ...raw(), schema: "something-else/1" }, /is not a waybill-recovery-trace\/2/],
+    // The recording of the stage before this one is not half-read either.
+    [{ ...raw(), schema: "waybill-recovery-trace/1" }, /is not a waybill-recovery-trace\/2/],
     [{ ...raw(), ledger: "testnet" }, /claims a ledger/],
     [{ ...raw(), scenarios: [] }, /does not hold the outage scenario exactly once/],
     [cut, /open and recovered do not point into its steps/],
@@ -65,13 +68,14 @@ test("the lab opens on the problem: paid, a try made, nothing at the shop", () =
   assert.deepEqual(state, { scenario: "outage", at: scenarioOf(recording, "outage").open, playing: false });
   const view = viewOf(recording, state);
   assert.equal(view.phase, "undelivered");
-  assert.equal(view.step.after.ledger, "Paid");
+  assert.equal(view.step.after.ledger.status, "Paid");
+  assert.equal(view.model.stage, "paid_pending");
   assert.deepEqual(
     { requests: view.counts.requests, received: view.counts.received, rights: view.counts.rights, failed: view.counts.failed, missed: view.counts.missed },
     { requests: 1, received: 0, rights: 0, failed: 1, missed: 1 },
   );
   assert.deepEqual(
-    view.timeline.map((item) => item.mark),
+    view.model.timeline.map((item) => item.mark),
     ["done", "done", "done", "fail", "todo"],
   );
   assert.deepEqual(view.can, { resume: true, pause: false, replay: false, back: true, next: true, reset: false });
@@ -171,8 +175,8 @@ test("A04 changing the scenario starts it at its own opening step and stops the 
   // A name the recording does not hold changes nothing.
   assert.equal(reduce(recording, playing, { type: "pick", scenario: "nonesuch" as never }), playing);
 
-  // The other two play through as well, and each ends on one right to the file.
-  for (const id of ["normal", "duplicate"] as const) {
+  // The others that end in a shipped order play through as well, and each ends on one right to the file.
+  for (const id of ["normal", "duplicate", "partial"] as const) {
     const end = play(recording, begin(recording, id));
     const view = viewOf(recording, end);
     assert.equal(end.at, scenarioOf(recording, id).recovered);
@@ -184,6 +188,17 @@ test("A04 changing the scenario starts it at its own opening step and stops the 
   const lost = viewOf(recording, reduce(recording, begin(recording, "duplicate"), { type: "next" }));
   assert.equal(lost.phase, "unacknowledged");
   assert.deepEqual([lost.counts.rights, lost.counts.received, lost.step.after.sender.owed], [1, 1, true]);
+  // The three that ship nothing play to their end too, and end where the order stands: held, expired, cancelled.
+  for (const [id, phase] of [["mismatch", "review"], ["expired", "expired"], ["cancelled", "cancelled"]] as const) {
+    const end = play(recording, begin(recording, id));
+    const view = viewOf(recording, end);
+    assert.equal(end.at, scenarioOf(recording, id).recovered);
+    assert.deepEqual([view.phase, view.counts.rights, view.can.replay, view.can.next], [phase, 0, false, false], id);
+  }
+  // A part payment is its own phase, and the payment that came too late is the last one on record.
+  assert.equal(viewOf(recording, begin(recording, "partial")).phase, "partial");
+  const late = viewOf(recording, play(recording, begin(recording, "expired")));
+  assert.deepEqual([late.lastPayment?.counted, late.lastPayment?.reason, late.lastDelivery, late.firstReached], [false, "invoice expired", null, null]);
   // The normal scenario has no repeat to replay.
   const normalEnd = play(recording, begin(recording, "normal"));
   assert.equal(viewOf(recording, normalEnd).can.replay, false);
@@ -245,8 +260,14 @@ test("every number on the screen is the recording's own, at the step shown", () 
       assert.equal(view.counts.failed, so.filter((one) => one.seen !== 204).length);
       assert.equal(view.log.length, at + 1);
       // The file is shown released only while the shop itself says so.
-      assert.equal(view.timeline[4]?.mark === "done", step.after.shop.download === 200);
-      assert.equal(view.timeline[3]?.mark === "done", step.after.reached > 0);
+      assert.equal(view.model.timeline[4]?.mark === "done", step.after.shop.download === 200);
+      assert.equal(view.model.timeline[3]?.mark === "done", step.after.reached > 0);
+      // Both views are drawn from this one model, and it holds the recording's own figures.
+      assert.equal(view.model.shop.rights, step.after.shop.rights);
+      assert.equal(view.model.shop.received, step.after.shop.received);
+      assert.equal(view.model.ledger?.received, BigInt(step.after.ledger.received));
+      assert.equal(view.model.ledger?.asked, BigInt(step.after.ledger.asked));
+      assert.equal(view.model.access === "released", step.after.shop.download === 200);
     });
   }
 
@@ -267,6 +288,17 @@ test("every number on the screen is the recording's own, at the step shown", () 
     shippedAt.changed.map((change) => `${change.key} ${change.from}>${change.to}`),
     ["requests 2>3", "received 0>1", "state pending>fulfilled", "rights 0>1", "download 402>200", "shipped 0>1", "owed true>false"],
   );
+  // A payment changes the ledger's side and nothing at the shop.
+  const partPaid = viewOf(recording, { scenario: "partial", at: 1, playing: false });
+  assert.deepEqual(
+    partPaid.changed.map((change) => `${change.key} ${change.from}>${change.to}`),
+    ["ledger awaiting>partial", "counted 0>40000000"],
+  );
+  const held = viewOf(recording, { scenario: "mismatch", at: 2, playing: false });
+  assert.deepEqual(
+    held.changed.map((change) => `${change.key} ${change.from}>${change.to}`),
+    ["requests 0>1", "received 0>1", "state pending>needs_review", "review >other-amount", "owed true>false"],
+  );
   // Reading the state back from disk changes nothing, which is the point of that step.
   assert.deepEqual(viewOf(recording, { scenario: "outage", at: outage.recovered, playing: false }).changed, []);
 });
@@ -284,7 +316,9 @@ function reachable(entry: string): string[] {
     if (seen.has(file)) continue;
     seen.add(file);
     if (file.endsWith(".json")) continue;
-    for (const [, target] of readFileSync(file, "utf8").matchAll(/(?:from|import)\s+"(\.[^"]+)"/g)) {
+    // An `import type` is gone before anything is bundled; every other import or re-export pulls its file in.
+    for (const [, only, target] of readFileSync(file, "utf8").matchAll(/^(?:import|export)\s+(type\s)?[^;]*?"(\.[^"]+)";/gm)) {
+      if (only !== undefined) continue;
       const next = normalize(join(dirname(file), target as string));
       assert.ok(existsSync(next), `${file} imports ${target}, which is not there`);
       queue.push(next);
@@ -295,13 +329,17 @@ function reachable(entry: string): string[] {
 
 test("A05 the page's bundle holds no server code, and the page asks nothing of a network", () => {
   const files = reachable(PAGE);
-  // The recording, its schema and the model; the shared header and copy. Nothing that runs a shop or a sender.
+  // The recording, its schema and the model; the two views of an order and the model they share;
+  // the drawings of what the shop sells; the shared header and copy. Nothing that runs a shop or a sender.
   assert.deepEqual(files, [
+    "packages/shop/src/goods.ts",
     "packages/shop/src/trace.ts",
+    "web/components/order-views.tsx",
     "web/components/recovery.tsx",
     "web/components/ui.tsx",
     "web/hooks/language.tsx",
     "web/lib/format.ts",
+    "web/lib/order.ts",
     "web/lib/recovery-trace.json",
     "web/lib/recovery.ts",
     "web/lib/strings.ts",
@@ -311,9 +349,9 @@ test("A05 the page's bundle holds no server code, and the page asks nothing of a
     const source = readFileSync(file, "utf8");
     assert.doesNotMatch(source, /from\s+"node:|require\(/, `${file} imports a Node module`);
   }
-  // The lab's own three files neither call out nor keep anything in the browser:
-  // two tabs cannot affect each other, and no shop can be affected at all.
-  for (const file of [PAGE, "web/lib/recovery.ts", "packages/shop/src/trace.ts"]) {
+  // The lab's own files, and the views and the model it shares with the shop's order page, neither
+  // call out nor keep anything in the browser: two tabs cannot affect each other, and no shop can be affected at all.
+  for (const file of [PAGE, "web/lib/recovery.ts", "packages/shop/src/trace.ts", "web/lib/order.ts", "web/components/order-views.tsx"]) {
     const source = readFileSync(file, "utf8");
     assert.doesNotMatch(source, /\bfetch\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon|localStorage|sessionStorage|document\.cookie|location\.|rpc\.|Chain\b/, file);
   }
@@ -327,21 +365,26 @@ test("A05 the page's bundle holds no server code, and the page asks nothing of a
 });
 
 test("A05 every line the lab shows is written in English and in Indonesian", () => {
-  const page = readFileSync(PAGE, "utf8");
+  // The page, and the two views it shares with the shop's order page.
+  const sources = [PAGE, "web/components/order-views.tsx"].map((file) => readFileSync(file, "utf8")).join("\n");
   const keys = new Set<string>();
-  for (const [, key] of page.matchAll(/t\(\s*"([a-z][\w.-]*)"/g)) keys.add(key as string);
-  for (const [, key] of page.matchAll(/\?\s*"((?:lab|shop|status|common)\.[\w.-]+)"\s*:\s*"((?:lab|shop|status|common)\.[\w.-]+)"/g)) keys.add(key as string);
-  for (const [, , key] of page.matchAll(/\?\s*"((?:lab|shop|status|common)\.[\w.-]+)"\s*:\s*"((?:lab|shop|status|common)\.[\w.-]+)"/g)) keys.add(key as string);
+  // Every key written out in full, wherever it stands: in a call, a choice between two, or a table.
+  for (const [, key] of sources.matchAll(/"((?:lab|shop|status|common|order|views)\.[\w.-]+)"/g)) keys.add(key as string);
   // Keys built from a value: every value it can take.
   for (const id of SCENARIOS) keys.add(`lab.scenario.${id}`).add(`lab.about.${id}`);
   for (const n of [1, 2, 3, 4, 5]) keys.add(`lab.about.${n}`);
-  for (const phase of ["ordered", "paid", "undelivered", "unacknowledged", "delivered", "kept", "repeated"]) keys.add(`lab.phase.${phase}`);
-  for (const phase of ["ordered", "paid", "undelivered", "unacknowledged", "delivered", "kept", "repeated"]) keys.add(`lab.phase.${phase}.fine`);
-  for (const extra of ["lab.phase.undelivered.restart", "lab.phase.repeated.one", "lab.phase.kept.normal", "lab.phase.kept.duplicate"]) keys.add(extra);
+  for (const phase of ["ordered", "paid", "partial", "undelivered", "unacknowledged", "review", "expired", "cancelled", "delivered", "kept", "repeated"]) {
+    keys.add(`lab.phase.${phase}`).add(`lab.phase.${phase}.fine`);
+  }
+  for (const extra of ["lab.phase.expired.late", "lab.phase.cancelled.late", "lab.phase.kept.normal", "lab.phase.kept.duplicate", "lab.phase.kept.partial"]) keys.add(extra);
   for (const kind of ["initial", "retry", "repeat"]) keys.add(`lab.try.${kind}`);
-  for (const change of ["requests", "received", "rights", "download", "state", "failures", "owed", "shipped"]) keys.add(`lab.changed.${change}`);
+  for (const change of ["requests", "received", "rights", "download", "state", "failures", "owed", "shipped", "ledger", "counted", "review"]) keys.add(`lab.changed.${change}`);
   for (const state of ["pending", "retrying", "fulfilled", "needs_review"]) keys.add(`shop.state.${state}`);
-  for (const step of ["opened", "payment", "settled", "webhook", "shipped"]) keys.add(`shop.step.${step}`);
+  for (const stage of ["awaiting", "partial", "paid_pending", "fulfilled", "review", "expired", "cancelled", "reading", "unknown"]) keys.add(`order.c.${stage}`).add(`order.c.${stage}.fine`);
+  for (const stage of ["awaiting", "partial", "paid_pending", "fulfilled", "recovered", "review", "expired", "cancelled", "reading", "unknown"]) keys.add(`order.m.${stage}`);
+  for (const hook of ["none", "received", "retrying", "review"]) keys.add(`order.hook.${hook}`);
+  for (const why of ["no-order", "other-vault", "other-asset", "other-amount"]) keys.add(`shop.review.${why}`);
+  for (const product of PRODUCTS) keys.add(`shop.product.${product.id}`);
 
   assert.ok(keys.size > 100, `only ${keys.size} keys were found in the page`);
   for (const key of keys) {
@@ -349,8 +392,8 @@ test("A05 every line the lab shows is written in English and in Indonesian", () 
       const text = STRINGS[lang][key];
       assert.ok(typeof text === "string" && text.length > 0, `${key} is missing in ${lang}`);
     }
-    // "Invoice" is the word in both languages; anything else left the same was not translated.
-    if (key.startsWith("lab.") && key !== "lab.ledger.status") assert.notEqual(STRINGS.en[key], STRINGS.id[key], `${key} is the same text in both languages`);
+    // A line of the lab's that reads the same in both languages was not translated.
+    if (key.startsWith("lab.")) assert.notEqual(STRINGS.en[key], STRINGS.id[key], `${key} is the same text in both languages`);
   }
   // Every key written for the lab is used by it.
   const unused = Object.keys(STRINGS.en).filter((key) => key.startsWith("lab.") && !keys.has(key));

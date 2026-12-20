@@ -11,21 +11,41 @@
  *
  * This file is bundled for the browser: it imports nothing.
  */
-export const TRACE_SCHEMA = "waybill-recovery-trace/1";
+export const TRACE_SCHEMA = "waybill-recovery-trace/2";
 
-export type ScenarioId = "outage" | "normal" | "duplicate";
+/**
+ * The first three are about delivery: the shop cannot be reached, nothing
+ * goes wrong, the shop's answer is lost. The other four are about the
+ * payment: it comes in two parts, it is for another amount than the shop
+ * asked, it comes after the invoice expired, the invoice was cancelled.
+ */
+export type ScenarioId = "outage" | "normal" | "duplicate" | "partial" | "mismatch" | "expired" | "cancelled";
 /** In the order the lab offers them. The first is the one it opens with. */
-export const SCENARIOS: readonly ScenarioId[] = ["outage", "normal", "duplicate"];
+export const SCENARIOS: readonly ScenarioId[] = ["outage", "normal", "duplicate", "partial", "mismatch", "expired", "cancelled"];
 
 /** Where an order stands at the shop, as `OrderView.state` has it. */
 export type ShopState = "pending" | "retrying" | "fulfilled" | "needs_review";
-const SHOP_STATES: readonly string[] = ["pending", "retrying", "fulfilled", "needs_review"];
-const LEDGER_STATES: readonly string[] = ["Open", "Partial", "Paid"];
+const SHOP_STATES: readonly ShopState[] = ["pending", "retrying", "fulfilled", "needs_review"];
+export type LedgerState = "Open" | "Partial" | "Paid" | "Cancelled" | "Refunded";
+const LEDGER_STATES: readonly LedgerState[] = ["Open", "Partial", "Paid", "Cancelled", "Refunded"];
+/** Why an event waits for a person at the shop, as `OrderView.review` has it. */
+export type ReviewReason = "no-order" | "other-vault" | "other-asset" | "other-amount";
+const REVIEW_REASONS: readonly ReviewReason[] = ["no-order", "other-vault", "other-asset", "other-amount"];
 
 /** What each side held right after a step, read from that side and not worked out. */
 export interface After {
-  /** The invoice at the simulated vault. */
-  ledger: "Open" | "Partial" | "Paid";
+  /** The invoice at the simulated vault. Amounts in the asset's smallest unit. */
+  ledger: {
+    status: LedgerState;
+    /** Open or part paid, and past its expiry on the lab's clock: a payment is no longer counted. */
+    expired: boolean;
+    /** What the invoice asks. The shop's order may say otherwise: see the `mismatch` scenario. */
+    asked: string;
+    /** Counted for the invoice so far. */
+    received: string;
+    /** Released by the vault, fee included. */
+    paidOut: string;
+  };
   /** The shop's own record, as its server answers for the order. */
   shop: {
     state: ShopState;
@@ -35,6 +55,8 @@ export interface After {
     received: number;
     /** What asking for the file answers: 402 while it is locked, 200 once it is released. */
     download: 200 | 402;
+    /** Why the order waits for a person, when it does. */
+    review: ReviewReason | null;
   };
   /** The shop's orders file, read back from disk. */
   disk: { orders: number; shipped: number };
@@ -60,6 +82,19 @@ interface Moment {
   after: After;
 }
 
+/** A transfer to the invoice's address, and what the simulated vault made of it. */
+export interface Payment extends Moment {
+  kind: "payment";
+  amount: string;
+  /** Whether the vault counted it for the invoice. One that is not counted stays in the vault as funds outside invoices. */
+  counted: boolean;
+  /** Why it was not counted, in the reconciler's words. */
+  reason: string | null;
+  /** What the vault paid out and kept, when this payment covered the invoice. */
+  net: string | null;
+  fee: string | null;
+}
+
 /** One request to the shop's webhook. */
 export interface Delivery extends Moment {
   kind: "delivery";
@@ -80,17 +115,20 @@ export interface Delivery extends Moment {
 
 export type Step =
   | (Moment & { kind: "order" })
-  /** The payment arrives and the simulated vault counts it, marks the invoice paid and pays out, in one step. */
-  | (Moment & { kind: "payment"; amount: string; net: string; fee: string })
+  | Payment
   | Delivery
   /** Processes stopped and started again. They know only what is on disk. */
   | (Moment & { kind: "restart"; who: ("shop" | "sender")[] })
   /** The shop's server started anew, to read its state back from disk. */
-  | (Moment & { kind: "reload" });
+  | (Moment & { kind: "reload" })
+  /** Time passes on the lab's clock, and nothing else happens. */
+  | (Moment & { kind: "wait" })
+  /** The vault's owner cancels the invoice. */
+  | (Moment & { kind: "cancel" });
 
 export interface Scenario {
   id: ScenarioId;
-  /** Amount in the asset's smallest unit; `invoice` is its number at the simulated vault. */
+  /** What the shop's order asks, in the asset's smallest unit; `invoice` is its number at the simulated vault. */
   order: { product: string; currency: "XLM" | "USDC"; amount: string; invoice: string };
   /** The step the lab opens at: everything up to it has happened. */
   open: number;
@@ -150,7 +188,8 @@ function status(value: unknown, what: string): number | null {
 
 function parseAfter(raw: unknown, what: string): After {
   const after = shape(raw, what, ["ledger", "shop", "disk", "sender", "requests", "reached"]);
-  const shop = shape(after.shop, `${what}: shop`, ["state", "rights", "received", "download"]);
+  const ledger = shape(after.ledger, `${what}: ledger`, ["status", "expired", "asked", "received", "paidOut"]);
+  const shop = shape(after.shop, `${what}: shop`, ["state", "rights", "received", "download", "review"]);
   const disk = shape(after.disk, `${what}: disk`, ["orders", "shipped"]);
   const sender = shape(after.sender, `${what}: sender`, ["owed", "failing", "failures", "nextTryAt"]);
   const rights = count(shop.rights, `${what}: rights`);
@@ -158,12 +197,19 @@ function parseAfter(raw: unknown, what: string): After {
   const download = status(shop.download, `${what}: download`);
   if (download !== 200 && download !== 402) throw new Error(`${what}: download is neither 200 nor 402`);
   return {
-    ledger: oneOf(after.ledger, `${what}: ledger`, LEDGER_STATES) as After["ledger"],
+    ledger: {
+      status: oneOf(ledger.status, `${what}: ledger status`, LEDGER_STATES),
+      expired: flag(ledger.expired, `${what}: expired`),
+      asked: units(ledger.asked, `${what}: asked`),
+      received: units(ledger.received, `${what}: received`),
+      paidOut: units(ledger.paidOut, `${what}: paidOut`),
+    },
     shop: {
-      state: oneOf(shop.state, `${what}: state`, SHOP_STATES) as ShopState,
+      state: oneOf(shop.state, `${what}: state`, SHOP_STATES),
       rights: rights as 0 | 1,
       received: count(shop.received, `${what}: received`),
       download,
+      review: shop.review === null ? null : oneOf(shop.review, `${what}: review`, REVIEW_REASONS),
     },
     disk: { orders: count(disk.orders, `${what}: orders on disk`), shipped: count(disk.shipped, `${what}: shipped on disk`) },
     sender: {
@@ -180,20 +226,20 @@ function parseAfter(raw: unknown, what: string): After {
 function parseStep(raw: unknown, what: string): Step {
   const kind = typeof raw === "object" && raw !== null ? (raw as Json).kind : undefined;
   const base = ["kind", "at", "after"];
-  if (kind === "order" || kind === "reload") {
+  if (kind === "order" || kind === "reload" || kind === "wait" || kind === "cancel") {
     const step = shape(raw, what, base);
     return { kind, at: count(step.at, `${what}: at`), after: parseAfter(step.after, what) };
   }
   if (kind === "payment") {
-    const step = shape(raw, what, [...base, "amount", "net", "fee"]);
-    return {
-      kind,
-      at: count(step.at, `${what}: at`),
-      amount: units(step.amount, `${what}: amount`),
-      net: units(step.net, `${what}: net`),
-      fee: units(step.fee, `${what}: fee`),
-      after: parseAfter(step.after, what),
-    };
+    const step = shape(raw, what, [...base, "amount", "counted", "reason", "net", "fee"]);
+    const counted = flag(step.counted, `${what}: counted`);
+    const reason = step.reason === null ? null : step.reason;
+    if (reason !== null && (typeof reason !== "string" || !/^[a-z][a-z ]{1,40}$/.test(reason))) throw new Error(`${what}: reason is not a reason`);
+    if (counted !== (reason === null)) throw new Error(`${what}: a payment is counted, or has a reason why not`);
+    const net = step.net === null ? null : units(step.net, `${what}: net`);
+    const fee = step.fee === null ? null : units(step.fee, `${what}: fee`);
+    if ((net === null) !== (fee === null) || (net !== null && !counted)) throw new Error(`${what}: a payout has a net and a fee, and comes of a counted payment`);
+    return { kind, at: count(step.at, `${what}: at`), amount: units(step.amount, `${what}: amount`), counted, reason, net, fee, after: parseAfter(step.after, what) };
   }
   if (kind === "restart") {
     const step = shape(raw, what, [...base, "who"]);

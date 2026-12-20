@@ -31,7 +31,7 @@ import { writeFileAtomic } from "../../reconciler/src/store.ts";
 import { type OrderView, productOf, readOrders } from "./orders.ts";
 import { startShop } from "./shop.ts";
 import { SimLedger } from "./sim.ts";
-import { parseTrace, SCENARIOS, TRACE_SCHEMA, type After, type Delivery, type Scenario, type ScenarioId, type Step, type Trace } from "./trace.ts";
+import { parseTrace, SCENARIOS, TRACE_SCHEMA, type After, type Delivery, type Payment, type Scenario, type ScenarioId, type Step, type Trace } from "./trace.ts";
 
 /** An id for the simulated vault. Nothing is read from the vault of that name on testnet. */
 const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
@@ -40,6 +40,8 @@ const T0 = Date.UTC(2026, 11, 20, 12, 0, 0);
 const PRODUCT = "icons";
 /** How often the network brings the same request again once the story is over. */
 const REPEATS = 3;
+/** How long the shop's invoices stay open, as the simulated vault opens them. */
+const VALID_FOR_MS = 3_600_000;
 
 type Fault = Delivery["fault"];
 
@@ -65,8 +67,11 @@ type Told = Without<Step>;
 /**
  * One order in a world of its own: a simulated vault, a shop, a sender, and
  * the door between them. Everything it wrote is removed by `close`.
+ *
+ * `invoiceAsks` lets a scenario open the invoice for another amount than the
+ * order: a checkout that went wrong, which the shop has to notice.
  */
-async function sandbox() {
+async function sandbox(invoiceAsks: (ordered: bigint) => bigint = (ordered) => ordered) {
   const dir = mkdtempSync(join(tmpdir(), "waybill-lab-"));
   const clock = { now: T0 };
   const ledger = new SimLedger(VAULT, () => clock.now);
@@ -74,7 +79,15 @@ async function sandbox() {
   const secret = randomBytes(32).toString("hex");
   const keys = { vault: VAULT, invoicerSecret: Keypair.random().secret(), webhookSecret: secret, webhookUrl: "http://127.0.0.1/" };
   const openShop = () =>
-    startShop({ port: 0, stateDir: dir, keys, site: "http://localhost", issue: async (invoice) => ledger.issue(invoice), now: () => clock.now, log: () => undefined });
+    startShop({
+      port: 0,
+      stateDir: dir,
+      keys,
+      site: "http://localhost",
+      issue: async (invoice) => ledger.issue({ ...invoice, amount: invoiceAsks(invoice.amount) }, VALID_FOR_MS / 1000),
+      now: () => clock.now,
+      log: () => undefined,
+    });
   let shop = await openShop();
   const shopUrl = () => `http://127.0.0.1:${shop.port}`;
 
@@ -155,12 +168,19 @@ async function sandbox() {
     expect(file.status === 200 || file.status === 402, "asking for the file answers 200 or 402");
     const onDisk = readOrders(readFileSync(join(dir, "shop-orders.json"), "utf8"));
     const invoice = ledger.read(BigInt(now.invoice));
-    expect(invoice !== null && (invoice.status === "Open" || invoice.status === "Partial" || invoice.status === "Paid"), "the simulated vault has the invoice");
+    expect(invoice !== null, "the simulated vault has the invoice");
+    const payable = invoice.status === "Open" || invoice.status === "Partial";
     const paid = ledger.all().find((event) => event.topics[0] === "invoice_paid" && event.topics[1] === BigInt(now.invoice));
     const health = sender.status(VAULT);
     return {
-      ledger: invoice.status,
-      shop: { state: now.state, rights: now.entitlements, received: now.attempts, download: file.status },
+      ledger: {
+        status: invoice.status,
+        expired: payable && invoice.expiresAt !== 0n && BigInt(Math.floor(clock.now / 1000)) > invoice.expiresAt,
+        asked: invoice.amount.toString(),
+        received: (invoice.received - invoice.refunded).toString(),
+        paidOut: invoice.paidOut.toString(),
+      },
+      shop: { state: now.state, rights: now.entitlements, received: now.attempts, download: file.status, review: now.review?.reason ?? null },
       disk: { orders: onDisk.length, shipped: onDisk.filter((entry) => entry.fulfilledAt !== null).length },
       sender: {
         owed: paid !== undefined && storedHook().after !== paid.id,
@@ -186,8 +206,8 @@ async function sandbox() {
       clock.now += ms;
     },
 
-    /** A customer orders, and pays the invoice in full. */
-    async checkout() {
+    /** A customer orders. The shop opens an invoice for it. */
+    async order() {
       const product = productOf(PRODUCT);
       expect(product !== undefined, "the shop sells the product");
       const placed = await call(`${shopUrl()}/shop-api/orders`, {
@@ -198,18 +218,33 @@ async function sandbox() {
       order = JSON.parse(placed.text) as OrderView;
       expect(placed.status === 201 && order.state === "pending", "the order is placed and pending");
       const opened = await record({ kind: "order" });
-      expect(opened.shop.rights === 0 && opened.disk.orders === 1, "a new order is on disk and has no right to its file");
+      expect(opened.shop.rights === 0 && opened.disk.orders === 1 && opened.ledger.status === "Open", "a new order is on disk, unpaid, with no right to its file");
+      return { product: PRODUCT, currency: "XLM" as const, amount: product.prices.XLM.toString(), invoice: order.invoice };
+    },
 
+    /** A transfer of `amount` to the invoice's address, and what the simulated vault makes of it. */
+    async pay(amount: bigint): Promise<Payment> {
+      expect(order !== null, "an order was placed");
       const before = ledger.all().length;
-      const price = product.prices.XLM;
-      const settled = ledger.pay(BigInt(order.invoice), price);
-      expect("status" in settled && settled.status === "Paid", "the simulated vault marks the invoice paid");
+      const result = ledger.pay(BigInt(order.invoice), amount);
       const paid = ledger.all().slice(before).find((event) => event.topics[0] === "invoice_paid");
       const data = (paid?.data ?? {}) as { net?: unknown; fee?: unknown };
-      expect(typeof data.net === "bigint" && typeof data.fee === "bigint", "the simulated vault says what it paid out");
-      const held = await record({ kind: "payment", amount: price.toString(), net: data.net.toString(), fee: data.fee.toString() });
-      expect(held.ledger === "Paid" && held.shop.rights === 0 && held.sender.owed, "paid on the ledger, the shop not told yet, no right to the file");
-      return { product: PRODUCT, currency: "XLM" as const, amount: price.toString(), invoice: order.invoice };
+      const out = typeof data.net === "bigint" && typeof data.fee === "bigint" ? { net: data.net.toString(), fee: data.fee.toString() } : { net: null, fee: null };
+      await record({ kind: "payment", amount: amount.toString(), counted: "status" in result, reason: "skipped" in result ? result.skipped : null, ...out });
+      return steps[steps.length - 1] as Payment;
+    },
+
+    /** Time passes, and the step says so. */
+    async pass(ms: number): Promise<After> {
+      clock.now += ms;
+      return record({ kind: "wait" });
+    },
+
+    /** The vault's owner cancels the invoice. */
+    async cancel(): Promise<After> {
+      expect(order !== null, "an order was placed");
+      ledger.cancel(BigInt(order.invoice));
+      return record({ kind: "cancel" });
     },
 
     /** The sender looks at what it owes and, when a try is due, makes one request. */
@@ -223,11 +258,11 @@ async function sandbox() {
       return steps[steps.length - 1] as Delivery;
     },
 
-    /** The sender is asked before its wait is over. It must send nothing. */
-    async tooEarly() {
+    /** The sender is asked while it owes nothing, or before its wait is over. It must send nothing. */
+    async idle(why: string) {
       const before = door.requests;
       await sender.deliver(VAULT, false);
-      expect(door.requests === before, "the sender waits out its backoff");
+      expect(door.requests === before, why);
     },
 
     /** The same request the shop already took arrives again, as it was. */
@@ -275,6 +310,13 @@ async function sandbox() {
 type Lab = Awaited<ReturnType<typeof sandbox>>;
 const last = (lab: Lab): Step => lab.steps[lab.steps.length - 1] as Step;
 
+/** The customer pays the invoice in full, and the simulated vault pays out. */
+async function payInFull(lab: Lab, amount: bigint) {
+  const paid = await lab.pay(amount);
+  expect(paid.counted && paid.net !== null && paid.after.ledger.status === "Paid", "the simulated vault marks the invoice paid and pays out");
+  expect(paid.after.shop.rights === 0 && paid.after.sender.owed, "paid on the ledger, the shop not told yet, no right to the file");
+}
+
 /** The network brings the taken request again, a few times. Each must be acknowledged and add nothing. */
 async function repeats(lab: Lab) {
   const before = last(lab).after;
@@ -287,77 +329,188 @@ async function repeats(lab: Lab) {
   }
 }
 
-const STORIES: Record<ScenarioId, (lab: Lab) => Promise<{ open: number; recovered: number }>> = {
-  /** Nothing goes wrong: the first try is taken and acknowledged. */
-  async normal(lab) {
-    const open = lab.steps.length - 1;
-    const first = await lab.attempt("initial", null);
-    expect(first.seen === 204 && first.after.shop.state === "fulfilled" && first.after.shop.rights === 1, "the first try ships the order");
-    expect(!first.after.sender.owed && !first.after.sender.failing, "the sender knows the shop has it");
-    const kept = await lab.reload();
-    expect(kept.shop.rights === 1 && kept.shop.download === 200, "the right to the file is on disk");
-    return { open, recovered: lab.steps.length - 1 };
+interface Story {
+  /** The invoice's amount at the vault for an order of `ordered`. The same, unless the scenario is about that. */
+  invoiceAsks?: (ordered: bigint) => bigint;
+  /** Whether the order ends with its one right to the file. */
+  ships: boolean;
+  /** Whether the same request arrives again after the story. */
+  repeats: boolean;
+  play(lab: Lab, price: bigint): Promise<{ open: number; recovered: number }>;
+}
+
+const STORIES: Record<ScenarioId, Story> = {
+  /** The receiver answers 503 twice; both processes are restarted in between; the third try gets through. */
+  outage: {
+    ships: true,
+    repeats: true,
+    async play(lab, price) {
+      await payInFull(lab, price);
+      const first = await lab.attempt("initial", "outage");
+      expect(first.seen === 503 && first.after.sender.failing && first.after.sender.failures === 1, "the first try fails and is counted");
+      expect(first.after.shop.rights === 0 && first.after.shop.state === "pending" && first.after.sender.owed, "paid, not delivered, no right to the file");
+      const open = lab.steps.length - 1;
+
+      const due = first.after.sender.nextTryAt;
+      expect(due !== null && due > first.at, "the sender says when it will try again");
+      lab.wait((due - first.at) / 2);
+      await lab.idle("the sender waits out its backoff");
+      lab.wait(due - first.at - (due - first.at) / 2);
+      const second = await lab.attempt("retry", "outage");
+      expect(second.seen === 503 && second.after.sender.failures === 2 && second.after.shop.rights === 0, "the second try fails and is counted");
+
+      const back = await lab.restart(["shop", "sender"]);
+      expect(back.shop.state === "pending" && back.sender.owed && back.disk.orders === 1, "after a restart the order is still pending and the event still owed");
+
+      const waited = second.after.sender.nextTryAt;
+      expect(waited !== null, "the sender had said when it would try again");
+      lab.wait(waited - second.at);
+      const third = await lab.attempt("retry", null);
+      expect(third.seen === 204 && third.after.shop.state === "fulfilled" && third.after.shop.rights === 1, "the third try ships the order");
+      expect(third.after.shop.received === 1 && !third.after.sender.owed && !third.after.sender.failing, "the shop took it once, and the sender knows");
+
+      const kept = await lab.reload();
+      expect(kept.shop.rights === 1 && kept.disk.shipped === 1 && kept.shop.download === 200, "one shipped order on disk, and its file can be fetched");
+      return { open, recovered: lab.steps.length - 1 };
+    },
   },
 
-  /** The receiver answers 503 twice; both processes are restarted in between; the third try gets through. */
-  async outage(lab) {
-    const first = await lab.attempt("initial", "outage");
-    expect(first.seen === 503 && first.after.sender.failing && first.after.sender.failures === 1, "the first try fails and is counted");
-    expect(first.after.shop.rights === 0 && first.after.shop.state === "pending" && first.after.sender.owed, "paid, not delivered, no right to the file");
-    const open = lab.steps.length - 1;
-
-    const due = first.after.sender.nextTryAt;
-    expect(due !== null && due > first.at, "the sender says when it will try again");
-    lab.wait((due - first.at) / 2);
-    await lab.tooEarly();
-    lab.wait(due - first.at - (due - first.at) / 2);
-    const second = await lab.attempt("retry", "outage");
-    expect(second.seen === 503 && second.after.sender.failures === 2 && second.after.shop.rights === 0, "the second try fails and is counted");
-
-    const back = await lab.restart(["shop", "sender"]);
-    expect(back.shop.state === "pending" && back.sender.owed && back.disk.orders === 1, "after a restart the order is still pending and the event still owed");
-
-    const waited = second.after.sender.nextTryAt;
-    expect(waited !== null, "the sender had said when it would try again");
-    lab.wait(waited - second.at);
-    const third = await lab.attempt("retry", null);
-    expect(third.seen === 204 && third.after.shop.state === "fulfilled" && third.after.shop.rights === 1, "the third try ships the order");
-    expect(third.after.shop.received === 1 && !third.after.sender.owed && !third.after.sender.failing, "the shop took it once, and the sender knows");
-
-    const kept = await lab.reload();
-    expect(kept.shop.rights === 1 && kept.disk.shipped === 1 && kept.shop.download === 200, "one shipped order on disk, and its file can be fetched");
-    return { open, recovered: lab.steps.length - 1 };
+  /** Nothing goes wrong: the first try is taken and acknowledged. */
+  normal: {
+    ships: true,
+    repeats: false,
+    async play(lab, price) {
+      await payInFull(lab, price);
+      const open = lab.steps.length - 1;
+      const first = await lab.attempt("initial", null);
+      expect(first.seen === 204 && first.after.shop.state === "fulfilled" && first.after.shop.rights === 1, "the first try ships the order");
+      expect(!first.after.sender.owed && !first.after.sender.failing, "the sender knows the shop has it");
+      const kept = await lab.reload();
+      expect(kept.shop.rights === 1 && kept.shop.download === 200, "the right to the file is on disk");
+      return { open, recovered: lab.steps.length - 1 };
+    },
   },
 
   /** The shop takes the first try, but its answer is lost. The sender tries again, as it must. */
-  async duplicate(lab) {
-    const open = lab.steps.length - 1;
-    const first = await lab.attempt("initial", "lost-answer");
-    expect(first.reached && first.answer === 204 && first.seen === null, "the shop takes the event and the sender never hears");
-    expect(first.after.shop.rights === 1 && first.after.sender.owed && first.after.sender.failing, "shipped at the shop, still owed as far as the sender knows");
+  duplicate: {
+    ships: true,
+    repeats: true,
+    async play(lab, price) {
+      await payInFull(lab, price);
+      const open = lab.steps.length - 1;
+      const first = await lab.attempt("initial", "lost-answer");
+      expect(first.reached && first.answer === 204 && first.seen === null, "the shop takes the event and the sender never hears");
+      expect(first.after.shop.rights === 1 && first.after.sender.owed && first.after.sender.failing, "shipped at the shop, still owed as far as the sender knows");
 
-    const due = first.after.sender.nextTryAt;
-    expect(due !== null && due > first.at, "the sender says when it will try again");
-    lab.wait(due - first.at);
-    const second = await lab.attempt("retry", null);
-    expect(second.seen === 204 && second.after.shop.received === 2, "the second try is taken as a repeat and acknowledged");
-    expect(second.after.shop.rights === 1 && !second.after.sender.owed, "still one right to the file, and the sender knows");
+      const due = first.after.sender.nextTryAt;
+      expect(due !== null && due > first.at, "the sender says when it will try again");
+      lab.wait(due - first.at);
+      const second = await lab.attempt("retry", null);
+      expect(second.seen === 204 && second.after.shop.received === 2, "the second try is taken as a repeat and acknowledged");
+      expect(second.after.shop.rights === 1 && !second.after.sender.owed, "still one right to the file, and the sender knows");
 
-    const kept = await lab.reload();
-    expect(kept.shop.rights === 1 && kept.disk.shipped === 1, "one shipped order on disk");
-    return { open, recovered: lab.steps.length - 1 };
+      const kept = await lab.reload();
+      expect(kept.shop.rights === 1 && kept.disk.shipped === 1, "one shipped order on disk");
+      return { open, recovered: lab.steps.length - 1 };
+    },
+  },
+
+  /** The customer pays in two parts. Nothing is sent, and nothing released, until the invoice is covered. */
+  partial: {
+    ships: true,
+    repeats: false,
+    async play(lab, price) {
+      const part = (price * 4n) / 10n;
+      const first = await lab.pay(part);
+      expect(first.counted && first.net === null && first.after.ledger.status === "Partial", "a part payment is counted and held");
+      expect(first.after.ledger.received === part.toString() && first.after.ledger.paidOut === "0", "the vault holds the part and pays nothing out");
+      expect(first.after.shop.rights === 0 && !first.after.sender.owed, "no right to the file, and nothing for the sender to tell");
+      await lab.idle("nothing is sent for an invoice paid in part");
+      const open = lab.steps.length - 1;
+
+      lab.wait(60_000);
+      const rest = await lab.pay(price - part);
+      expect(rest.counted && rest.net !== null && rest.after.ledger.status === "Paid", "the rest covers the invoice, and the vault pays out");
+      expect(rest.after.shop.rights === 0 && rest.after.sender.owed, "paid on the ledger, the shop not told yet");
+
+      const told = await lab.attempt("initial", null);
+      expect(told.seen === 204 && told.after.shop.state === "fulfilled" && told.after.shop.rights === 1, "the paid event ships the order");
+      const kept = await lab.reload();
+      expect(kept.shop.rights === 1 && kept.disk.shipped === 1, "one shipped order on disk");
+      return { open, recovered: lab.steps.length - 1 };
+    },
+  },
+
+  /**
+   * The invoice at the vault asks half of what the shop's order asks. The
+   * customer pays what the invoice asks, the vault marks it paid, and the
+   * event is true. The shop must not ship on it.
+   */
+  mismatch: {
+    invoiceAsks: (ordered) => ordered / 2n,
+    ships: false,
+    repeats: false,
+    async play(lab, price) {
+      const paid = await lab.pay(price / 2n);
+      expect(paid.counted && paid.after.ledger.status === "Paid" && paid.after.ledger.asked === (price / 2n).toString(), "the vault is paid what its invoice asks");
+      const open = lab.steps.length - 1;
+
+      const told = await lab.attempt("initial", null);
+      expect(told.reached && told.seen === 204, "the shop takes the event and keeps it");
+      expect(told.after.shop.state === "needs_review" && told.after.shop.review === "other-amount", "the shop sees another amount than it asked and holds the order for a person");
+      expect(told.after.shop.rights === 0 && told.after.shop.download === 402 && told.after.disk.shipped === 0, "nothing is released");
+      expect(!told.after.sender.owed, "the sender has done its part");
+
+      const kept = await lab.reload();
+      expect(kept.shop.state === "needs_review" && kept.shop.rights === 0 && kept.shop.review === "other-amount", "the held event is on disk");
+      return { open, recovered: lab.steps.length - 1 };
+    },
+  },
+
+  /** Nobody pays in time. A payment that comes after the invoice expired is not counted. */
+  expired: {
+    ships: false,
+    repeats: false,
+    async play(lab, price) {
+      const open = lab.steps.length - 1;
+      const late = await lab.pass(VALID_FOR_MS + 60_000);
+      expect(late.ledger.status === "Open" && late.ledger.expired && late.shop.rights === 0, "the invoice is past its expiry, unpaid");
+      const paid = await lab.pay(price);
+      expect(!paid.counted && paid.reason === "invoice expired" && paid.after.ledger.received === "0", "a payment after the expiry is not counted");
+      expect(paid.after.ledger.status === "Open" && paid.after.shop.rights === 0 && !paid.after.sender.owed, "nothing is paid out and nothing released");
+      await lab.idle("nothing is sent for a payment that was not counted");
+      return { open, recovered: lab.steps.length - 1 };
+    },
+  },
+
+  /** The vault's owner cancels the invoice. A payment that comes afterwards is not counted. */
+  cancelled: {
+    ships: false,
+    repeats: false,
+    async play(lab, price) {
+      const open = lab.steps.length - 1;
+      const closed = await lab.cancel();
+      expect(closed.ledger.status === "Cancelled" && closed.shop.rights === 0, "the invoice is cancelled");
+      const paid = await lab.pay(price);
+      expect(!paid.counted && paid.reason === "invoice closed" && paid.after.ledger.status === "Cancelled", "a payment to a cancelled invoice is not counted");
+      expect(paid.after.shop.rights === 0 && !paid.after.sender.owed, "nothing is paid out and nothing released");
+      await lab.idle("nothing is sent for a payment that was not counted");
+      return { open, recovered: lab.steps.length - 1 };
+    },
   },
 };
 
 /** Plays one scenario in a sandbox of its own and returns what happened. */
 export async function runScenario(id: ScenarioId): Promise<Scenario> {
-  const lab = await sandbox();
+  const story = STORIES[id];
+  const lab = await sandbox(story.invoiceAsks);
   try {
-    const order = await lab.checkout();
-    const { open, recovered } = await STORIES[id](lab);
-    if (id !== "normal") await repeats(lab);
+    const order = await lab.order();
+    const { open, recovered } = await story.play(lab, BigInt(order.amount));
+    if (story.repeats) await repeats(lab);
     const end = last(lab).after;
-    expect(end.shop.rights === 1 && end.disk.shipped === 1 && end.shop.download === 200, "the order ends with one right to its file");
+    if (story.ships) expect(end.shop.rights === 1 && end.disk.shipped === 1 && end.shop.download === 200, "the order ends with one right to its file");
+    else expect(end.shop.rights === 0 && end.disk.shipped === 0 && end.shop.download === 402, "the order ends with no right to its file");
     return { id, order, open, recovered, steps: lab.steps };
   } finally {
     await lab.close();

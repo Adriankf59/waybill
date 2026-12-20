@@ -1,5 +1,5 @@
 {
-  "schema": "waybill-recovery-trace/1",
+  "schema": "waybill-recovery-trace/2",
   "ledger": "fixture",
   "clock": "virtual",
   "scenarios": [
@@ -18,12 +18,19 @@
           "kind": "order",
           "at": 0,
           "after": {
-            "ledger": "Open",
+            "ledger": {
+              "status": "Open",
+              "expired": false,
+              "asked": "100000000",
+              "received": "0",
+              "paidOut": "0"
+            },
             "shop": {
               "state": "pending",
               "rights": 0,
               "received": 0,
-              "download": 402
+              "download": 402,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -43,15 +50,24 @@
           "kind": "payment",
           "at": 0,
           "amount": "100000000",
+          "counted": true,
+          "reason": null,
           "net": "99500000",
           "fee": "500000",
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "pending",
               "rights": 0,
               "received": 0,
-              "download": 402
+              "download": 402,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -78,12 +94,19 @@
           "answer": null,
           "seen": 503,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "pending",
               "rights": 0,
               "received": 0,
-              "download": 402
+              "download": 402,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -110,12 +133,19 @@
           "answer": null,
           "seen": 503,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "pending",
               "rights": 0,
               "received": 0,
-              "download": 402
+              "download": 402,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -139,12 +169,19 @@
             "sender"
           ],
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "pending",
               "rights": 0,
               "received": 0,
-              "download": 402
+              "download": 402,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -171,12 +208,19 @@
           "answer": 204,
           "seen": 204,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 1,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -196,12 +240,19 @@
           "kind": "reload",
           "at": 15000,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 1,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -228,12 +279,19 @@
           "answer": 204,
           "seen": 204,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 2,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -260,12 +318,19 @@
           "answer": 204,
           "seen": 204,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 3,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -292,12 +357,19 @@
           "answer": 204,
           "seen": 204,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 4,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -330,12 +402,19 @@
           "kind": "order",
           "at": 0,
           "after": {
-            "ledger": "Open",
+            "ledger": {
+              "status": "Open",
+              "expired": false,
+              "asked": "100000000",
+              "received": "0",
+              "paidOut": "0"
+            },
             "shop": {
               "state": "pending",
               "rights": 0,
               "received": 0,
-              "download": 402
+              "download": 402,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -355,15 +434,24 @@
           "kind": "payment",
           "at": 0,
           "amount": "100000000",
+          "counted": true,
+          "reason": null,
           "net": "99500000",
           "fee": "500000",
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "pending",
               "rights": 0,
               "received": 0,
-              "download": 402
+              "download": 402,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -390,12 +478,19 @@
           "answer": 204,
           "seen": 204,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 1,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -415,12 +510,19 @@
           "kind": "reload",
           "at": 0,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 1,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -453,12 +555,19 @@
           "kind": "order",
           "at": 0,
           "after": {
-            "ledger": "Open",
+            "ledger": {
+              "status": "Open",
+              "expired": false,
+              "asked": "100000000",
+              "received": "0",
+              "paidOut": "0"
+            },
             "shop": {
               "state": "pending",
               "rights": 0,
               "received": 0,
-              "download": 402
+              "download": 402,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -478,15 +587,24 @@
           "kind": "payment",
           "at": 0,
           "amount": "100000000",
+          "counted": true,
+          "reason": null,
           "net": "99500000",
           "fee": "500000",
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "pending",
               "rights": 0,
               "received": 0,
-              "download": 402
+              "download": 402,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -513,12 +631,19 @@
           "answer": 204,
           "seen": null,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 1,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -545,12 +670,19 @@
           "answer": 204,
           "seen": 204,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 2,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -570,12 +702,19 @@
           "kind": "reload",
           "at": 5000,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 2,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -602,12 +741,19 @@
           "answer": 204,
           "seen": 204,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 3,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -634,12 +780,19 @@
           "answer": 204,
           "seen": 204,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 4,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -666,12 +819,19 @@
           "answer": 204,
           "seen": 204,
           "after": {
-            "ledger": "Paid",
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
             "shop": {
               "state": "fulfilled",
               "rights": 1,
               "received": 5,
-              "download": 200
+              "download": 200,
+              "review": null
             },
             "disk": {
               "orders": 1,
@@ -685,6 +845,577 @@
             },
             "requests": 5,
             "reached": 5
+          }
+        }
+      ]
+    },
+    {
+      "id": "partial",
+      "order": {
+        "product": "icons",
+        "currency": "XLM",
+        "amount": "100000000",
+        "invoice": "1"
+      },
+      "open": 1,
+      "recovered": 4,
+      "steps": [
+        {
+          "kind": "order",
+          "at": 0,
+          "after": {
+            "ledger": {
+              "status": "Open",
+              "expired": false,
+              "asked": "100000000",
+              "received": "0",
+              "paidOut": "0"
+            },
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "payment",
+          "at": 0,
+          "amount": "40000000",
+          "counted": true,
+          "reason": null,
+          "net": null,
+          "fee": null,
+          "after": {
+            "ledger": {
+              "status": "Partial",
+              "expired": false,
+              "asked": "100000000",
+              "received": "40000000",
+              "paidOut": "0"
+            },
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "payment",
+          "at": 60000,
+          "amount": "60000000",
+          "counted": true,
+          "reason": null,
+          "net": "99500000",
+          "fee": "500000",
+          "after": {
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": true,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 60000,
+          "request": 1,
+          "try": "initial",
+          "by": "sender",
+          "fault": null,
+          "reached": true,
+          "answer": 204,
+          "seen": 204,
+          "after": {
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 1,
+              "download": 200,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 1,
+            "reached": 1
+          }
+        },
+        {
+          "kind": "reload",
+          "at": 60000,
+          "after": {
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "100000000",
+              "received": "100000000",
+              "paidOut": "100000000"
+            },
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 1,
+              "download": 200,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 1,
+            "reached": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "mismatch",
+      "order": {
+        "product": "icons",
+        "currency": "XLM",
+        "amount": "100000000",
+        "invoice": "1"
+      },
+      "open": 1,
+      "recovered": 3,
+      "steps": [
+        {
+          "kind": "order",
+          "at": 0,
+          "after": {
+            "ledger": {
+              "status": "Open",
+              "expired": false,
+              "asked": "50000000",
+              "received": "0",
+              "paidOut": "0"
+            },
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "payment",
+          "at": 0,
+          "amount": "50000000",
+          "counted": true,
+          "reason": null,
+          "net": "49750000",
+          "fee": "250000",
+          "after": {
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "50000000",
+              "received": "50000000",
+              "paidOut": "50000000"
+            },
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": true,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 0,
+          "request": 1,
+          "try": "initial",
+          "by": "sender",
+          "fault": null,
+          "reached": true,
+          "answer": 204,
+          "seen": 204,
+          "after": {
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "50000000",
+              "received": "50000000",
+              "paidOut": "50000000"
+            },
+            "shop": {
+              "state": "needs_review",
+              "rights": 0,
+              "received": 1,
+              "download": 402,
+              "review": "other-amount"
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 1,
+            "reached": 1
+          }
+        },
+        {
+          "kind": "reload",
+          "at": 0,
+          "after": {
+            "ledger": {
+              "status": "Paid",
+              "expired": false,
+              "asked": "50000000",
+              "received": "50000000",
+              "paidOut": "50000000"
+            },
+            "shop": {
+              "state": "needs_review",
+              "rights": 0,
+              "received": 1,
+              "download": 402,
+              "review": "other-amount"
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 1,
+            "reached": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "expired",
+      "order": {
+        "product": "icons",
+        "currency": "XLM",
+        "amount": "100000000",
+        "invoice": "1"
+      },
+      "open": 0,
+      "recovered": 2,
+      "steps": [
+        {
+          "kind": "order",
+          "at": 0,
+          "after": {
+            "ledger": {
+              "status": "Open",
+              "expired": false,
+              "asked": "100000000",
+              "received": "0",
+              "paidOut": "0"
+            },
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "wait",
+          "at": 3660000,
+          "after": {
+            "ledger": {
+              "status": "Open",
+              "expired": true,
+              "asked": "100000000",
+              "received": "0",
+              "paidOut": "0"
+            },
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "payment",
+          "at": 3660000,
+          "amount": "100000000",
+          "counted": false,
+          "reason": "invoice expired",
+          "net": null,
+          "fee": null,
+          "after": {
+            "ledger": {
+              "status": "Open",
+              "expired": true,
+              "asked": "100000000",
+              "received": "0",
+              "paidOut": "0"
+            },
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "cancelled",
+      "order": {
+        "product": "icons",
+        "currency": "XLM",
+        "amount": "100000000",
+        "invoice": "1"
+      },
+      "open": 0,
+      "recovered": 2,
+      "steps": [
+        {
+          "kind": "order",
+          "at": 0,
+          "after": {
+            "ledger": {
+              "status": "Open",
+              "expired": false,
+              "asked": "100000000",
+              "received": "0",
+              "paidOut": "0"
+            },
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "cancel",
+          "at": 0,
+          "after": {
+            "ledger": {
+              "status": "Cancelled",
+              "expired": false,
+              "asked": "100000000",
+              "received": "0",
+              "paidOut": "0"
+            },
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "payment",
+          "at": 0,
+          "amount": "100000000",
+          "counted": false,
+          "reason": "invoice closed",
+          "net": null,
+          "fee": null,
+          "after": {
+            "ledger": {
+              "status": "Cancelled",
+              "expired": false,
+              "asked": "100000000",
+              "received": "0",
+              "paidOut": "0"
+            },
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402,
+              "review": null
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
           }
         }
       ]

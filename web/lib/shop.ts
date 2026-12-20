@@ -57,6 +57,15 @@ export async function loadOrder(id: string): Promise<OrderView | null> {
   return body;
 }
 
+/**
+ * The currency a link asks the storefront to start on: `?currency=XLM`.
+ * USDC unless it names XLM. A link only chooses; no order is placed and
+ * nothing is sent until someone presses a button.
+ */
+export function currencyFrom(param: string | null): Currency {
+  return param === "XLM" ? "XLM" : "USDC";
+}
+
 /** Where a paid order's file is fetched from. */
 export const downloadUrl = (order: OrderView) => (order.download === null ? null : `${SHOP}${order.download}`);
 
