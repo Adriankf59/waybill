@@ -171,10 +171,49 @@ What it does with a webhook, and why a repeat cannot ship twice:
 
 `npm run demo:recovery` replays an outage on one machine, with a vault made
 of fixtures and a clock moved by hand: the receiver answers 503 twice, both
-processes restart in between, the third try gets through, the event arrives
-once more, and the order ends with one right to its file. It is labelled a
-simulation, because its ledger is one; the delivery engine and the shop's
-server in it are the real ones.
+processes restart in between, the third try gets through, the same request
+arrives three times more, and the order ends with one right to its file. It
+is labelled a simulation, because its ledger is one; the delivery engine and
+the shop's server in it are the real ones.
+
+### The recovery lab
+
+The same run can be stepped through in a browser at `/recovery/`, with no
+wallet and no ledger: a customer has paid, the shop has not been told, and
+the buttons take it from there.
+
+- **Resume delivery** plays the sender's retries, the restart and the
+  delivery that gets through, then starts the shop's server once more to
+  show that the one right to the file is on disk.
+- **Replay notification** brings the same request again, one recorded
+  repeat at a time. The shop counts it, answers 204, and still holds one
+  right.
+- **Reset** goes back to the opening step. Arrow keys step back and forward.
+
+Three scenarios were recorded, each on its own: the shop offline (two 503s,
+then recovery after a restart), a normal checkout, and a duplicate
+notification (the shop takes the event, its answer is lost, and the sender
+has to send again).
+
+The page replays a recording, [`web/lib/recovery-trace.json`](web/lib/recovery-trace.json),
+and shows nothing it does not hold. The recording is made by running the
+delivery engine and the shop's server and asking each side, after every
+step, what it has: the shop over its API, its orders file read back from
+disk, the sender's engine and state file. No key, signature, body, order id
+or file address is in it.
+
+```sh
+npm run trace:recovery            # record the three scenarios again
+npm run demo:recovery -- --scenario duplicate   # tell one in the terminal
+```
+
+A test records them afresh and compares the result with the file, so a
+change to the engine or the shop that changes what happens fails until the
+recording is made again. What is simulated is said on the page: the ledger
+(a vault made of fixtures, not Stellar testnet), the outage (a door the lab
+puts in front of the shop) and the clock (moved by hand, so the times show
+the sender's waits and measure nothing). For a payment on testnet, use the
+demo shop.
 
 The vault owner's key is made by the set-up and kept in a file the server
 never reads (`.waybill/shop/shop-owner.json`); a real shop's owner keeps
@@ -293,8 +332,9 @@ Without arguments the first three read the example vault on testnet.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 161 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 178 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
+npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run typecheck
 cargo test     # contract, 35 tests, no network
 ```
@@ -437,6 +477,7 @@ after the payment was confirmed.
 | Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
 | Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download |
+| Recovery lab | Working: `/recovery/` replays a recording of the delivery engine and the shop's server through an outage, a normal checkout and a duplicate notification. A simulation with a fixture ledger; a static page that calls nothing |
 | Verified deployment | The release workflow, the deployment manifest and `npm run verify:deployment` are in place and tested offline. No release has been cut: on testnet the command reports `NOT VERIFIED` |
 | Pay widget, npm package | Not built |
 | Live site | [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com) on testnet, set up as `deploy/README.md` describes, with its own reconciler service |
@@ -447,7 +488,7 @@ after the payment was confirmed.
 contracts/invoice_vault/   the contract (Rust, Soroban SDK 30)
 packages/sdk/              W addresses, vault client, event reader
 packages/reconciler/       reconcile, verify, their CLI, and the service
-packages/shop/             the demo shop's server: orders, webhook, set-up
+packages/shop/             the demo shop's server: orders, webhook, set-up; the recovery lab's runner
 packages/release/          the build and deployment manifests, and the check of what is deployed
 deployments/               which contracts on which network run which build
 web/                       landing page, pay page, dashboard, guide (Next.js, static export)
@@ -609,6 +650,11 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
 - `verify:deployment` reads a contract's code as it is at that moment, and
   only for the contracts the manifest lists. Its signature layer needs the
   GitHub CLI installed; without it the layer is BLOCKED.
+- The recovery lab shows how the sender and the shop behave around an
+  outage, not what the contract does: its vault is a fixture that follows
+  the contract's rules, and its times are a clock moved by hand. It holds
+  three recorded scenarios and as many repeats as were recorded; it is not
+  a place to try arbitrary faults.
 - The owner cannot be changed after deployment.
 - Amounts are printed with seven decimals, which is right for Stellar assets
   but not for every custom token.

@@ -30,7 +30,10 @@ TypeScript reconciler that reports incoming payments to it. See
   `goods.ts` (the files it sells), `shop.ts` (HTTP, and the one place that
   writes the books), `setup.ts` (its vault, checkout key and webhook, made
   once), `serve.ts` (`npm run shop`, `npm run shop:setup`), `sim.ts` (a
-  vault made of fixtures, for tests and the replay)
+  vault made of fixtures, for tests and the replay), `lab.ts` (plays the
+  recovery lab's scenarios against the real engine and shop and records
+  them; Node only), `trace.ts` (the recording's schema and its strict
+  reader; imports nothing, because the browser bundles it)
 - `packages/release/src/` — `deployment.ts` (the build and deployment
   manifests, what GitHub and `gh` print, and `judge`: evidence against a
   manifest, layer by layer; pure), `evidence.ts` (reads the RPC, GitHub's
@@ -55,19 +58,23 @@ TypeScript reconciler that reports incoming payments to it. See
   not a copy of it
 - `web/components/` — `pay.tsx` (the pay page, and `usePayFlow` for any page
   that lets someone pay an invoice), `shop.tsx` (the demo shop),
+  `recovery.tsx` (the recovery lab at `/recovery/`),
   `dashboard.tsx` + `dashboard-forms.tsx`, `docs.tsx`, `wallet-dialog.tsx`,
   `ui.tsx` (header, dialogs, copy button), `landing/` (page, drawn pieces,
   motion hooks)
 - `web/lib/` — no React: `wallet.ts` (Stellar Wallets Kit and the demo wallet),
   `data.ts` (views, invoice details, history, funds outside invoices,
   receipts, what about an invoice needs attention), `shop.ts` (the demo
-  shop's server, as the page calls it),
+  shop's server, as the page calls it), `recovery.ts` (the lab's model: a
+  reducer over a recording, and what the screen shows at a step) and
+  `recovery-trace.json` (the recording, written by `npm run trace:recovery`),
   `format.ts` (amounts, CSV), `ui.ts` (copy,
   dates, labels), `strings.ts` and `site-strings.ts` (English and Indonesian
   copy), `config.ts`, `docs-content.ts` (the guide's prose), `strkey.ts`
 - `web/hooks/` — `language.tsx` (EN/ID context), `poll.ts`, `ask.ts`
 - `scripts/demo.ts` — the whole flow on testnet in one command
-- `scripts/recovery.ts` — a receiver outage replayed locally, no network
+- `scripts/recovery.ts` — a receiver outage replayed locally, no network;
+  with `--write` it records the lab's scenarios (`npm run trace:recovery`)
 - `scripts/dev.ts` — web app plus reconciler service plus demo shop
 
 ## Quick check
@@ -215,7 +222,26 @@ vault is a payment.
   before it also reads. New kinds of record go in a file of their own.
 - A test of recovery reads the state back through a new server or engine,
   not through the object that wrote it, and moves a clock instead of
-  sleeping.
+  sleeping. Its requests each get a connection of their own
+  (`Connection: close`): a server restarted on the port it had is otherwise
+  handed a request on a connection kept open to its old self, which fails
+  with ECONNRESET about half the time.
+- The recovery lab replays a recording and nothing else.
+  `web/lib/recovery-trace.json` is written by `npm run trace:recovery`,
+  never by hand, and a test compares it with a fresh run: after a change to
+  the delivery engine or the shop that changes what happens, make it again.
+  Every number on the page is read from the recording at the step shown. Do
+  not add a count, a status or a success that comes from a timer or a
+  constant, and do not copy what the engine or the shop decides into the
+  page: `web/lib/recovery.ts` moves through steps and nothing more.
+- A recording is public. It holds counts, statuses, amounts and times on
+  the lab's clock, and `parseTrace` refuses any field it does not know, so
+  no key, signature, header, body, order id or file address can ride along.
+  Its ledger is `"fixture"` and the page says so; a recording never claims
+  a network.
+- The lab's page calls no network and keeps nothing in the browser, so it
+  cannot touch a shop or another tab. `lab.ts` is Node only and stays out
+  of `web/`; a test follows the page's imports to check both.
 - The demo shop ships on a verified webhook and on nothing else. It never
   reads the chain to decide that an order is paid, and the shop page never
   tells it so. Its server reads `shop.json` only; the vault owner's key in

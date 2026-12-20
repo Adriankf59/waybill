@@ -1,0 +1,693 @@
+{
+  "schema": "waybill-recovery-trace/1",
+  "ledger": "fixture",
+  "clock": "virtual",
+  "scenarios": [
+    {
+      "id": "outage",
+      "order": {
+        "product": "icons",
+        "currency": "XLM",
+        "amount": "100000000",
+        "invoice": "1"
+      },
+      "open": 2,
+      "recovered": 6,
+      "steps": [
+        {
+          "kind": "order",
+          "at": 0,
+          "after": {
+            "ledger": "Open",
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "payment",
+          "at": 0,
+          "amount": "100000000",
+          "net": "99500000",
+          "fee": "500000",
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": true,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 0,
+          "request": 1,
+          "try": "initial",
+          "by": "sender",
+          "fault": "outage",
+          "reached": false,
+          "answer": null,
+          "seen": 503,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": true,
+              "failing": true,
+              "failures": 1,
+              "nextTryAt": 5000
+            },
+            "requests": 1,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 5000,
+          "request": 2,
+          "try": "retry",
+          "by": "sender",
+          "fault": "outage",
+          "reached": false,
+          "answer": null,
+          "seen": 503,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": true,
+              "failing": true,
+              "failures": 2,
+              "nextTryAt": 15000
+            },
+            "requests": 2,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "restart",
+          "at": 5000,
+          "who": [
+            "shop",
+            "sender"
+          ],
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": true,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 2,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 15000,
+          "request": 3,
+          "try": "retry",
+          "by": "sender",
+          "fault": null,
+          "reached": true,
+          "answer": 204,
+          "seen": 204,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 1,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 3,
+            "reached": 1
+          }
+        },
+        {
+          "kind": "reload",
+          "at": 15000,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 1,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 3,
+            "reached": 1
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 17000,
+          "request": 4,
+          "try": "repeat",
+          "by": "network",
+          "fault": null,
+          "reached": true,
+          "answer": 204,
+          "seen": 204,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 2,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 4,
+            "reached": 2
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 19000,
+          "request": 5,
+          "try": "repeat",
+          "by": "network",
+          "fault": null,
+          "reached": true,
+          "answer": 204,
+          "seen": 204,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 3,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 5,
+            "reached": 3
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 21000,
+          "request": 6,
+          "try": "repeat",
+          "by": "network",
+          "fault": null,
+          "reached": true,
+          "answer": 204,
+          "seen": 204,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 4,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 6,
+            "reached": 4
+          }
+        }
+      ]
+    },
+    {
+      "id": "normal",
+      "order": {
+        "product": "icons",
+        "currency": "XLM",
+        "amount": "100000000",
+        "invoice": "1"
+      },
+      "open": 1,
+      "recovered": 3,
+      "steps": [
+        {
+          "kind": "order",
+          "at": 0,
+          "after": {
+            "ledger": "Open",
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "payment",
+          "at": 0,
+          "amount": "100000000",
+          "net": "99500000",
+          "fee": "500000",
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": true,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 0,
+          "request": 1,
+          "try": "initial",
+          "by": "sender",
+          "fault": null,
+          "reached": true,
+          "answer": 204,
+          "seen": 204,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 1,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 1,
+            "reached": 1
+          }
+        },
+        {
+          "kind": "reload",
+          "at": 0,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 1,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 1,
+            "reached": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "duplicate",
+      "order": {
+        "product": "icons",
+        "currency": "XLM",
+        "amount": "100000000",
+        "invoice": "1"
+      },
+      "open": 1,
+      "recovered": 4,
+      "steps": [
+        {
+          "kind": "order",
+          "at": 0,
+          "after": {
+            "ledger": "Open",
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "payment",
+          "at": 0,
+          "amount": "100000000",
+          "net": "99500000",
+          "fee": "500000",
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "pending",
+              "rights": 0,
+              "received": 0,
+              "download": 402
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 0
+            },
+            "sender": {
+              "owed": true,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 0,
+            "reached": 0
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 0,
+          "request": 1,
+          "try": "initial",
+          "by": "sender",
+          "fault": "lost-answer",
+          "reached": true,
+          "answer": 204,
+          "seen": null,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 1,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": true,
+              "failing": true,
+              "failures": 1,
+              "nextTryAt": 5000
+            },
+            "requests": 1,
+            "reached": 1
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 5000,
+          "request": 2,
+          "try": "retry",
+          "by": "sender",
+          "fault": null,
+          "reached": true,
+          "answer": 204,
+          "seen": 204,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 2,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 2,
+            "reached": 2
+          }
+        },
+        {
+          "kind": "reload",
+          "at": 5000,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 2,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 2,
+            "reached": 2
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 7000,
+          "request": 3,
+          "try": "repeat",
+          "by": "network",
+          "fault": null,
+          "reached": true,
+          "answer": 204,
+          "seen": 204,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 3,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 3,
+            "reached": 3
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 9000,
+          "request": 4,
+          "try": "repeat",
+          "by": "network",
+          "fault": null,
+          "reached": true,
+          "answer": 204,
+          "seen": 204,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 4,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 4,
+            "reached": 4
+          }
+        },
+        {
+          "kind": "delivery",
+          "at": 11000,
+          "request": 5,
+          "try": "repeat",
+          "by": "network",
+          "fault": null,
+          "reached": true,
+          "answer": 204,
+          "seen": 204,
+          "after": {
+            "ledger": "Paid",
+            "shop": {
+              "state": "fulfilled",
+              "rights": 1,
+              "received": 5,
+              "download": 200
+            },
+            "disk": {
+              "orders": 1,
+              "shipped": 1
+            },
+            "sender": {
+              "owed": false,
+              "failing": false,
+              "failures": 0,
+              "nextTryAt": null
+            },
+            "requests": 5,
+            "reached": 5
+          }
+        }
+      ]
+    }
+  ]
+}

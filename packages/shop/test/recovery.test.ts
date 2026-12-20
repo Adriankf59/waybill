@@ -35,6 +35,13 @@ const PRICE = PRODUCTS[0]?.prices.XLM ?? 0n;
 
 type Step = "pass" | "503" | "drop-after";
 
+// A shop that is restarted and comes up on the port it had would be handed
+// the next request on a connection kept open to its old self, and that
+// request fails with ECONNRESET about half the time. No scenario is about
+// that, so every request here gets a connection of its own.
+const fetchOnce = (url: string, init: RequestInit = {}) =>
+  fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Connection: "close" } });
+
 const listening = (server: Server) =>
   new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as AddressInfo).port)));
 
@@ -75,7 +82,7 @@ async function rig(t: TestContext, options: { issue?: Issue; seed?: Order[]; rec
     const step = plan.shift() ?? "pass";
     seen.push(step);
     if (step === "503") return response.writeHead(503).end();
-    const answer = await fetch(`${shopUrl()}/shop-api/webhook`, {
+    const answer = await fetchOnce(`${shopUrl()}/shop-api/webhook`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Waybill-Signature": String(request.headers["waybill-signature"] ?? "") },
       body,
@@ -101,7 +108,7 @@ async function rig(t: TestContext, options: { issue?: Issue; seed?: Order[]; rec
     const engine = new Deliveries(hooks, {
       ownEvents: async (_id, fromLedger) => ledger.scan(fromLedger),
       invoice: async (_id, invoiceId) => ledger.read(invoiceId),
-      post: async (url, headers, body) => (await fetch(url, { method: "POST", headers, body })).status,
+      post: async (url, headers, body) => (await fetchOnce(url, { method: "POST", headers, body })).status,
       recorded: () => options.recorded ?? null,
       now: () => clock.now,
       save: () => writeFileAtomic(senderFile, JSON.stringify(hooks)),
@@ -121,7 +128,7 @@ async function rig(t: TestContext, options: { issue?: Issue; seed?: Order[]; rec
   });
 
   const json = async <T>(path: string, init?: RequestInit) => {
-    const response = await fetch(`${shopUrl()}${path}`, init);
+    const response = await fetchOnce(`${shopUrl()}${path}`, init);
     return { status: response.status, body: (response.status === 204 ? null : await response.json()) as T };
   };
   return {
@@ -162,11 +169,11 @@ async function rig(t: TestContext, options: { issue?: Issue; seed?: Order[]; rec
       return made.body;
     },
     view: async (id: string) => (await json<OrderView>(`/shop-api/orders/${id}`)).body,
-    download: async (id: string) => (await fetch(`${shopUrl()}/shop-api/orders/${id}/download`)).status,
+    download: async (id: string) => (await fetchOnce(`${shopUrl()}/shop-api/orders/${id}/download`)).status,
     /** Posts a body straight to the shop, signed with `secret` at the clock's time unless told otherwise. */
     post: async (event: Partial<PaidEvent> | string, secret = SECRET, at = clock.now) => {
       const body = typeof event === "string" ? event : JSON.stringify(event);
-      const response = await fetch(`${shopUrl()}/shop-api/webhook`, {
+      const response = await fetchOnce(`${shopUrl()}/shop-api/webhook`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "Waybill-Signature": signatureHeader(secret, Math.floor(at / 1000), body) },
         body,

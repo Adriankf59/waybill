@@ -128,6 +128,12 @@ function Storefront() {
         </ul>
         <p className="shop__fine">{buying !== null ? t("shop.openingFine") : t("shop.usdcNote")}</p>
         <p className="shop__fine">{t("shop.key", { key: shorten(catalog.checkoutKey, 4) })}</p>
+        <p className="shop__fine">
+          {t("shop.lab")}{" "}
+          <Link className="link" href="/recovery/">
+            {t("common.recovery")}
+          </Link>
+        </p>
       </>
     );
   }

@@ -1,7 +1,9 @@
 /**
  * A replay of a receiver outage, on this machine only:
  *
- *   npm run demo:recovery
+ *   npm run demo:recovery                    the outage, told step by step
+ *   npm run demo:recovery -- --scenario normal | duplicate
+ *   npm run trace:recovery                   records every scenario for the page at /recovery/
  *
  * SIMULATED OUTAGE. Nothing here is on a ledger. The vault is made of
  * fixtures (`packages/shop/src/sim.ts`), the clock is moved by hand, and the
@@ -9,151 +11,90 @@
  * removed at the end. What is real is the code under test: the service's
  * delivery engine and the shop's server, the same that run on testnet.
  *
- * The story: an order is paid; the shop's receiver answers 503 twice; in
- * between, both the sender and the shop are restarted; the third try gets
- * through; the event is then delivered once more for good measure. At the
+ * The story of the outage: an order is paid; the shop's receiver answers 503
+ * twice; in between, both the sender and the shop are restarted; the third
+ * try gets through; the same request then arrives a few times more. At the
  * end the order must have exactly one right to its file.
  *
- * Exits non-zero if any step gives an unexpected result.
+ * The run itself is in `packages/shop/src/lab.ts`, which checks every step
+ * and throws on an unexpected result. This file only tells it, or writes the
+ * trace. Exits non-zero if any step gives an unexpected result.
  */
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { Keypair } from "@stellar/stellar-sdk";
+import { writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 
-import { Deliveries, parseWebhook, type StoredWebhook } from "../packages/reconciler/src/delivery.ts";
-import { writeFileAtomic } from "../packages/reconciler/src/store.ts";
-import { type OrderView, PRODUCTS, readOrders } from "../packages/shop/src/orders.ts";
-import { startShop } from "../packages/shop/src/shop.ts";
-import { SimLedger } from "../packages/shop/src/sim.ts";
+import { recordTrace, runScenario } from "../packages/shop/src/lab.ts";
+import { SCENARIOS, type Scenario, type ScenarioId, type Step } from "../packages/shop/src/trace.ts";
 
-const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
-const SECRET = "0".repeat(64); // signs between two local processes of this replay only
-const T0 = Date.UTC(2026, 11, 20, 12, 0, 0);
+const seconds = (ms: number) => `t+${String(ms / 1000).padStart(2, " ")}s`;
+/** Smallest units as a plain amount, for a line of text. */
+const amount = (units: string) => (Number(BigInt(units)) / 1e7).toString();
 
-const dir = mkdtempSync(join(tmpdir(), "waybill-replay-"));
-const clock = { now: T0 };
-const at = () => `t+${String((clock.now - T0) / 1000).padStart(2, " ")}s`;
-const say = (line: string) => console.log(`  ${at()}  ${line}`);
-function expect(condition: boolean, what: string): asserts condition {
-  if (!condition) {
-    console.error(`\nUnexpected: ${what}`);
-    rmSync(dir, { recursive: true, force: true });
-    process.exit(1);
+const TRIES = { initial: "first try", retry: "retry", repeat: "repeat by the network" } as const;
+
+function line(step: Step, scenario: Scenario): string {
+  const { shop, sender } = step.after;
+  const held = `Shop: ${shop.state}; deliveries received: ${shop.received}; rights to the file: ${shop.rights}`;
+  if (step.kind === "order") return `the order is invoice ${scenario.order.invoice}; status at the shop: ${shop.state}`;
+  if (step.kind === "payment") {
+    return `the simulated vault marks the invoice paid: ${amount(step.net)} ${scenario.order.currency} out, ${amount(step.fee)} fee. ${held}`;
   }
+  if (step.kind === "restart") return `${step.who.join(" and ")} restarted; they know only what is on disk. ${held}`;
+  if (step.kind === "reload") return `the shop's server starts anew and reads its files. ${held}; shipped orders on disk: ${step.after.disk.shipped}`;
+  const door =
+    step.fault === "outage"
+      ? "the receiver answers 503 (simulated outage)"
+      : step.fault === "lost-answer"
+        ? `the shop takes it and answers ${step.answer}, and the answer is lost on the way (simulated)`
+        : `the shop takes it and answers ${step.answer}`;
+  const next = sender.failing && sender.nextTryAt !== null ? ` Sender: ${sender.failures} failed in a row, next try at ${seconds(sender.nextTryAt).trim()}.` : "";
+  return `request ${step.request} (${TRIES[step.try]}): ${door}.${next} ${held}`;
 }
 
-console.log("SIMULATED OUTAGE: a local replay. No ledger, no wallet, no network.\n");
-
-const ledger = new SimLedger(VAULT, () => clock.now);
-const keys = { vault: VAULT, invoicerSecret: Keypair.random().secret(), webhookSecret: SECRET, webhookUrl: "http://127.0.0.1/" };
-const openShop = () =>
-  startShop({ port: 0, stateDir: dir, keys, site: "http://localhost:5173", issue: async (invoice) => ledger.issue(invoice), now: () => clock.now, log: () => undefined });
-let shop = await openShop();
-const shopUrl = () => `http://127.0.0.1:${shop.port}`;
-
-// The receiver as the sender reaches it. It is this proxy that has the outage, not the shop.
-const outage = ["503", "503"];
-const proxy = createServer(async (request, response) => {
-  let body = "";
-  for await (const chunk of request) body += chunk;
-  if (outage.shift() === "503") {
-    say("receiver answers 503 (simulated)");
-    return response.writeHead(503).end();
-  }
-  const answer = await fetch(`${shopUrl()}/shop-api/webhook`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Waybill-Signature": String(request.headers["waybill-signature"] ?? "") },
-    body,
+function tell(scenario: Scenario) {
+  const heading = (step: Step, index: number): string | null => {
+    if (index === 0) return "A customer orders, and pays the invoice in full";
+    const first = scenario.steps.findIndex((one) => one.kind === "delivery");
+    if (index === first) return "The sender tells the shop";
+    if (step.kind === "restart") return "Processes are restarted. They know only what is on disk";
+    if (index === scenario.recovered + 1) return "The same request arrives again";
+    return null;
+  };
+  let section = 0;
+  scenario.steps.forEach((step, index) => {
+    const title = heading(step, index);
+    if (title !== null) console.log(`${section === 0 ? "" : "\n"}${++section}. ${title}`);
+    console.log(`  ${seconds(step.at)}  ${line(step, scenario)}`);
   });
-  say(`receiver takes the event and answers ${answer.status}`);
-  response.writeHead(answer.status).end();
-});
-await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-const hookUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}/hook`;
 
-const senderFile = join(dir, "sender.json");
-writeFileAtomic(senderFile, JSON.stringify({ [VAULT]: { url: hookUrl, secret: SECRET, after: `${(999n << 32n).toString()}-0` } }));
-function startSender() {
-  const hooks: Record<string, StoredWebhook> = {};
-  for (const [id, value] of Object.entries(JSON.parse(readFileSync(senderFile, "utf8")) as Record<string, unknown>)) {
-    const hook = parseWebhook(value);
-    expect(hook !== null, "the sender's state file reads back");
-    hooks[id] = hook;
-  }
-  return new Deliveries(hooks, {
-    ownEvents: async (_id, fromLedger) => ledger.scan(fromLedger),
-    invoice: async (_id, invoiceId) => ledger.read(invoiceId),
-    post: async (url, headers, body) => (await fetch(url, { method: "POST", headers, body })).status,
-    now: () => clock.now,
-    save: () => writeFileAtomic(senderFile, JSON.stringify(hooks)),
-    log: () => undefined,
-  });
+  const deliveries = scenario.steps.filter((step) => step.kind === "delivery");
+  const tries = deliveries.filter((step) => step.by === "sender").length;
+  const repeats = deliveries.length - tries;
+  const restarts = scenario.steps.filter((step) => step.kind === "restart" || step.kind === "reload").length;
+  const end = scenario.steps[scenario.steps.length - 1]?.after;
+  console.log(
+    `\nDone: ${tries} ${tries === 1 ? "try" : "tries"} by the sender, ${restarts} ${restarts === 1 ? "restart" : "restarts"}, ${repeats} ${repeats === 1 ? "repeat" : "repeats"}, ` +
+      `${end?.requests ?? 0} requests in all, and ${end?.shop.rights ?? 0} right to the file. (Simulated: the ledger part of this run is a fixture.)`,
+  );
 }
-let sender = startSender();
-const view = async (id: string) => (await (await fetch(`${shopUrl()}/shop-api/orders/${id}`)).json()) as OrderView;
 
-console.log("1. A customer orders, and pays the invoice in full");
-const price = PRODUCTS[0]?.prices.XLM ?? 0n;
-const placed = await fetch(`${shopUrl()}/shop-api/orders`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ product: "icons", currency: "XLM" }),
-});
-const order = (await placed.json()) as OrderView;
-expect(placed.status === 201 && order.state === "pending", "the order is placed and pending");
-say(`order ${order.id.slice(0, 8)}… is invoice ${order.invoice}; status at the shop: ${order.state}`);
-const settled = ledger.pay(BigInt(order.invoice), price);
-expect("status" in settled && settled.status === "Paid", "the simulated vault marks the invoice paid");
-say("the simulated vault marks the invoice paid and emits invoice_paid");
+const { values } = parseArgs({ options: { write: { type: "string" }, scenario: { type: "string", default: "outage" } } });
 
-console.log("\n2. The sender tries to tell the shop, and the receiver is down");
-await sender.deliver(VAULT, true);
-let status = sender.status(VAULT);
-expect(status.failing && status.attempts === 1, "the first try fails and is counted");
-say(`sender: try 1 failed; next try at t+${((status.nextAttemptAt ?? 0) - T0) / 1000}s. Shop: ${(await view(order.id)).state}, rights to the file: ${(await view(order.id)).entitlements}`);
-
-clock.now += 5000;
-await sender.deliver(VAULT, false);
-status = sender.status(VAULT);
-expect(status.failing && status.attempts === 2, "the second try fails and is counted");
-say(`sender: try 2 failed; next try at t+${((status.nextAttemptAt ?? 0) - T0) / 1000}s`);
-
-console.log("\n3. Both processes are restarted. They know only what is on disk");
-await shop.stop();
-shop = await openShop();
-sender = startSender();
-expect((await view(order.id)).state === "pending", "the shop still has the order, unpaid");
-say("shop and sender are back; the order is still pending, the event still owed");
-
-console.log("\n4. The receiver is up again");
-clock.now += 10_000;
-await sender.deliver(VAULT, false);
-let now = await view(order.id);
-expect(!sender.status(VAULT).failing && now.state === "fulfilled" && now.entitlements === 1, "the third try ships the order");
-say(`shop: ${now.state}; deliveries received: ${now.attempts}; rights to the file: ${now.entitlements}`);
-
-console.log("\n5. The same event arrives once more");
-const body = now.delivery?.body ?? "";
-const again = await fetch(`${shopUrl()}/shop-api/webhook`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json", "Waybill-Signature": now.delivery?.signature ?? "" },
-  body,
-});
-now = await view(order.id);
-expect(again.status === 204 && now.entitlements === 1 && now.attempts === 2, "a repeat is acknowledged and adds no right");
-say(`shop answers ${again.status}; deliveries received: ${now.attempts}; rights to the file: ${now.entitlements}`);
-
-const download = await fetch(`${shopUrl()}/shop-api/orders/${order.id}/download`);
-const onDisk = readOrders(readFileSync(join(dir, "shop-orders.json"), "utf8"));
-expect(download.status === 200 && onDisk.filter((entry) => entry.fulfilledAt !== null).length === 1, "one shipped order on disk, and its file can be fetched");
-
-await shop.stop();
-await new Promise<void>((resolve) => {
-  proxy.close(() => resolve());
-  proxy.closeAllConnections();
-});
-rmSync(dir, { recursive: true, force: true });
-console.log("\nDone: three tries, two restarts, one repeat, and one right to the file. (Simulated: the ledger part of this run is a fixture.)");
+try {
+  if (values.write !== undefined) {
+    const trace = await recordTrace();
+    writeFileSync(values.write, `${JSON.stringify(trace, null, 2)}\n`);
+    for (const scenario of trace.scenarios) {
+      const end = scenario.steps[scenario.steps.length - 1]?.after;
+      console.log(`${scenario.id}: ${scenario.steps.length} steps, ${end?.requests ?? 0} requests, ${end?.shop.received ?? 0} received by the shop, ${end?.shop.rights ?? 0} right to the file`);
+    }
+    console.log(`Wrote ${values.write}. Recorded on this machine: no ledger, no wallet, no network.`);
+  } else {
+    if (!(SCENARIOS as readonly string[]).includes(values.scenario)) throw new Error(`No such scenario: ${values.scenario}. There are ${SCENARIOS.join(", ")}.`);
+    console.log("SIMULATED OUTAGE: a local replay. No ledger, no wallet, no network.\n");
+    tell(await runScenario(values.scenario as ScenarioId));
+  }
+} catch (error) {
+  console.error(`\n${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
