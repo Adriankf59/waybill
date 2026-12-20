@@ -16,6 +16,11 @@ What runs where:
   paid invoices by webhook. Without it the `/shop/` page says that the shop
   is not answering, and everything else works.
 
+The contract itself is not built or uploaded here. The site and the service
+create vaults from code that is already on testnet;
+[`RELEASE.md`](RELEASE.md) is how a new build gets there and how anyone
+checks it.
+
 Never run `npm run dev` on a server. It starts the Next.js development
 server and lets webhooks go to local addresses, so anyone with a vault could
 make your server send requests to services on its own network.

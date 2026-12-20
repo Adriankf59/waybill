@@ -1,0 +1,84 @@
+{
+  "fixture": "waybill-deployment-fixture/1",
+  "about": "Made-up values for trying the checker with no network. No repository, release, attestation, contract or transaction named here exists.",
+  "deployment": {
+    "schema": "waybill-deployment/1",
+    "network": {
+      "name": "fixture",
+      "passphrase": "Waybill fixture ; not a network"
+    },
+    "repository": "example-owner/example-contract",
+    "current": "cbe2fe6fe0704bae168d2a60d1eebaa40e58ba6081dfb85c2ad9b4d79b812d37",
+    "builds": [
+      {
+        "kind": "unattested",
+        "sha256": "8a08916bb6209edaa9494f98fa84839d74be34cea9c1e5791ab0a67a97cae8db",
+        "note": "A made-up build no workflow made."
+      },
+      {
+        "kind": "release",
+        "sha256": "cbe2fe6fe0704bae168d2a60d1eebaa40e58ba6081dfb85c2ad9b4d79b812d37",
+        "tag": "v0.0.1",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "workflow": ".github/workflows/release.yml",
+        "artifact": {
+          "name": "invoice_vault.wasm",
+          "bytes": 206
+        },
+        "release": "https://github.com/example-owner/example-contract/releases/tag/v0.0.1",
+        "attestation": "https://github.com/example-owner/example-contract/attestations/1"
+      }
+    ],
+    "contracts": [
+      {
+        "id": "CAXVK5SLXJ33KVLSGENPB2QVLNKHUH5F67PJAQZLNXBMZSNNXEMLHIKF",
+        "role": "demo-shop",
+        "build": "cbe2fe6fe0704bae168d2a60d1eebaa40e58ba6081dfb85c2ad9b4d79b812d37",
+        "transaction": "e11d9b55a0075df4d9942362dc204529ad79bcd47fb4ecbac91acd4093fb1057"
+      },
+      {
+        "id": "CBGZ3WS3ZU5FJXY65PCKQDAOMWSLLI37JDMT6XLGGI7IS2M2ZGWTGLSY",
+        "role": "legacy",
+        "build": "8a08916bb6209edaa9494f98fa84839d74be34cea9c1e5791ab0a67a97cae8db",
+        "transaction": null
+      }
+    ]
+  },
+  "evidence": {
+    "network": "Waybill fixture ; not a network",
+    "executables": {
+      "CAXVK5SLXJ33KVLSGENPB2QVLNKHUH5F67PJAQZLNXBMZSNNXEMLHIKF": "cbe2fe6fe0704bae168d2a60d1eebaa40e58ba6081dfb85c2ad9b4d79b812d37",
+      "CBGZ3WS3ZU5FJXY65PCKQDAOMWSLLI37JDMT6XLGGI7IS2M2ZGWTGLSY": "8a08916bb6209edaa9494f98fa84839d74be34cea9c1e5791ab0a67a97cae8db"
+    },
+    "wasm": {
+      "cbe2fe6fe0704bae168d2a60d1eebaa40e58ba6081dfb85c2ad9b4d79b812d37": "AGFzbQEAAAAATw5jb250cmFjdG1ldGF2MAAAAAAAAAAFcnN2ZXIAAAAAAAAFMC4wLjAAAAAAAAAAAAAACHJzc2RrdmVyAAAADTAuMC4wI2ZpeHR1cmUAAAAAcw5jb250cmFjdG1ldGF2MAAAAAAAAAAGY2xpdmVyAAAAAAANMC4wLjAjZml4dHVyZQAAAAAAAAAAAAALc291cmNlX3JlcG8AAAAAJWdpdGh1YjpleGFtcGxlLW93bmVyL2V4YW1wbGUtY29udHJhY3QAAAA="
+    },
+    "attestations": {
+      "cbe2fe6fe0704bae168d2a60d1eebaa40e58ba6081dfb85c2ad9b4d79b812d37": [
+        {
+          "subjects": [
+            "cbe2fe6fe0704bae168d2a60d1eebaa40e58ba6081dfb85c2ad9b4d79b812d37"
+          ],
+          "predicateType": "https://slsa.dev/provenance/v1",
+          "repository": "example-owner/example-contract",
+          "workflow": ".github/workflows/release.yml",
+          "ref": "refs/tags/v0.0.1",
+          "commit": "0123456789abcdef0123456789abcdef01234567",
+          "runner": "github-hosted",
+          "run": "https://github.com/example-owner/example-contract/actions/runs/1/attempts/1"
+        }
+      ]
+    },
+    "signatures": {
+      "cbe2fe6fe0704bae168d2a60d1eebaa40e58ba6081dfb85c2ad9b4d79b812d37": [
+        {
+          "repository": "example-owner/example-contract",
+          "workflow": ".github/workflows/release.yml",
+          "ref": "refs/tags/v0.0.1",
+          "commit": "0123456789abcdef0123456789abcdef01234567",
+          "runner": "github-hosted"
+        }
+      ]
+    }
+  }
+}

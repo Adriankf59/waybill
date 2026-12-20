@@ -1,0 +1,52 @@
+{
+  "schema": "waybill-deployment/1",
+  "network": {
+    "name": "testnet",
+    "passphrase": "Test SDF Network ; September 2015"
+  },
+  "repository": "Adriankf59/waybill",
+  "current": "2f528de74b0204e5668ec0af88e4ccbe3c370a6fc78f2e905e3060c5bb1ad3a0",
+  "builds": [
+    {
+      "kind": "unattested",
+      "sha256": "d4ae5d2e547276a246a71e31adfda27d0e1e6f9dc2e893f184557da48affc947",
+      "note": "Built on a developer's Windows machine (rustc 1.93.1, Stellar CLI 30.0.1) and uploaded by 14 Dec 2026. No workflow made these bytes. This code has no invoicer role and does not refuse a cursor ahead of the ledger."
+    },
+    {
+      "kind": "unattested",
+      "sha256": "9d7854249f1ce79b866dc86bfcb827ad5c23d4818e87431b42452f1628120dc7",
+      "note": "Built on a developer's Windows machine (rustc 1.93.1, Stellar CLI 30.0.1) and uploaded by 14 Dec 2026. No workflow made these bytes. This code has the invoicer role and does not refuse a cursor ahead of the ledger."
+    },
+    {
+      "kind": "unattested",
+      "sha256": "2f528de74b0204e5668ec0af88e4ccbe3c370a6fc78f2e905e3060c5bb1ad3a0",
+      "note": "Built on a developer's Windows machine (rustc 1.93.1, Stellar CLI 30.0.1) and uploaded on 16 Dec 2026. No workflow made these bytes; CI builds the same source on Linux into other bytes."
+    }
+  ],
+  "contracts": [
+    {
+      "id": "CA5VSIYZNF72MA5UP5YGMO3GHGYVXGWZWZPVLYAB4MSJALCFB4NW6YLQ",
+      "role": "demo-shop",
+      "build": "2f528de74b0204e5668ec0af88e4ccbe3c370a6fc78f2e905e3060c5bb1ad3a0",
+      "transaction": "ad4a26fe5ba6e90d445648ac6f9a2a93d8acef1b9c01755ac2c65f256e17205b"
+    },
+    {
+      "id": "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF",
+      "role": "example",
+      "build": "d4ae5d2e547276a246a71e31adfda27d0e1e6f9dc2e893f184557da48affc947",
+      "transaction": "44c87f8297c6a79c07af00c924941dff14da543e0900a54dc8a73511ceaa6793"
+    },
+    {
+      "id": "CAZWVZDLQV5N4TM4EATMSUY4BNBALJE7QWTN6UDSHJF35WOJ2ZKS4DQK",
+      "role": "example",
+      "build": "d4ae5d2e547276a246a71e31adfda27d0e1e6f9dc2e893f184557da48affc947",
+      "transaction": "fd81e70bc9bd71a7c6c75d3a49cbd9a16a86e9838e389323e78ca991a2413b8e"
+    },
+    {
+      "id": "CCCJ3XA6AOOBRZY6DAZAFAOF3G4RTD5PKXIDSK7HOJTWQXMWSAGL62NU",
+      "role": "example",
+      "build": "9d7854249f1ce79b866dc86bfcb827ad5c23d4818e87431b42452f1628120dc7",
+      "transaction": "13924c075cea10f6e9419b759b57b6a6e5d18d5888fcc966ef241bada57fb985"
+    }
+  ]
+}

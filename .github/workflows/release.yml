@@ -1,0 +1,136 @@
+# Builds the contract once from a version tag, attests those bytes and
+# attaches them to a GitHub release. It deploys nothing and holds no Stellar
+# key: uploading the released file to a network is done by hand, with the
+# steps in deploy/RELEASE.md.
+#
+# Every action is pinned to a commit, resolved from the release named beside
+# it. To move one, resolve the new commit the same way and read what changed:
+#   gh api repos/<owner>/<repo>/commits/<tag> --jq .sha
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # A trial run from the Actions tab: it builds, hashes and uploads the files
+  # as a workflow artifact, and publishes nothing.
+  workflow_dispatch:
+
+# The default for every job. Only `publish` asks for more.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The compiler and CLI of the agreed build, the same as in ci.yml. Both end
+  # up inside the Wasm, so another version gives other bytes.
+  RUST_VERSION: "1.93.1"
+  STELLAR_CLI_VERSION: "30.0.1"
+  WASM: target/wasm32v1-none/release/invoice_vault.wasm
+
+jobs:
+  # Runs the dependencies' build scripts, so it gets no token that can write
+  # and no way to sign.
+  build:
+    name: Build the contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32v1-none
+          rustup default "$RUST_VERSION"
+      - name: Contract tests
+        run: cargo test --locked
+      # Pinned to a commit, the action cannot tell its version from its ref,
+      # so the version is named. The action checks the CLI it downloads
+      # against the CLI's own attestation.
+      - uses: stellar/stellar-cli@f2a7b74175c34585f3b30a1abf42a2d41cbcc390 # v30.0.1
+        with:
+          version: ${{ env.STELLAR_CLI_VERSION }}
+      # One build. Cargo.lock decides every dependency, the release profile in
+      # Cargo.toml the compiler's options, and the CLI optimizes by default.
+      # `source_repo` is how an explorer finds the attestation of a deployed
+      # contract (SEP-55); it is part of the file, so part of its hash.
+      - name: Build the contract
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: stellar contract build --locked --meta "source_repo=github:$REPOSITORY"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci
+      # Copies the Wasm to dist/ and writes its checksum and build manifest
+      # from that one read. Nothing is built again after this.
+      - name: Checksum and build manifest
+        run: npm run release:manifest -- --wasm "$WASM" --out dist
+      - name: Report
+        run: |
+          {
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+  # Takes the files the build job made and runs nothing from the repository:
+  # no checkout, no install. Only here can the run sign and write.
+  publish:
+    name: Attest and publish
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the attestation as this workflow
+      attestations: write # store it with GitHub
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: The bytes the build job hashed
+        working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS
+      # With a subject and nothing else it writes SLSA build provenance, which
+      # is what `gh attestation verify` asks for. A file is not an image, so
+      # no storage record is made and `artifact-metadata` is not needed.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: attest
+        with:
+          subject-path: dist/invoice_vault.wasm
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          ATTESTATION: ${{ steps.attest.outputs.attestation-url }}
+        run: |
+          sum=$(cut -d' ' -f1 dist/SHA256SUMS)
+          {
+            echo "The \`invoice_vault\` contract, built once by this repository's release workflow from commit \`$COMMIT\`."
+            echo
+            echo "- SHA-256 of \`invoice_vault.wasm\`, which is also its hash on a Stellar network: \`$sum\`"
+            echo "- Build attestation: $ATTESTATION"
+            echo
+            echo "Check the file before you upload it:"
+            echo
+            echo '```sh'
+            echo "gh attestation verify invoice_vault.wasm --repo $GH_REPO --signer-workflow $GH_REPO/.github/workflows/release.yml"
+            echo '```'
+            echo
+            echo "The attestation says which workflow run made these bytes from which commit. It does not say the source is correct, and it is not a reproducible build: nobody else has rebuilt these bytes yet."
+          } > notes.md
+          gh release create "$TAG" --verify-tag --title "Contract $TAG" --notes-file notes.md \
+            dist/invoice_vault.wasm dist/SHA256SUMS dist/invoice_vault.build.json

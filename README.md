@@ -293,7 +293,7 @@ Without arguments the first three read the example vault on testnet.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop and web logic, 139 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 161 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run typecheck
 cargo test     # contract, 35 tests, no network
@@ -302,7 +302,8 @@ cargo test     # contract, 35 tests, no network
 [CI](.github/workflows/ci.yml) runs these on every push, together with
 `cargo fmt`, `cargo clippy`, the build of the static site and the build of
 the contract. It reports the hash of the contract it built and keeps the
-file as an artifact of the run.
+file as an artifact of the run. It can publish nothing; a release is made by
+[another workflow](.github/workflows/release.yml), from a version tag only.
 
 ### Build the contract
 
@@ -330,6 +331,32 @@ add up. Anyone can run it against anyone's vault.
 
 `WAYBILL_RPC_URL` and `WAYBILL_NETWORK_PASSPHRASE` select another network; the
 default is testnet.
+
+### Check what is deployed
+
+```sh
+# which contract runs which build, read from testnet and GitHub; no key
+npm run verify:deployment
+# the same, ending with an error unless every layer of evidence passes
+npm run verify:deployment -- --strict
+# the checker itself, on made-up evidence and with no network
+npm run verify:deployment -- --fixture packages/release/test/fixture.json --strict
+```
+
+[`deployments/testnet.json`](deployments/testnet.json) lists every vault
+this project deployed and the build each runs. The command reads the code
+each contract's instance runs from the ledger and, for a build made by the
+[release workflow](.github/workflows/release.yml), walks back from the hash
+to the commit: the code on the network hashes to what the manifest names,
+that Wasm names this repository, GitHub holds a build attestation for it,
+`gh attestation verify` accepts its signature as the release workflow's, and
+the certificate names the manifest's commit and tag. Each layer is PASS,
+FAIL or BLOCKED; one that could not be read is BLOCKED, never passed.
+
+Today it ends with `NOT VERIFIED`: no release has been cut, so every vault
+listed runs a build that no workflow made (see Known limits).
+[`deploy/RELEASE.md`](deploy/RELEASE.md) has the steps from a tag to a
+verified deployment, and what an attestation does and does not prove.
 
 ### Recordings: history older than the RPC serves
 
@@ -410,6 +437,7 @@ after the payment was confirmed.
 | Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
 | Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download |
+| Verified deployment | The release workflow, the deployment manifest and `npm run verify:deployment` are in place and tested offline. No release has been cut: on testnet the command reports `NOT VERIFIED` |
 | Pay widget, npm package | Not built |
 | Live site | [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com) on testnet, set up as `deploy/README.md` describes, with its own reconciler service |
 
@@ -420,6 +448,8 @@ contracts/invoice_vault/   the contract (Rust, Soroban SDK 30)
 packages/sdk/              W addresses, vault client, event reader
 packages/reconciler/       reconcile, verify, their CLI, and the service
 packages/shop/             the demo shop's server: orders, webhook, set-up
+packages/release/          the build and deployment manifests, and the check of what is deployed
+deployments/               which contracts on which network run which build
 web/                       landing page, pay page, dashboard, guide (Next.js, static export)
 history/                   recordings of the example vaults' events, by vault id
 examples/                  small scripts the integration guide shows
@@ -563,11 +593,22 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
 - Webhook delivery is in order, so a shop that keeps refusing one event with
   an error holds back the ones after it until it takes that one. Only an
   event the service itself cannot read is set aside.
-- There is no verified build yet. The code on testnet was built on a
-  Windows machine; CI builds the same source on Linux with the same
-  compiler and Stellar CLI and gets other bytes, so the hash CI reports
-  (`74c8bc0c…` on 20 Dec 2026) is not the one vaults run (`2f528de7…`).
-  Building the published code from the CI's file would close that gap.
+- No vault on testnet runs an attested build yet. `deployments/testnet.json`
+  says what each runs: the demo shop's vault `2f528de7…`, and the three
+  example vaults two older builds (`d4ae5d2e…`, from before the checkout
+  key, and `9d785424…`). All three were built on a Windows machine. CI
+  builds the same source on Linux with the same compiler and Stellar CLI
+  and gets other bytes (`74c8bc0c…` on 20 Dec 2026), so nothing but our
+  word ties the code on testnet to a commit. The release workflow attests
+  the next build; until a release is cut, uploaded and recorded,
+  `npm run verify:deployment -- --strict` fails, as it should.
+- A build attestation is provenance, not a reproducible build: it says
+  which workflow run made the bytes from which commit, on GitHub's word and
+  Sigstore's log. Nobody else has rebuilt those bytes, and it says nothing
+  about whether the source is right.
+- `verify:deployment` reads a contract's code as it is at that moment, and
+  only for the contracts the manifest lists. Its signature layer needs the
+  GitHub CLI installed; without it the layer is BLOCKED.
 - The owner cannot be changed after deployment.
 - Amounts are printed with seven decimals, which is right for Stellar assets
   but not for every custom token.

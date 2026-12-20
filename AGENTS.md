@@ -31,8 +31,18 @@ TypeScript reconciler that reports incoming payments to it. See
   writes the books), `setup.ts` (its vault, checkout key and webhook, made
   once), `serve.ts` (`npm run shop`, `npm run shop:setup`), `sim.ts` (a
   vault made of fixtures, for tests and the replay)
+- `packages/release/src/` — `deployment.ts` (the build and deployment
+  manifests, what GitHub and `gh` print, and `judge`: evidence against a
+  manifest, layer by layer; pure), `evidence.ts` (reads the RPC, GitHub's
+  attestations and `gh attestation verify`), `commands.ts` and `cli.ts`
+  (`npm run verify:deployment`, `npm run release:manifest`)
+- `deployments/testnet.json` — every contract this project deployed on
+  testnet and the build it runs
+- `.github/workflows/release.yml` — on a version tag: one build, its
+  attestation, a GitHub release. It deploys nothing
 - `deploy/` — nginx config, systemd units and the server guide; the headers in
-  `nginx.conf` are the ones the site was checked with
+  `nginx.conf` are the ones the site was checked with. `RELEASE.md` is the
+  way from a tag to a verified deployment
 - `packages/reconciler/src/webhook.ts` — what a webhook may be sent to, its
   signature and its body; `packages/sdk/src/webhook.ts` — the request an owner
   signs to set one (shared with the web app, so no Node imports)
@@ -93,7 +103,10 @@ stellar contract build
 builds the contract and the static site. Keep the two lists in step. The
 contract CI builds on Linux does not hash to `PUBLISHED_WASM_HASH`, which
 came from a build on Windows; do not make CI require that until the
-published code is one that CI built.
+published code is one a release built.
+
+`npm run verify:deployment` reads testnet and GitHub and sends nothing;
+with `--fixture packages/release/test/fixture.json` it reads no network.
 
 TypeScript runs through `tsx`; there is no build step and imports keep their
 `.ts` extension.
@@ -240,9 +253,25 @@ vault is a payment.
   never through `dangerouslySetInnerHTML`.
 - Error codes in `types.rs` are part of the interface; do not renumber them.
 - A deployed vault keeps the code it was deployed with. After changing the
-  contract, upload the new build and put its hash in
-  `packages/sdk/src/published.ts`; older vaults will not have new functions,
-  so the SDK must cope with their absence (see `Vault.invoicer`).
+  contract, cut a release (`deploy/RELEASE.md`), upload the released file,
+  not a local build, and put its hash in `packages/sdk/src/published.ts`
+  and in `deployments/testnet.json` together (a test keeps `current` equal
+  to `PUBLISHED_WASM_HASH`); older vaults will not have new functions, so
+  the SDK must cope with their absence (see `Vault.invoicer`).
+- The deployment manifest holds only what was read from a release or the
+  ledger. An unknown value is `null`, never a guess, and an entry is never
+  removed while its contract is on the network. A build made outside the
+  release workflow is `unattested` for good.
+- In `verify:deployment` a layer that could not be read is BLOCKED, never
+  PASS, and the word VERIFIED is for evidence read from a network: a
+  fixture can only match. Who built a release is taken from the
+  certificate `gh` checked, not from the statement, which the workflow
+  writes itself. Do not call a build reproducible: nobody else has rebuilt
+  it.
+- `release.yml` pins every action to a commit resolved from the release
+  named beside it; do not write one from memory. The job that builds has
+  no right to write or sign, and the job that signs runs nothing from the
+  repository. Keep its compiler and CLI the same as `ci.yml`'s.
 - Never start a scan for token transfers over the RPC's whole history for a
   vault that has no invoices; it takes minutes. `reconcileOnce` returns early
   in that case.
