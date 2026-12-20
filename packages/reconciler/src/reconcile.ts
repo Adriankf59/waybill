@@ -8,8 +8,10 @@ import {
   firstInvoiceLedger,
   ledgerOf,
   parseTransfer,
+  positionKey,
   transfersTo,
   VAULT_ERRORS,
+  type Position,
   type Status,
   type Transfer,
   type Vault,
@@ -32,7 +34,53 @@ export interface ReconcileReport {
   /** True when the vault's cursor is older than what the RPC still serves. */
   gap: boolean;
   outcomes: Outcome[];
+  /** Hand it to the next pass over the same vault, which then reads only the ledgers that closed since. */
+  carry: Carry | undefined;
 }
+
+/**
+ * The transfers a pass read and could not settle, kept in memory for the
+ * next pass over the same vault. Without it every pass reads all of the
+ * vault's history after its cursor again, which takes seconds per vault once
+ * the last settlement is a few days old. It is a cache of what the network
+ * says and nothing more: lose it, and the next pass reads everything again.
+ */
+export interface Carry {
+  /** The ledger the scan was asked to start at. */
+  wanted: number;
+  /** First and last ledger that were read. */
+  from: number;
+  to: number;
+  /** Every transfer into the vault after its cursor, as of ledger `to`. */
+  transfers: Transfer[];
+}
+
+/** Ledgers read again at the start of a resumed scan, in case the RPC served the newest one before its events. */
+const OVERLAP = 3;
+/** More waiting transfers than this are not carried; the next pass reads them again. */
+const MAX_CARRIED = 1000;
+
+/**
+ * Where a scan that must cover everything from `wanted` on has to start, and
+ * what is already known. A carry counts only if it was read from `wanted` or
+ * earlier: a vault's cursor never moves back, so `wanted` never does either.
+ */
+export function resumeScan(carry: Carry | undefined, wanted: number): { from: number; known: Transfer[]; coveredFrom: number | null } {
+  if (carry === undefined || carry.wanted > wanted) return { from: wanted, known: [], coveredFrom: null };
+  return { from: Math.max(wanted, carry.to + 1 - OVERLAP), known: carry.transfers, coveredFrom: carry.from };
+}
+
+/** `known` and `fresh` as one list: each transfer once, only those after `cursor`, in the order they happened. */
+export function pendingTransfers(known: Transfer[], fresh: Transfer[], cursor: Position | null): Transfer[] {
+  const byPosition = new Map<string, Transfer>();
+  for (const transfer of [...known, ...fresh]) byPosition.set(positionKey(transfer.position), transfer);
+  return [...byPosition.values()]
+    .filter((transfer) => cursor === null || comparePositions(transfer.position, cursor) > 0)
+    .sort((a, b) => comparePositions(a.position, b.position));
+}
+
+/** Runs jobs one after another. The service passes one in, so settlements of different vaults never overlap. */
+export type InTurn = <T>(job: () => Promise<T>) => Promise<T>;
 
 /** The vault names another address as its reconciler, so nothing can be settled for it. */
 export class NotReconciler extends Error {
@@ -53,19 +101,25 @@ export class NotReconciler extends Error {
  * Before the first settlement the vault has no cursor. The pass then starts
  * at `fromLedger` if given, otherwise at the ledger the first invoice was
  * created in.
+ *
+ * `options.carry` is the `carry` of the last pass over this vault, if the
+ * caller kept it. `options.inTurn` is for a caller that passes over several
+ * vaults at once with one key: every settlement is a transaction from that
+ * key's account, which sends one at a time.
  */
 export async function reconcileOnce(
   vault: Vault,
   reconciler: Keypair,
   fromLedger = 0,
+  options: { carry?: Carry; inTurn?: InTurn } = {},
 ): Promise<ReconcileReport> {
-  const config = await vault.config();
+  const inTurn: InTurn = options.inTurn ?? ((job) => job());
+  const [config, cursor] = await Promise.all([vault.config(), vault.cursor()]);
   if (config.reconciler !== reconciler.publicKey()) {
     throw new NotReconciler(reconciler.publicKey(), config.reconciler);
   }
 
   const server = vault.chain.server;
-  const cursor = await vault.cursor();
   let wanted = fromLedger;
   if (cursor !== null) {
     wanted = ledgerOf(cursor);
@@ -74,24 +128,28 @@ export async function reconcileOnce(
     // any token is the expensive part, so don't start it over the RPC's whole
     // history for a vault that has nothing to settle.
     if ((await vault.nextInvoiceId()) === 1n) {
-      return { scannedFrom: 0, scannedTo: 0, resumeFrom: 0, gap: false, outcomes: [] };
+      return { scannedFrom: 0, scannedTo: 0, resumeFrom: 0, gap: false, outcomes: [], carry: undefined };
     }
     // The vault's own events are cheap to scan, and the first invoice marks
     // the earliest ledger a payment can be in.
     const own = await fetchEvents(server, [emittedBy(vault.id)], 0);
     wanted = firstInvoiceLedger(own.events) ?? own.startLedger;
   }
+  const resumed = resumeScan(options.carry, wanted);
   const { events, startLedger, latestLedger } = await fetchEvents(
     server,
     [transfersTo(vault.id)],
-    wanted,
+    resumed.from,
   );
+  const scannedFrom = resumed.coveredFrom ?? startLedger;
 
-  const transfers = events
-    .map(parseTransfer)
-    .filter((transfer): transfer is Transfer => transfer !== null && transfer.to === vault.id)
-    .filter((transfer) => cursor === null || comparePositions(transfer.position, cursor) > 0)
-    .sort((a, b) => comparePositions(a.position, b.position));
+  const transfers = pendingTransfers(
+    resumed.known,
+    events
+      .map(parseTransfer)
+      .filter((transfer): transfer is Transfer => transfer !== null && transfer.to === vault.id),
+    cursor,
+  );
 
   const outcomes: Outcome[] = [];
   for (const transfer of transfers) {
@@ -103,11 +161,8 @@ export async function reconcileOnce(
       continue;
     }
     try {
-      const { status, receipt } = await vault.settle(
-        reconciler,
-        transfer.position,
-        decision.invoiceId,
-        transfer.amount,
+      const { status, receipt } = await inTurn(() =>
+        vault.settle(reconciler, transfer.position, decision.invoiceId, transfer.amount),
       );
       outcomes.push({
         transfer,
@@ -126,10 +181,13 @@ export async function reconcileOnce(
   }
 
   return {
-    scannedFrom: startLedger,
+    scannedFrom,
     scannedTo: latestLedger,
     resumeFrom: wanted,
-    gap: cursor !== null && startLedger > ledgerOf(cursor),
+    gap: cursor !== null && scannedFrom > ledgerOf(cursor),
     outcomes,
+    // What was settled just now falls away by itself: the next pass keeps
+    // only what lies after the vault's cursor.
+    carry: transfers.length > MAX_CARRIED ? undefined : { wanted, from: scannedFrom, to: latestLedger, transfers },
   };
 }

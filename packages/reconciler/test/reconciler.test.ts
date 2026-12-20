@@ -6,6 +6,7 @@ import { test } from "node:test";
 import type { Invoice, Position, RawEvent, Settlement, Transfer } from "../../sdk/src/index.ts";
 import { decide } from "../src/decide.ts";
 import { clientKey, Nonces, RateLimiter } from "../src/guard.ts";
+import { pendingTransfers, resumeScan, type Carry } from "../src/reconcile.ts";
 import { formatUnits } from "../src/report.ts";
 import { maxVaults, parseState } from "../src/service.ts";
 import { isPublicAddress, paidEvent, post, signatureHeader, webhookUrlProblem } from "../src/webhook.ts";
@@ -217,6 +218,47 @@ test("a partial window checks settlements but not totals", () => {
 });
 
 // --- report ----------------------------------------------------------------
+
+// --- resuming a scan -------------------------------------------------------
+
+const carry = (overrides: Partial<Carry> = {}): Carry => ({ wanted: 100, from: 100, to: 500, transfers: [], ...overrides });
+
+test("without anything carried over, a pass reads from where the vault's cursor is", () => {
+  assert.deepEqual(resumeScan(undefined, 100), { from: 100, known: [], coveredFrom: null });
+});
+
+test("a pass after another reads only the ledgers that closed since, plus a few again", () => {
+  const waiting = [transfer({ position: at(300), ledger: 300 })];
+  const resumed = resumeScan(carry({ transfers: waiting }), 100);
+  assert.equal(resumed.from, 498);
+  assert.deepEqual(resumed.known, waiting);
+  assert.equal(resumed.coveredFrom, 100);
+});
+
+test("a cursor that moved past what was read is where the next pass starts", () => {
+  assert.equal(resumeScan(carry(), 900).from, 900);
+});
+
+test("a carry that starts after the ledger wanted is not used: it may have missed transfers", () => {
+  assert.deepEqual(resumeScan(carry({ wanted: 200, from: 200 }), 100), { from: 100, known: [], coveredFrom: null });
+});
+
+test("a scan the RPC cut short stays the best there is for the same cursor", () => {
+  // Asked for ledger 100, the RPC had nothing before 400. The next pass need not ask for 100 again.
+  const resumed = resumeScan(carry({ wanted: 100, from: 400, to: 500 }), 100);
+  assert.equal(resumed.from, 498);
+  assert.equal(resumed.coveredFrom, 400);
+});
+
+test("carried and newly read transfers make one list: each once, after the cursor, in order", () => {
+  const early = transfer({ position: at(200), ledger: 200 });
+  const late = transfer({ position: at(499, 2), ledger: 499 });
+  const later = transfer({ position: at(510), ledger: 510 });
+  // Ledger 499 is read twice because of the overlap.
+  assert.deepEqual(pendingTransfers([early, late], [later, late], null), [early, late, later]);
+  assert.deepEqual(pendingTransfers([early, late], [later], at(200)), [late, later], "the cursor's own transfer is done");
+  assert.deepEqual(pendingTransfers([early, late], [later], at(600)), []);
+});
 
 test("amounts print with up to seven decimals", () => {
   assert.equal(formatUnits(250000000n), "25");

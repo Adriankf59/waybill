@@ -46,11 +46,13 @@ import {
   Vault,
 } from "../../sdk/src/index.ts";
 import { clientKey, Nonces, RateLimiter } from "./guard.ts";
-import { NotReconciler, reconcileOnce } from "./reconcile.ts";
+import { NotReconciler, reconcileOnce, type Carry, type InTurn } from "./reconcile.ts";
 import { reconcileLines } from "./report.ts";
 import { paidEvent, post, signatureHeader, webhookUrlProblem } from "./webhook.ts";
 
 const ROUND_INTERVAL_MS = 3000;
+/** Vaults read at the same time in a round. Their settlements still go out one at a time. */
+const PASSES_AT_ONCE = 4;
 /** How long a challenge for setting a webhook can be answered. */
 const NONCE_LIFETIME_MS = 5 * 60_000;
 /** Requests that make the service do work (register, challenge, set a webhook): this many per client per minute. */
@@ -475,48 +477,70 @@ export async function startService(
   // Where each vault's first payments can be, once found. Saves looking it up
   // again on every round until the vault has a cursor of its own.
   const startAt = new Map<string, number>();
+  // What the last pass over each vault read, so the next one reads only the
+  // ledgers that closed since. In memory only: a restart reads everything again.
+  const carried = new Map<string, Carry>();
+  // Every settlement is signed by the same account, and its sequence number
+  // allows one transaction at a time, whichever vault it is for.
+  let lastSettle: Promise<unknown> = Promise.resolve();
+  const inTurn: InTurn = (job) => {
+    const run = lastSettle.then(job, job);
+    lastSettle = run.catch(() => undefined);
+    return run;
+  };
+
+  /** One pass over one vault. Never rejects: what goes wrong is kept as the vault's status. */
+  async function pass(id: string) {
+    const status = statuses.get(id);
+    if (status === undefined) return;
+    try {
+      const report = await reconcileOnce(new Vault(chain, id), reconciler, startAt.get(id) ?? 0, {
+        carry: carried.get(id),
+        inTurn,
+      });
+      startAt.set(id, report.resumeFrom);
+      if (report.carry === undefined) carried.delete(id);
+      else carried.set(id, report.carry);
+      const fresh = report.outcomes.filter((outcome) => !printed.has(`${id}:${positionKey(outcome.transfer.position)}`));
+      for (const outcome of fresh) printed.add(`${id}:${positionKey(outcome.transfer.position)}`);
+      if (fresh.length > 0) {
+        log(`${id.slice(0, 8)}… ${reconcileLines({ ...report, outcomes: fresh }).slice(1).join("\n")}`);
+      }
+      status.lastPassAt = Date.now();
+      status.lastError = null;
+      await deliver(
+        id,
+        report.outcomes.some((outcome) => outcome.kind === "settled" && outcome.status === "Paid"),
+      );
+    } catch (error) {
+      // The owner named another reconciler. Nothing can be settled for
+      // this vault any more, so it gives its place on the list back; if
+      // it names this one again, registering it again brings it back.
+      if (error instanceof NotReconciler) {
+        state.vaults = state.vaults.filter((watched) => watched !== id);
+        statuses.delete(id);
+        startAt.delete(id);
+        carried.delete(id);
+        delete state.webhooks[id];
+        hookHealth.delete(id);
+        save();
+        log(`${id.slice(0, 8)}… names another reconciler now; no longer watching it`);
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      if (status.lastError !== message) log(`${id.slice(0, 8)}… pass failed: ${message}`);
+      status.lastError = message;
+    }
+  }
+
   let running = true;
   void (async () => {
     while (running) {
-      // One vault after another: every settlement is signed by the same
-      // account, and its sequence number allows one transaction at a time.
-      for (const id of [...state.vaults]) {
-        const status = statuses.get(id) as VaultStatus;
-        try {
-          const report = await reconcileOnce(new Vault(chain, id), reconciler, startAt.get(id) ?? 0);
-          startAt.set(id, report.resumeFrom);
-          const fresh = report.outcomes.filter(
-            (outcome) => !printed.has(`${id}:${positionKey(outcome.transfer.position)}`),
-          );
-          for (const outcome of fresh) printed.add(`${id}:${positionKey(outcome.transfer.position)}`);
-          if (fresh.length > 0) {
-            log(`${id.slice(0, 8)}… ${reconcileLines({ ...report, outcomes: fresh }).slice(1).join("\n")}`);
-          }
-          status.lastPassAt = Date.now();
-          status.lastError = null;
-          await deliver(
-            id,
-            report.outcomes.some((outcome) => outcome.kind === "settled" && outcome.status === "Paid"),
-          );
-        } catch (error) {
-          // The owner named another reconciler. Nothing can be settled for
-          // this vault any more, so it gives its place on the list back; if
-          // it names this one again, registering it again brings it back.
-          if (error instanceof NotReconciler) {
-            state.vaults = state.vaults.filter((watched) => watched !== id);
-            statuses.delete(id);
-            startAt.delete(id);
-            delete state.webhooks[id];
-            hookHealth.delete(id);
-            save();
-            log(`${id.slice(0, 8)}… names another reconciler now; no longer watching it`);
-            continue;
-          }
-          const message = error instanceof Error ? error.message : String(error);
-          if (status.lastError !== message) log(`${id.slice(0, 8)}… pass failed: ${message}`);
-          status.lastError = message;
-        }
-        if (!running) break;
+      // A few vaults at a time: reading is most of a pass, and how long a
+      // round takes is how long a payment can wait to be seen.
+      const ids = [...state.vaults];
+      for (let first = 0; first < ids.length && running; first += PASSES_AT_ONCE) {
+        await Promise.all(ids.slice(first, first + PASSES_AT_ONCE).map(pass));
       }
       await new Promise((resolve) => setTimeout(resolve, ROUND_INTERVAL_MS));
     }

@@ -51,7 +51,10 @@ can bill every order without being able to refund, withdraw, or redirect
 funds. `examples/checkout-server.ts` is such a server in one file.
 
 The reconciler keeps no database. Its only state is the cursor stored in the
-vault, so it can be stopped, restarted or replaced at any time.
+vault, so it can be stopped, restarted or replaced at any time. Between
+passes the service remembers the transfers it has read, in memory, so that a
+pass reads only the ledgers that closed since the last one; a payment is
+seen within a few seconds however many vaults are watched.
 
 What is left: a faulty reconciler could attribute a real payment to the wrong
 invoice of the same merchant. Released funds still go only to the merchant's
