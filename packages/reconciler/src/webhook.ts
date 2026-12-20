@@ -108,7 +108,10 @@ export interface PaidEvent {
   invoice: string;
   /** Token contract the invoice was paid in. */
   asset: string;
-  /** What the invoice asked for. */
+  /**
+   * What the invoice asked for. Not what was received: a payer who sent too
+   * much paid `net` + `fee`, which is then more than this.
+   */
   amount: string;
   /** What was released: `net` to the payout address and `fee` to the fee account. */
   net: string;
@@ -120,10 +123,16 @@ export interface PaidEvent {
   paidAt: string;
 }
 
-/** The event to send for a vault's `invoice_paid` event, or null when `raw` is not one. */
+/**
+ * The event to send for a vault's `invoice_paid` event, or null when `raw`
+ * is not one, lacks its amounts, or `invoice` is not paid according to the
+ * vault. The last check is what makes an event from a recording safe to
+ * send: the vault itself has to agree that the invoice is paid.
+ */
 export function paidEvent(vaultId: string, raw: RawEvent, invoice: Invoice): PaidEvent | null {
   const [name, invoiceId] = raw.topics;
   if (name !== "invoice_paid" || typeof invoiceId !== "bigint") return null;
+  if (invoice.status !== "Paid") return null;
   if (typeof raw.data !== "object" || raw.data === null) return null;
   const data = raw.data as Record<string, unknown>;
   if (typeof data.net !== "bigint" || typeof data.fee !== "bigint" || typeof data.payout !== "string") return null;

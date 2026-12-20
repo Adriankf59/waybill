@@ -33,31 +33,31 @@
  * receipts and audits of older payments, which say when they rest on it.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { Keypair, Networks, Operation, StrKey } from "@stellar/stellar-sdk";
 
 import {
   Chain,
-  comparePositions,
   emittedBy,
   fetchEvents,
   knownAssets,
-  ledgerOf,
-  parseEventId,
   parseRecording,
   positionKey,
   provesWebhook,
   PUBLISHED_WASM_HASH,
+  recordedEvents,
   recordVault,
   Vault,
   type Recording,
 } from "../../sdk/src/index.ts";
+import { Deliveries, parseWebhook, type StoredWebhook } from "./delivery.ts";
 import { clientKey, Nonces, RateLimiter } from "./guard.ts";
 import { NotReconciler, reconcileOnce, type Carry, type InTurn } from "./reconcile.ts";
 import { reconcileLines } from "./report.ts";
-import { paidEvent, post, signatureHeader, webhookUrlProblem } from "./webhook.ts";
+import { backupOf, writeFileAtomic } from "./store.ts";
+import { post, webhookUrlProblem } from "./webhook.ts";
 
 const ROUND_INTERVAL_MS = 3000;
 /** Vaults read at the same time in a round. Their settlements still go out one at a time. */
@@ -69,11 +69,6 @@ const WRITES_PER_MINUTE = 20;
 /** A client gets this long to send its headers, and its whole request. */
 const HEADERS_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 15_000;
-/** With nothing new settled here, how often a vault's events are still read for paid invoices to tell the shop about. */
-const HOOK_CATCH_UP_MS = 60_000;
-/** After a failed delivery the wait doubles each time, from the first to the last of these. */
-const HOOK_RETRY_MS = 5000;
-const HOOK_RETRY_MAX_MS = 5 * 60_000;
 /** Vaults are passed over one at a time, so the list's length sets how long a payment can wait. */
 const DEFAULT_MAX_VAULTS = 200;
 /** Room for a webhook request: an address and a signed transaction. */
@@ -100,14 +95,7 @@ interface VaultStatus {
   lastError: string | null;
 }
 
-/** Where a vault's owner asked to be told about paid invoices. */
-export interface StoredWebhook {
-  url: string;
-  /** Signs every delivery. Handed to the owner once, when the webhook is set. */
-  secret: string;
-  /** Id of the last `invoice_paid` event that was delivered. Later ones are still owed. */
-  after: string;
-}
+export type { StoredWebhook } from "./delivery.ts";
 
 interface StoredState {
   secret?: string;
@@ -176,10 +164,9 @@ export function parseState(text: string, max: number): StoredState {
   const kept: Record<string, StoredWebhook> = {};
   const entries = typeof webhooks === "object" && webhooks !== null ? Object.entries(webhooks) : [];
   for (const [id, value] of entries) {
-    if (!watched.includes(id) || typeof value !== "object" || value === null) continue;
-    const { url, secret: signing, after } = value as Record<string, unknown>;
-    if (typeof url !== "string" || typeof signing !== "string" || typeof after !== "string") continue;
-    if (/^\d+-\d+$/.test(after)) kept[id] = { url, secret: signing, after };
+    if (!watched.includes(id)) continue;
+    const hook = parseWebhook(value);
+    if (hook !== null) kept[id] = hook;
   }
   return { secret, vaults: watched, webhooks: kept };
 }
@@ -190,7 +177,8 @@ function loadState(file: string, max: number): StoredState {
     return parseState(readFileSync(file, "utf8"), max);
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
-    throw new Error(`${file} is ${why}. Repair it, or move it away to start with a new key and an empty watch list.`);
+    const backup = existsSync(backupOf(file)) ? ` The file from before its last save is at ${backupOf(file)}.` : "";
+    throw new Error(`${file} is ${why}.${backup} Repair it, or move it away to start with a new key and an empty watch list.`);
   }
 }
 
@@ -290,7 +278,8 @@ export async function startService(
   const stateFile = join(options.stateDir, "service.json");
   const limit = maxVaults(process.env.WAYBILL_MAX_VAULTS);
   const state = loadState(stateFile, limit);
-  const save = () => writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+  // In one step, so a crash mid-save leaves the last whole state and not half a file.
+  const save = () => writeFileAtomic(stateFile, `${JSON.stringify(state, null, 2)}\n`);
 
   const reconciler = await reconcilerKey(chain, state, save, log);
   const feeRecipient = process.env.WAYBILL_FEE_RECIPIENT ?? reconciler.publicKey();
@@ -330,7 +319,7 @@ export async function startService(
     recordings.delete(id);
     served.delete(id);
     savedAt.delete(id);
-    rmSync(join(historyDir, `${id}.json`), { force: true });
+    for (const file of [join(historyDir, `${id}.json`), backupOf(join(historyDir, `${id}.json`))]) rmSync(file, { force: true });
   };
 
   /** Carries one vault's recording on. Never rejects: recording is a convenience, and the next round tries again. */
@@ -345,7 +334,7 @@ export async function startService(
       recordings.set(id, next);
       if (grew || held === null) served.set(id, JSON.stringify(next));
       if (grew || held === null || Date.now() - (savedAt.get(id) ?? 0) > RECORD_SAVE_MS) {
-        writeFileSync(join(historyDir, `${id}.json`), `${JSON.stringify(next)}\n`);
+        writeFileAtomic(join(historyDir, `${id}.json`), `${JSON.stringify(next)}\n`, 0o644);
         savedAt.set(id, Date.now());
       }
       if (held === null) log(`${id.slice(0, 8)}… recording started: ${next.own.length} vault events, ${next.transfers.length} transfers in`);
@@ -391,18 +380,24 @@ export async function startService(
   if (allowLocal) log("Webhooks may go to local addresses: development only.");
   // One-time values an owner signs into a webhook request. Handing one out stores nothing.
   const nonces = new Nonces(NONCE_LIFETIME_MS);
-  // Per vault with a webhook: how many deliveries failed in a row, and when to look again.
-  const hookHealth = new Map<string, { failures: number; nextAt: number }>();
+  // Who is owed which paid event, and how the tries are going. See `delivery.ts`.
+  const deliveries = new Deliveries(state.webhooks, {
+    ownEvents: (id, fromLedger) => fetchEvents(chain.server, [emittedBy(id)], fromLedger),
+    invoice: (id, invoiceId) => new Vault(chain, id).invoice(invoiceId),
+    post: (url, headers, body) => post(url, headers, body, allowLocal),
+    // For ledgers the RPC has dropped. The engine sends a recorded event only
+    // if the vault itself still says the invoice is paid.
+    recorded: (id) => {
+      const recording = recordings.get(id);
+      return recording === undefined ? null : { ranges: recording.ranges, own: recordedEvents(recording).own };
+    },
+    now: Date.now,
+    save,
+    log,
+  });
 
   function challenge(id: string): [number, unknown] {
     return [200, { nonce: nonces.issue(id) }];
-  }
-
-  function hookStatus(id: string) {
-    const hook = state.webhooks[id];
-    if (hook === undefined) return { set: false, host: null, failing: false };
-    // Only the host: the full address is the shop's business, and this answer is public.
-    return { set: true, host: new URL(hook.url).host, failing: (hookHealth.get(id)?.failures ?? 0) > 0 };
   }
 
   /**
@@ -428,7 +423,7 @@ export async function startService(
     // Only now: a request someone else made up must not use up the owner's value.
     nonces.spend(nonce);
 
-    hookHealth.delete(id);
+    deliveries.forget(id);
     if (url === null) {
       delete state.webhooks[id];
       save();
@@ -440,57 +435,13 @@ export async function startService(
     const latest = (await chain.server.getLatestLedger()).sequence;
     const endOfLatest = positionKey({ toid: (BigInt(latest + 1) << 32n) - 1n, event: 0xffff_ffff });
     const secret = randomBytes(32).toString("hex");
-    state.webhooks[id] = { url, secret, after: state.webhooks[id]?.after ?? endOfLatest };
+    // What the old webhook was still owed stays owed: its checkpoint, the
+    // events set aside, and any gap on record carry over.
+    const old = state.webhooks[id];
+    state.webhooks[id] = { ...old, url, secret, after: old?.after ?? endOfLatest };
     save();
     log(`${id.slice(0, 8)}… webhook set to ${new URL(url).host}`);
     return [200, { set: true, secret }];
-  }
-
-  /**
-   * Tells a vault's shop about every invoice paid since the last one it was
-   * told about, oldest first. What is owed is read from the vault's own
-   * events, so a payment settled while this service or the shop was down is
-   * still delivered, as long as the RPC serves its event.
-   *
-   * A delivery counts once the shop answers 2xx. Until then the same event is
-   * sent again, later each time, and nothing after it is sent.
-   */
-  async function deliver(id: string, paidJustNow: boolean) {
-    const hook = state.webhooks[id];
-    if (hook === undefined) return;
-    const health = hookHealth.get(id) ?? { failures: 0, nextAt: 0 };
-    if (Date.now() < health.nextAt && !(paidJustNow && health.failures === 0)) return;
-    try {
-      let after = parseEventId(hook.after);
-      const own = await fetchEvents(chain.server, [emittedBy(id)], ledgerOf(after));
-      for (const event of own.events) {
-        const [name, invoiceId] = event.topics;
-        if (name !== "invoice_paid" || typeof invoiceId !== "bigint") continue;
-        if (comparePositions(parseEventId(event.id), after) <= 0) continue;
-        const invoice = await new Vault(chain, id).invoice(invoiceId);
-        const payload = invoice === null ? null : paidEvent(id, event, invoice);
-        if (payload !== null) {
-          const text = JSON.stringify(payload);
-          const headers = {
-            "Content-Type": "application/json",
-            "User-Agent": "Waybill-Webhook/1",
-            "Waybill-Signature": signatureHeader(hook.secret, Math.floor(Date.now() / 1000), text),
-          };
-          const status = await post(hook.url, headers, text, allowLocal);
-          if (status < 200 || status >= 300) throw new Error(`the shop's server answered ${status}`);
-          log(`${id.slice(0, 8)}… told the shop that invoice ${payload.invoice} is paid`);
-        }
-        hook.after = event.id;
-        after = parseEventId(event.id);
-        save();
-      }
-      hookHealth.set(id, { failures: 0, nextAt: Date.now() + HOOK_CATCH_UP_MS });
-    } catch (error) {
-      const failures = health.failures + 1;
-      const wait = Math.min(HOOK_RETRY_MS * 2 ** (failures - 1), HOOK_RETRY_MAX_MS);
-      hookHealth.set(id, { failures, nextAt: Date.now() + wait });
-      if (failures === 1) log(`${id.slice(0, 8)}… webhook not delivered (${error instanceof Error ? error.message : String(error)}); trying again`);
-    }
   }
 
   const trustProxy = options.trustProxy ?? process.env.WAYBILL_TRUST_PROXY === "1";
@@ -527,7 +478,7 @@ export async function startService(
           const [status, result] = challenge(id);
           return send(response, status, result);
         }
-        if (request.method === "GET") return send(response, 200, hookStatus(id));
+        if (request.method === "GET") return send(response, 200, deliveries.status(id));
         if (request.method === "PUT") {
           const [status, result] = await setWebhook(id, (await readJson(request)) as Record<string, unknown>);
           return send(response, status, result);
@@ -599,7 +550,7 @@ export async function startService(
       }
       status.lastPassAt = Date.now();
       status.lastError = null;
-      await deliver(
+      await deliveries.deliver(
         id,
         report.outcomes.some((outcome) => outcome.kind === "settled" && outcome.status === "Paid"),
       );
@@ -614,7 +565,7 @@ export async function startService(
         carried.delete(id);
         forgetRecording(id);
         delete state.webhooks[id];
-        hookHealth.delete(id);
+        deliveries.forget(id);
         save();
         log(`${id.slice(0, 8)}… names another reconciler now; no longer watching it`);
         return;

@@ -17,16 +17,20 @@ TypeScript reconciler that reports incoming payments to it. See
 - `history/` — recordings of the example vaults, by vault id, made with
   `npm run record`; the service serves them, and tests read one as a fixture
 - `packages/reconciler/src/` — `decide.ts` (settle or skip, pure),
-  `reconcile.ts` (one pass), `verify.ts` (audit), `report.ts`, `cli.ts`
+  `reconcile.ts` (one pass), `verify.ts` (audit), `report.ts`, `cli.ts`,
+  `delivery.ts` (which paid events a webhook is owed, and the tries),
+  `store.ts` (state files written as a whole, read strictly)
 - `packages/*/test/` — unit tests for the pure parts (`node:test` through `tsx`)
 - `packages/reconciler/src/service.ts` — the reconciler as a service: watches
   many vaults, answers `/api/info` and `/api/vaults`, sends webhooks
 - `packages/reconciler/src/guard.ts` — per-client rate limit and the signed,
   stateless webhook nonces
 - `packages/shop/src/` — the demo shop's server: `orders.ts` (catalogue,
-  orders, the checks on a webhook; pure), `goods.ts` (the files it sells),
-  `shop.ts` (HTTP), `setup.ts` (its vault, checkout key and webhook, made
-  once), `serve.ts` (`npm run shop`, `npm run shop:setup`)
+  the books of orders and held events, the checks on a webhook; pure),
+  `goods.ts` (the files it sells), `shop.ts` (HTTP, and the one place that
+  writes the books), `setup.ts` (its vault, checkout key and webhook, made
+  once), `serve.ts` (`npm run shop`, `npm run shop:setup`), `sim.ts` (a
+  vault made of fixtures, for tests and the replay)
 - `deploy/` — nginx config, systemd units and the server guide; the headers in
   `nginx.conf` are the ones the site was checked with
 - `packages/reconciler/src/webhook.ts` — what a webhook may be sent to, its
@@ -53,6 +57,7 @@ TypeScript reconciler that reports incoming payments to it. See
   copy), `config.ts`, `docs-content.ts` (the guide's prose), `strkey.ts`
 - `web/hooks/` — `language.tsx` (EN/ID context), `poll.ts`, `ask.ts`
 - `scripts/demo.ts` — the whole flow on testnet in one command
+- `scripts/recovery.ts` — a receiver outage replayed locally, no network
 - `scripts/dev.ts` — web app plus reconciler service plus demo shop
 
 ## Quick check
@@ -161,6 +166,13 @@ vault is a payment.
   vault is the vault's cursor. The service keeps its key, its vault list, and
   per webhook the address, the signing secret and the last event delivered;
   what a webhook still owes is read from the vault's events, never queued.
+  The two exceptions are written beside that checkpoint, in the same save
+  that moves it: a paid event that could not be read (`parked`), and a
+  stretch of ledgers nothing could show (`gap`). See `delivery.ts`.
+- The checkpoint of a webhook moves only on a 2xx, or in the save that sets
+  an unreadable event aside. Never move it past an event that was neither
+  delivered nor written down, and never send an event for an invoice the
+  vault does not show as paid (`paidEvent` checks).
   Between passes the service holds the transfers it read after each vault's
   cursor in memory (`Carry` in `reconcile.ts`), so a pass reads only new
   ledgers. That is a cache of what the network says: it is never written to
@@ -169,12 +181,28 @@ vault is a payment.
   through one queue (`inTurn`): they are all signed by the same account.
 - A recording is for readers, never for a decision: no pass of the
   reconciler reads one, and nothing is settled because a recording says so.
+  Delivery reads the service's own recording for ledgers the RPC has
+  dropped, only when the recording covers every one of them, and what it
+  finds there is sent only if the vault still says the invoice is paid.
   Whoever reads one believes only the RPC for the ledgers the RPC serves
   (see `snapshot` in `verify.ts` and `History.refresh`), and says so when a
   result rests on recorded events alone. `parseRecording` checks every
   field, because a recording comes from a file or a server.
 - `fetchEvents` reads a long range several windows at a time. Keep the
   windows from overlapping, or events are found twice.
+- State files (`service.json`, the shop's orders and inbox, recordings) go
+  through `store.ts`: written as a whole with the old file kept as `.bak`,
+  and a file that does not read stops the start. Do not add a fallback to
+  an empty state.
+- The shop answers a webhook 2xx only after the change is on disk. Change
+  the books through `commit` in `shop.ts` (copy, write, then swap); do not
+  mutate them and save afterwards. An order's right to its file is its one
+  `fulfilledAt`; do not add a second place that grants one.
+- The shop's orders file stays a bare list of orders, which the version
+  before it also reads. New kinds of record go in a file of their own.
+- A test of recovery reads the state back through a new server or engine,
+  not through the object that wrote it, and moves a clock instead of
+  sleeping.
 - The demo shop ships on a verified webhook and on nothing else. It never
   reads the chain to decide that an order is paid, and the shop page never
   tells it so. Its server reads `shop.json` only; the vault owner's key in

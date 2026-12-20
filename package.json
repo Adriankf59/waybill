@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "tsx scripts/dev.ts",
     "demo": "tsx scripts/demo.ts",
+    "demo:recovery": "tsx scripts/recovery.ts",
     "build": "next build web",
     "service": "tsx packages/reconciler/src/serve.ts",
     "shop": "tsx packages/shop/src/serve.ts",

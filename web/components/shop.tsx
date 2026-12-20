@@ -312,6 +312,11 @@ function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) 
     setForging(false);
   };
 
+  // Where the order stands at the shop, from the shop's own record. A server
+  // from before these fields existed sends none; then it is read off the rest.
+  const state = order.state ?? (order.fulfilledAt !== null ? "fulfilled" : "pending");
+  const paidOver = order.paid != null && BigInt(order.paid.received) > BigInt(order.paid.asked) ? order.paid : null;
+
   const file = downloadUrl(order);
   const chip = paid ? (
     <StatusChip kind="paid" label={t("status.paid")} />
@@ -437,6 +442,30 @@ function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) 
                 </li>
               ))}
             </ol>
+            <dl className="facts facts--shop">
+              <div>
+                <dt>{t("shop.state")}</dt>
+                <dd>{t(`shop.state.${state}`)}</dd>
+              </div>
+              <div>
+                <dt>{t("shop.deliveries")}</dt>
+                <dd className="mono">{order.attempts ?? order.delivery?.times ?? 0}</dd>
+              </div>
+              <div>
+                <dt>{t("shop.entitlements")}</dt>
+                <dd className="mono">{order.entitlements ?? (order.fulfilledAt !== null ? 1 : 0)}</dd>
+              </div>
+            </dl>
+            {state === "retrying" ? <Message kind="warn" className="panel__note" title={t("shop.retrying")} /> : null}
+            {state === "needs_review" && order.review != null ? (
+              <Message kind="warn" className="panel__note" title={t(`shop.review.${order.review.reason}`)} />
+            ) : null}
+            {paidOver !== null ? (
+              <Message
+                className="panel__note"
+                title={t("shop.paidOver", { received: money(BigInt(paidOver.received)), asked: money(BigInt(paidOver.asked)), asset: code })}
+              />
+            ) : null}
             {file !== null ? (
               <div className="panel__ship">
                 <a className="btn btn--blue" href={file} download>

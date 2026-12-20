@@ -33,8 +33,10 @@ function signedByWaybill(header: string | undefined, body: string): boolean {
 }
 
 // The same event can arrive more than once: a delivery is repeated until this
-// server answers 2xx. Its `id` never changes, so remember what was handled.
-// A real shop keeps this in its database, next to the order.
+// server answers 2xx, and a timeout on the way back repeats one this server
+// already took. Its `id` never changes, so remember what was handled.
+// A real shop keeps this in its database, next to the order, and answers 2xx
+// only once it is written there: `packages/shop/` shows one way to do that.
 const handled = new Set<string>();
 
 const server = createServer(async (request, response) => {
@@ -48,11 +50,14 @@ const server = createServer(async (request, response) => {
     return response.writeHead(401).end();
   }
 
-  const event = JSON.parse(body) as { id: string; type: string; invoice: string; amount: string; asset: string; tx: string };
+  const event = JSON.parse(body) as { id: string; type: string; invoice: string; amount: string; net: string; fee: string; asset: string; tx: string };
   if (event.type === "invoice.paid" && !handled.has(event.id)) {
     handled.add(event.id);
     // Paid means the money is already at the payout address. Ship the order.
-    console.log(`Invoice ${event.invoice} is paid: ${event.amount} units of ${event.asset} (tx ${event.tx})`);
+    // `amount` is what the invoice asked for; what was released is net + fee,
+    // which is more when the payer sent too much.
+    const released = BigInt(event.net) + BigInt(event.fee);
+    console.log(`Invoice ${event.invoice} is paid: asked ${event.amount}, released ${released} units of ${event.asset} (tx ${event.tx})`);
   }
   // Answer 2xx only once the event is safely handled; anything else is sent again.
   response.writeHead(204).end();

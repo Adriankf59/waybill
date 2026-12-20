@@ -150,27 +150,91 @@ export function applyPaid(
   return "fulfilled";
 }
 
-/** The shop's orders, newest last. Past `max` the oldest are forgotten, so the file on disk stays small. */
-export class Orders {
+/**
+ * Why a verified event did not ship an order.
+ * - `no-order`: the shop has no order for that invoice (yet). It waits, and
+ *   ships the order if one for that invoice turns up.
+ * - `other-vault`, `other-asset`, `other-amount`: the event does not name
+ *   what the shop asked for. Nothing is released, and it stays for review.
+ */
+export type ReviewReason = "no-order" | "other-vault" | "other-asset" | "other-amount";
+
+/**
+ * A verified event that could not be applied when it came. Kept on disk, so
+ * that an answer of 2xx to the sender is never the only trace of it.
+ */
+export interface InboxEntry {
+  /** Network, vault and event id: the same id from another vault or network is another event. */
+  key: string;
+  /** `waiting` for an order to match it; `review` when it contradicts the order it names. */
+  status: "waiting" | "review";
+  reason: ReviewReason;
+  event: PaidEvent;
+  /** The header and the body as they arrived, for the order's record once it is matched. */
+  signature: string;
+  body: string;
+  firstAt: string;
+  lastAt: string;
+  /** How often this event arrived. */
+  times: number;
+}
+
+export const eventKey = (network: string, vault: string, eventId: string) => `${network}|${vault}|${eventId}`;
+
+export interface BookLimits {
+  /** Unpaid orders past their grace that are still kept. More than this, and the oldest of them go. */
+  keepClosed: number;
+  /** How long after its invoice expired an unpaid order is kept whatever the count: a payment made in time can be reported late. */
+  graceMs: number;
+  /** Orders at most. Past this no new order is taken, because none of the ones held may be dropped. */
+  maxOrders: number;
+  /** Events held for a match or for review at most. Past this an event is refused, so the sender keeps it. */
+  maxInbox: number;
+}
+
+/** The RPC serves a week of events, so that is how late a paid event can still be delivered; a day more for slack. */
+export const LIMITS: BookLimits = { keepClosed: 300, graceMs: 8 * 86_400_000, maxOrders: 5000, maxInbox: 500 };
+
+/** The book cannot take what it was given without dropping something it must keep. */
+export class BookFull extends Error {}
+
+/** What a verified event did: shipped an order, repeated one already shipped, or was kept for a match or for review. */
+export interface Taken {
+  outcome: "fulfilled" | "repeat" | "waiting" | "review";
+  reason?: ReviewReason;
+  order?: Order;
+}
+
+/**
+ * The shop's books: its orders, newest last, and the events it could not
+ * apply. An order is shipped at most once by construction: its entitlement
+ * is the one `fulfilledAt` it carries, set by the first event that matches
+ * it and never by a second.
+ *
+ * Nothing here touches a disk. The server changes a copy (`clone`), writes
+ * the copy, and only then takes it as the truth.
+ */
+export class Book {
   private readonly byId = new Map<string, Order>();
   private readonly idByInvoice = new Map<string, string>();
+  private readonly inbox = new Map<string, InboxEntry>();
 
   constructor(
-    private readonly max: number,
-    initial: Order[] = [],
+    readonly shop: { network: string; vault: string },
+    orders: Order[] = [],
+    inbox: InboxEntry[] = [],
+    readonly limits: BookLimits = LIMITS,
   ) {
-    for (const order of initial) this.add(order);
+    for (const order of orders) {
+      this.byId.set(order.id, order);
+      this.idByInvoice.set(order.invoice, order.id);
+    }
+    for (const entry of inbox) this.inbox.set(entry.key, entry);
   }
 
-  add(order: Order) {
-    this.byId.set(order.id, order);
-    this.idByInvoice.set(order.invoice, order.id);
-    while (this.byId.size > this.max) {
-      const oldest = this.byId.values().next().value;
-      if (oldest === undefined) break;
-      this.byId.delete(oldest.id);
-      this.idByInvoice.delete(oldest.invoice);
-    }
+  /** A copy that shares nothing with this book. */
+  clone(): Book {
+    return new Book(this.shop, structuredClone(this.list()), structuredClone(this.entries()), this.limits);
   }
 
   get(id: string): Order | undefined {
@@ -184,6 +248,100 @@ export class Orders {
 
   list(): Order[] {
     return [...this.byId.values()];
+  }
+
+  entries(): InboxEntry[] {
+    return [...this.inbox.values()];
+  }
+
+  /** The event that contradicts this order, if there is one. */
+  reviewOf(order: Order): InboxEntry | undefined {
+    return this.entries().find((entry) => entry.status === "review" && entry.event.vault === this.shop.vault && entry.event.invoice === order.invoice);
+  }
+
+  /**
+   * Forgets unpaid orders nobody can pay any more, oldest first, once there
+   * are more of them than `keepClosed`. A paid order is never forgotten, and
+   * neither is an unpaid one still inside its grace: its payment may have
+   * been made in time and be reported late.
+   */
+  prune(now: number) {
+    const expendable = this.list().filter((order) => order.fulfilledAt === null && Date.parse(order.expiresAt) + this.limits.graceMs < now);
+    for (const order of expendable.slice(0, Math.max(0, expendable.length - this.limits.keepClosed))) {
+      this.byId.delete(order.id);
+      this.idByInvoice.delete(order.invoice);
+    }
+  }
+
+  /** Whether a new order would not fit. */
+  full(now: number): boolean {
+    this.prune(now);
+    return this.byId.size >= this.limits.maxOrders;
+  }
+
+  /** Adds an order. An event that was waiting for its invoice is applied at once. */
+  add(order: Order, now: number): Taken | null {
+    if (this.full(now)) throw new BookFull("the order book is full");
+    this.byId.set(order.id, order);
+    this.idByInvoice.set(order.invoice, order.id);
+    return this.match(order, new Date(now).toISOString());
+  }
+
+  /** Applies every waiting event whose order is there. For after the two files were read. */
+  settle(nowIso: string) {
+    for (const order of this.list()) this.match(order, nowIso);
+  }
+
+  private match(order: Order, nowIso: string): Taken | null {
+    let taken: Taken | null = null;
+    for (const entry of this.entries()) {
+      if (entry.status !== "waiting" || entry.event.vault !== this.shop.vault || entry.event.invoice !== order.invoice) continue;
+      // Already applied, and only the removal from the inbox was lost.
+      if (order.delivery?.eventId === entry.event.id) {
+        this.inbox.delete(entry.key);
+        continue;
+      }
+      taken = this.take(entry.event, { at: nowIso, signature: entry.signature, body: entry.body });
+      if (taken.outcome === "fulfilled" && order.delivery !== null) {
+        order.delivery.receivedAt = entry.firstAt;
+        order.delivery.times = entry.times;
+      }
+    }
+    return taken;
+  }
+
+  /**
+   * Takes an event whose signature and shape were checked. It ships the
+   * order it matches, counts as a repeat when that order is shipped already,
+   * and is otherwise kept: waiting for an order, or for review.
+   */
+  take(event: PaidEvent, received: { at: string; signature: string; body: string }): Taken {
+    const order = event.vault === this.shop.vault ? this.byInvoice(event.invoice) : undefined;
+    let reason: ReviewReason | null = null;
+    if (event.vault !== this.shop.vault) reason = "other-vault";
+    else if (order === undefined) reason = "no-order";
+    else if (order.asset !== event.asset) reason = "other-asset";
+    else if (order.amount !== event.amount) reason = "other-amount";
+
+    const key = eventKey(this.shop.network, event.vault, event.id);
+    if (reason === null) {
+      const outcome = applyPaid(order, this.shop.vault, event, received);
+      this.inbox.delete(key);
+      return { outcome: outcome === "fulfilled" ? "fulfilled" : "repeat", order };
+    }
+
+    const status = reason === "no-order" ? "waiting" : "review";
+    const held = this.inbox.get(key);
+    if (held !== undefined) {
+      held.times += 1;
+      held.lastAt = received.at;
+      held.status = status;
+      held.reason = reason;
+    } else {
+      if (this.inbox.size >= this.limits.maxInbox) throw new BookFull("too many events are waiting already");
+      this.inbox.set(key, { key, status, reason, event, signature: received.signature, body: received.body, firstAt: received.at, lastAt: received.at, times: 1 });
+    }
+    return { outcome: status, reason, order };
   }
 }
 
@@ -235,6 +393,17 @@ export function parseOrders(text: string): Order[] {
   return orders;
 }
 
+/**
+ * Where an order stands, as the shop's server knows it.
+ * - `pending`: no payment reported yet;
+ * - `retrying`: a valid event came, but the server could not store it and
+ *   answered so; the sender will bring it again;
+ * - `fulfilled`: paid, and the file is released;
+ * - `needs_review`: an event names this order's invoice but not what was
+ *   asked for; nothing is released.
+ */
+export type OrderState = "pending" | "retrying" | "fulfilled" | "needs_review";
+
 /** What the buyer's browser is told about an order. */
 export interface OrderView extends Order {
   vault: string;
@@ -242,17 +411,102 @@ export interface OrderView extends Order {
   payLink: string;
   /** Path of the file, once the order is paid for. */
   download: string | null;
+  state: OrderState;
+  /** How many rights to the file this order has: none, or the one a paid order gets. Never more. */
+  entitlements: 0 | 1;
+  /** How often an event about this order reached the server, repeats and failed tries included. */
+  attempts: number;
+  /** Why the order waits for a person, when it does. */
+  review: { reason: ReviewReason; at: string } | null;
+  /**
+   * What the event that paid for it said, in the asset's smallest unit:
+   * what the invoice asked, and what was really released (`net` to the
+   * payout address plus `fee`). `received` is more than `asked` when the
+   * payer sent too much.
+   */
+  paid: { asked: string; received: string; net: string; fee: string } | null;
 }
 
-export function orderView(order: Order, vault: string, site: string): OrderView {
+/** What is known about an order beyond its own record. */
+export interface OrderExtras {
+  review?: InboxEntry;
+  /** Tries the server could not store, since it started. */
+  failed?: number;
+}
+
+export function orderView(order: Order, vault: string, site: string, extras: OrderExtras = {}): OrderView {
   const payLink = new URL("/pay/", site);
   payLink.searchParams.set("vault", vault);
   payLink.searchParams.set("id", order.invoice);
   payLink.searchParams.set("d", Buffer.from(order.details).toString("base64url"));
+  const failed = extras.failed ?? 0;
+  const review = order.fulfilledAt === null ? extras.review : undefined;
+  const event = order.delivery === null ? null : readPaidEvent(order.delivery.body);
   return {
     ...order,
     vault,
     payLink: payLink.toString(),
     download: order.fulfilledAt === null ? null : `/shop-api/orders/${order.id}/download`,
+    state: order.fulfilledAt !== null ? "fulfilled" : review !== undefined ? "needs_review" : failed > 0 ? "retrying" : "pending",
+    entitlements: order.fulfilledAt === null ? 0 : 1,
+    attempts: (order.delivery?.times ?? 0) + (review?.times ?? 0) + failed,
+    review: review === undefined ? null : { reason: review.reason, at: review.lastAt },
+    paid:
+      event === null
+        ? null
+        : { asked: event.amount, received: (BigInt(event.net) + BigInt(event.fee)).toString(), net: event.net, fee: event.fee },
   };
 }
+
+/* ------------------------------------------------------------------ files */
+
+/**
+ * The orders file's text as orders. Unlike `parseOrders` it throws on
+ * anything that is not a whole list of whole orders: the server must not
+ * start with fewer orders than the file holds.
+ */
+export function readOrders(text: string): Order[] {
+  const raw: unknown = JSON.parse(text);
+  if (!Array.isArray(raw)) throw new Error("it is not a list of orders");
+  const orders = parseOrders(text);
+  if (orders.length !== raw.length) throw new Error(`${raw.length - orders.length} of its ${raw.length} orders cannot be read`);
+  return orders;
+}
+
+export const ordersText = (orders: Order[]) => `${JSON.stringify(orders)}\n`;
+
+/** The inbox file's text as entries. Throws on anything else. */
+export function readInbox(text: string): InboxEntry[] {
+  const raw = JSON.parse(text) as { v?: unknown; entries?: unknown };
+  if (typeof raw !== "object" || raw === null || raw.v !== 1 || !Array.isArray(raw.entries)) throw new Error("it is not an inbox");
+  return raw.entries.map((item: unknown, index: number) => {
+    const entry = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+    const event = typeof entry.body === "string" ? readPaidEvent(entry.body) : null;
+    const reasons: ReviewReason[] = ["no-order", "other-vault", "other-asset", "other-amount"];
+    if (
+      event === null ||
+      typeof entry.key !== "string" ||
+      (entry.status !== "waiting" && entry.status !== "review") ||
+      !reasons.includes(entry.reason as ReviewReason) ||
+      typeof entry.signature !== "string" ||
+      !isIsoDate(entry.firstAt) ||
+      !isIsoDate(entry.lastAt)
+    ) {
+      throw new Error(`entry ${index + 1} cannot be read`);
+    }
+    return {
+      key: entry.key,
+      status: entry.status,
+      reason: entry.reason as ReviewReason,
+      // Read again from the body that was signed, not from a copy beside it.
+      event,
+      signature: entry.signature,
+      body: entry.body as string,
+      firstAt: entry.firstAt,
+      lastAt: entry.lastAt,
+      times: typeof entry.times === "number" && entry.times >= 1 ? Math.floor(entry.times) : 1,
+    };
+  });
+}
+
+export const inboxText = (entries: InboxEntry[]) => `${JSON.stringify({ v: 1, entries })}\n`;

@@ -1,0 +1,581 @@
+// Payment recovery, end to end and on one machine: a vault made of fixtures
+// (`SimLedger`), the real delivery engine, the real shop server on a local
+// port with its state in a temporary folder, and a clock the test moves by
+// hand. No network, no key that holds anything, no sleeping.
+//
+// "Restart" means a new server (or a new engine) that knows only what the
+// old one wrote to disk. Each scenario of the stage-1 matrix is named by its
+// id, R01 to R15.
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { Keypair, Networks } from "@stellar/stellar-sdk";
+
+import { Deliveries, HOOK_RETRY_MS, parseWebhook, type StoredWebhook } from "../../reconciler/src/delivery.ts";
+import { backupOf, writeFileAtomic } from "../../reconciler/src/store.ts";
+import { signatureHeader, type PaidEvent } from "../../reconciler/src/webhook.ts";
+import type { LedgerRange, RawEvent } from "../../sdk/src/index.ts";
+import { type Order, type OrderView, PRODUCTS, readInbox, readOrders } from "../src/orders.ts";
+import type { ShopKeys } from "../src/setup.ts";
+import { startShop, type Issue } from "../src/shop.ts";
+import { SimLedger } from "../src/sim.ts";
+
+const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
+const OTHER_VAULT = "CCCJ3XA6AOOBRZY6DAZAFAOF3G4RTD5PKXIDSK7HOJTWQXMWSAGL62NU";
+const XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+const USDC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+const SECRET = "a".repeat(64);
+const T0 = Date.UTC(2026, 11, 20, 12, 0, 0);
+/** What the icon set costs in XLM, in stroops. */
+const PRICE = PRODUCTS[0]?.prices.XLM ?? 0n;
+
+type Step = "pass" | "503" | "drop-after";
+
+const listening = (server: Server) =>
+  new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as AddressInfo).port)));
+
+/**
+ * Everything one scenario needs. The sender posts to a small local proxy,
+ * which passes each request on to the shop unless the scenario's plan says
+ * to answer 503 instead, or to pass it on and then hang up without an
+ * answer. The outage is the proxy's alone: no control of the shop is used.
+ */
+async function rig(t: TestContext, options: { issue?: Issue; seed?: Order[]; recorded?: { ranges: LedgerRange[]; own: RawEvent[] } } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "waybill-recovery-"));
+  const clock = { now: T0 };
+  const ledger = new SimLedger(VAULT, () => clock.now);
+  const keys: ShopKeys = { vault: VAULT, invoicerSecret: Keypair.random().secret(), webhookSecret: SECRET, webhookUrl: "http://127.0.0.1/" };
+  const logs: string[] = [];
+  const ordersFile = join(dir, "shop-orders.json");
+  const inboxFile = join(dir, "shop-inbox.json");
+  if (options.seed !== undefined) writeFileSync(ordersFile, JSON.stringify(options.seed));
+
+  const open = () =>
+    startShop({
+      port: 0,
+      stateDir: dir,
+      keys,
+      site: "http://localhost:5173",
+      issue: options.issue ?? (async (invoice) => ledger.issue(invoice)),
+      now: () => clock.now,
+      log: (line) => logs.push(line),
+    });
+  let shop = await open();
+  const shopUrl = () => `http://127.0.0.1:${shop.port}`;
+
+  const plan: Step[] = [];
+  const seen: Step[] = [];
+  const proxy = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const step = plan.shift() ?? "pass";
+    seen.push(step);
+    if (step === "503") return response.writeHead(503).end();
+    const answer = await fetch(`${shopUrl()}/shop-api/webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Waybill-Signature": String(request.headers["waybill-signature"] ?? "") },
+      body,
+    });
+    // The shop has dealt with it. The sender never hears.
+    if (step === "drop-after") return request.socket.destroy();
+    response.writeHead(answer.status).end();
+  });
+  const proxyUrl = `http://127.0.0.1:${await listening(proxy)}/hook`;
+
+  // The sender's own state file, as the service keeps one.
+  const senderFile = join(dir, "sender.json");
+  writeFileAtomic(senderFile, JSON.stringify({ [VAULT]: { url: proxyUrl, secret: SECRET, after: `${(999n << 32n).toString()}-0` } }));
+  const senderLogs: string[] = [];
+  const startSender = () => {
+    const stored = JSON.parse(readFileSync(senderFile, "utf8")) as Record<string, unknown>;
+    const hooks: Record<string, StoredWebhook> = {};
+    for (const [id, value] of Object.entries(stored)) {
+      const hook = parseWebhook(value);
+      assert.ok(hook !== null, "the sender's file reads back");
+      hooks[id] = hook;
+    }
+    const engine = new Deliveries(hooks, {
+      ownEvents: async (_id, fromLedger) => ledger.scan(fromLedger),
+      invoice: async (_id, invoiceId) => ledger.read(invoiceId),
+      post: async (url, headers, body) => (await fetch(url, { method: "POST", headers, body })).status,
+      recorded: () => options.recorded ?? null,
+      now: () => clock.now,
+      save: () => writeFileAtomic(senderFile, JSON.stringify(hooks)),
+      log: (line) => senderLogs.push(line),
+    });
+    return { engine, hooks };
+  };
+  let sender = startSender();
+
+  t.after(async () => {
+    await shop.stop();
+    await new Promise<void>((resolve) => {
+      proxy.close(() => resolve());
+      proxy.closeAllConnections();
+    });
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const json = async <T>(path: string, init?: RequestInit) => {
+    const response = await fetch(`${shopUrl()}${path}`, init);
+    return { status: response.status, body: (response.status === 204 ? null : await response.json()) as T };
+  };
+  return {
+    dir,
+    clock,
+    ledger,
+    logs,
+    senderLogs,
+    plan,
+    seen,
+    ordersFile,
+    inboxFile,
+    get sender() {
+      return sender.engine;
+    },
+    get hook() {
+      return sender.hooks[VAULT] as StoredWebhook;
+    },
+    /** A new shop server that knows only what is on disk. */
+    restartShop: async () => {
+      await shop.stop();
+      shop = await open();
+    },
+    /** A new delivery engine that knows only what is on disk. */
+    restartSender: () => {
+      sender = startSender();
+    },
+    stopShop: () => shop.stop(),
+    openShop: open,
+    /** Places an order over HTTP, as the shop page does. */
+    order: async (product = "icons", currency = "XLM") => {
+      const made = await json<OrderView>("/shop-api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ product, currency }),
+      });
+      assert.equal(made.status, 201);
+      return made.body;
+    },
+    view: async (id: string) => (await json<OrderView>(`/shop-api/orders/${id}`)).body,
+    download: async (id: string) => (await fetch(`${shopUrl()}/shop-api/orders/${id}/download`)).status,
+    /** Posts a body straight to the shop, signed with `secret` at the clock's time unless told otherwise. */
+    post: async (event: Partial<PaidEvent> | string, secret = SECRET, at = clock.now) => {
+      const body = typeof event === "string" ? event : JSON.stringify(event);
+      const response = await fetch(`${shopUrl()}/shop-api/webhook`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Waybill-Signature": signatureHeader(secret, Math.floor(at / 1000), body) },
+        body,
+      });
+      return response.status;
+    },
+    /** One round of the sender, as the service runs one after every pass over the vault. */
+    round: (paidJustNow = false) => sender.engine.deliver(VAULT, paidJustNow),
+    /** What a new process would find on disk. A file that was never written is an empty one. */
+    disk: () => {
+      const stored = <T>(file: string, parse: (text: string) => T[]): T[] => {
+        try {
+          return parse(readFileSync(file, "utf8"));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+          throw error;
+        }
+      };
+      return { orders: stored(ordersFile, readOrders), inbox: stored(inboxFile, readInbox) };
+    },
+  };
+}
+
+/** An event as the service would send it for `order`, with what was asked and nothing more paid. */
+const eventFor = (order: Pick<Order, "invoice" | "asset" | "amount">, overrides: Partial<PaidEvent> = {}): PaidEvent => ({
+  id: `${(2000n << 32n).toString()}-0`,
+  type: "invoice.paid",
+  vault: VAULT,
+  invoice: order.invoice,
+  asset: order.asset,
+  amount: order.amount,
+  net: ((BigInt(order.amount) * 199n) / 200n).toString(),
+  fee: (BigInt(order.amount) / 200n).toString(),
+  payout: "GCPKBQCAVO5JLNSJHUYG2IHHG7NVMZPD3RHTJXP47FBNHKWMUD7H2AM5",
+  ledger: 2000,
+  tx: "cd".repeat(32),
+  paidAt: "2026-12-20T12:00:05Z",
+  ...overrides,
+});
+
+const seeded = (index: number, overrides: Partial<Order> = {}): Order => ({
+  id: index.toString(16).padStart(32, "0"),
+  product: "icons",
+  currency: "XLM",
+  asset: XLM,
+  amount: PRICE.toString(),
+  invoice: String(index),
+  address: `W-${index}`,
+  details: '{"v":1,"merchant":"Waybill Demo Shop","description":"Shipping icon set"}',
+  openTx: "ab".repeat(32),
+  createdAt: new Date(T0 - 60_000).toISOString(),
+  expiresAt: new Date(T0 + 3_600_000).toISOString(),
+  delivery: null,
+  fulfilledAt: null,
+  ...overrides,
+});
+
+test("R01: a payment of exactly what was asked is one settlement, one entitlement and a download", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  assert.deepEqual([order.state, order.entitlements, await world.download(order.id)], ["pending", 0, 402]);
+
+  assert.deepEqual(world.ledger.pay(BigInt(order.invoice), PRICE), { status: "Paid" });
+  await world.round(true);
+
+  const paid = await world.view(order.id);
+  assert.deepEqual([paid.state, paid.entitlements, paid.attempts], ["fulfilled", 1, 1]);
+  assert.equal(await world.download(order.id), 200);
+  assert.deepEqual(paid.paid, { asked: PRICE.toString(), received: PRICE.toString(), net: ((PRICE * 199n) / 200n).toString(), fee: (PRICE / 200n).toString() });
+  const names = world.ledger.all().map((event) => event.topics[0]);
+  assert.deepEqual(names, ["invoice_created", "invoice_settled", "invoice_paid"]);
+
+  // A new process reads the same from disk.
+  await world.restartShop();
+  assert.deepEqual([(await world.view(order.id)).state, world.disk().orders.filter((entry) => entry.fulfilledAt !== null).length], ["fulfilled", 1]);
+});
+
+test("R02: 40% and then 60% of the price give no entitlement before it is paid, and exactly one after", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+
+  assert.deepEqual(world.ledger.pay(BigInt(order.invoice), (PRICE * 40n) / 100n), { status: "Partial" });
+  await world.round(true);
+  world.clock.now += 5 * 60_000;
+  await world.round();
+  assert.deepEqual([(await world.view(order.id)).state, (await world.view(order.id)).entitlements, await world.download(order.id)], ["pending", 0, 402]);
+  assert.equal(world.seen.length, 0, "a part payment is not reported to the shop at all");
+
+  assert.deepEqual(world.ledger.pay(BigInt(order.invoice), (PRICE * 60n) / 100n), { status: "Paid" });
+  await world.round(true);
+  const paid = await world.view(order.id);
+  assert.deepEqual([paid.state, paid.entitlements, paid.attempts], ["fulfilled", 1, 1]);
+  assert.equal(paid.paid?.received, PRICE.toString());
+  assert.equal(world.disk().orders.filter((entry) => entry.fulfilledAt !== null).length, 1);
+});
+
+test("R03: a receiver that answers 503 twice and then takes the event gets three tries, and the order one entitlement", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  world.ledger.pay(BigInt(order.invoice), PRICE);
+  world.plan.push("503", "503");
+
+  const tries: number[] = [];
+  const watch = async (paidJustNow: boolean) => {
+    const before = world.seen.length;
+    await world.round(paidJustNow);
+    if (world.seen.length > before) tries.push(world.clock.now - T0);
+  };
+  await watch(true);
+  assert.equal((await world.view(order.id)).state, "pending");
+  // The service looks every three seconds. Only the rounds the backoff allows send anything.
+  for (let step = 0; step < 6; step++) {
+    world.clock.now += 3000;
+    await watch(false);
+  }
+  assert.deepEqual(tries, [0, 6000, 18_000]);
+  assert.deepEqual(world.seen, ["503", "503", "pass"]);
+  const paid = await world.view(order.id);
+  assert.deepEqual([paid.state, paid.entitlements, paid.attempts], ["fulfilled", 1, 1], "the shop saw it once: the two 503s never reached it");
+});
+
+test("R04: a timeout after the receiver stored the event is tried again and acknowledged, without a second entitlement", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  world.ledger.pay(BigInt(order.invoice), PRICE);
+  world.plan.push("drop-after");
+
+  await world.round(true);
+  const first = await world.view(order.id);
+  assert.equal(first.state, "fulfilled", "the shop has it");
+  assert.equal(world.sender.status(VAULT).failing, true, "the sender does not know that");
+
+  world.clock.now += HOOK_RETRY_MS;
+  await world.round();
+  assert.equal(world.sender.status(VAULT).failing, false);
+  const second = await world.view(order.id);
+  assert.deepEqual([second.entitlements, second.attempts, second.fulfilledAt], [1, 2, first.fulfilledAt], "a repeat is counted and changes nothing else");
+  await world.restartShop();
+  assert.equal(world.disk().orders.filter((entry) => entry.fulfilledAt !== null).length, 1);
+});
+
+test("R05: sender and receiver both restart in the middle, and the work carries on from disk", async (t) => {
+  const world = await rig(t);
+  const first = await world.order("icons");
+  const second = await world.order("label");
+  world.ledger.pay(BigInt(first.invoice), PRICE);
+  await world.round(true);
+  assert.equal((await world.view(first.id)).state, "fulfilled");
+
+  world.ledger.pay(BigInt(second.invoice), BigInt(second.amount));
+  world.plan.push("503");
+  await world.round(true); // the second order's event is on its way and not acknowledged
+
+  await world.restartShop();
+  world.restartSender();
+  await world.round();
+
+  const views = [await world.view(first.id), await world.view(second.id)];
+  assert.deepEqual(views.map((view) => [view.state, view.entitlements, view.attempts]), [
+    ["fulfilled", 1, 1],
+    ["fulfilled", 1, 1],
+  ]);
+  assert.equal(world.seen.filter((step) => step === "pass").length, 2, "neither event was sent to the shop twice");
+  assert.deepEqual(world.disk().orders.map((entry) => entry.fulfilledAt !== null), [true, true]);
+});
+
+test("R06: an invoice the node cannot find for a moment holds its event back, and the event goes out when it can", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  world.ledger.pay(BigInt(order.invoice), PRICE);
+  world.ledger.hidden.add(BigInt(order.invoice));
+
+  await world.round(true);
+  assert.equal(world.seen.length, 0);
+  assert.equal((await world.view(order.id)).state, "pending");
+
+  world.ledger.hidden.clear();
+  world.clock.now += HOOK_RETRY_MS;
+  await world.round();
+  assert.deepEqual([(await world.view(order.id)).state, world.seen.length], ["fulfilled", 1]);
+});
+
+test("R07: a valid event that comes before its order is kept, and ships the order once the order is there", async (t) => {
+  // The invoice is opened and paid before the shop has written the order down.
+  let opened: Awaited<ReturnType<Issue>> | null = null;
+  const world = await rig(t, { issue: async () => opened as Awaited<ReturnType<Issue>> });
+  opened = world.ledger.issue({ asset: XLM, amount: PRICE });
+  world.ledger.pay(opened.invoiceId, PRICE);
+
+  await world.round(true);
+  assert.equal(world.sender.status(VAULT).failing, false, "the shop took it: it is on disk there");
+  await world.restartShop();
+  assert.deepEqual(world.disk().inbox.map((entry) => [entry.status, entry.reason, entry.event.invoice]), [["waiting", "no-order", "1"]]);
+
+  const order = await world.order();
+  assert.deepEqual([order.invoice, order.state, order.entitlements], ["1", "fulfilled", 1]);
+  assert.equal(await world.download(order.id), 200);
+  await world.restartShop();
+  assert.deepEqual([world.disk().inbox.length, (await world.view(order.id)).state], [0, "fulfilled"]);
+});
+
+test("R08: an event that names another amount, asset or vault opens no download, and the reason is on record", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  const cases: [Partial<PaidEvent>, string][] = [
+    [{ id: "1-0", amount: "1" }, "other-amount"],
+    [{ id: "2-0", asset: USDC }, "other-asset"],
+    [{ id: "3-0", vault: OTHER_VAULT }, "other-vault"],
+  ];
+  for (const [change] of cases) assert.equal(await world.post(eventFor(order, change)), 204, "taken: it is on record, and sending it again would change nothing");
+
+  const view = await world.view(order.id);
+  assert.deepEqual([view.state, view.entitlements, view.download, await world.download(order.id)], ["needs_review", 0, null, 402]);
+  assert.ok(view.review !== null && ["other-amount", "other-asset"].includes(view.review.reason));
+
+  await world.restartShop();
+  assert.deepEqual(
+    world.disk().inbox.map((entry) => [entry.status, entry.reason]),
+    cases.map(([, reason]) => ["review", reason]),
+  );
+  assert.equal((await world.view(order.id)).state, "needs_review");
+  // The reason is a word from a fixed list. Nothing of the secret is written with it.
+  assert.equal(readFileSync(world.inboxFile, "utf8").includes(SECRET), false);
+
+  // The right event still ships the order afterwards.
+  assert.equal(await world.post(eventFor(order, { id: "4-0" })), 204);
+  assert.deepEqual([(await world.view(order.id)).state, (await world.view(order.id)).entitlements], ["fulfilled", 1]);
+});
+
+test("R09: ten deliveries of the same event at once leave one entitlement, also after a restart", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  const event = eventFor(order);
+
+  const answers = await Promise.all(Array.from({ length: 10 }, () => world.post(event)));
+  assert.deepEqual(answers, Array<number>(10).fill(204));
+
+  await world.restartShop();
+  const view = await world.view(order.id);
+  assert.deepEqual([view.state, view.entitlements, view.attempts], ["fulfilled", 1, 10]);
+  const onDisk = world.disk().orders;
+  assert.equal(onDisk.length, 1);
+  assert.equal(onDisk[0]?.delivery?.times, 10);
+  assert.equal(await world.download(order.id), 200);
+});
+
+test("R10: when the event cannot be stored there is no acknowledgement and no download, and the retry after that is safe", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  const before = readFileSync(world.ordersFile, "utf8");
+  // The disk refuses: where the new file would be written, a folder is in the way.
+  mkdirSync(`${world.ordersFile}.tmp`);
+
+  assert.equal(await world.post(eventFor(order)), 503);
+  const failed = await world.view(order.id);
+  assert.deepEqual([failed.state, failed.entitlements, failed.download, await world.download(order.id)], ["retrying", 0, null, 402]);
+  assert.equal(readFileSync(world.ordersFile, "utf8"), before, "the file is as it was");
+
+  rmSync(`${world.ordersFile}.tmp`, { recursive: true });
+  assert.equal(await world.post(eventFor(order)), 204);
+  await world.restartShop();
+  const view = await world.view(order.id);
+  assert.deepEqual([view.state, view.entitlements], ["fulfilled", 1]);
+  assert.equal(world.disk().orders.filter((entry) => entry.fulfilledAt !== null).length, 1);
+});
+
+test("R11: past the old limit of 300 orders the first one, still payable, can still be paid and shipped", async (t) => {
+  const many = Array.from({ length: 301 }, (_, index) => seeded(index + 1));
+  const world = await rig(t, { seed: many });
+  const first = many[0] as Order;
+
+  assert.equal((await world.view(first.id)).state, "pending", "it was not dropped when the file was read");
+  assert.equal(await world.post(eventFor(first)), 204);
+  assert.deepEqual([(await world.view(first.id)).state, await world.download(first.id)], ["fulfilled", 200]);
+
+  // The shop still takes orders, and none of the others is gone.
+  world.ledger.issue({ asset: XLM, amount: PRICE }); // keeps the simulated vault's numbers apart from the seeded ones
+  const next = await world.order();
+  assert.equal(next.state, "pending");
+  await world.restartShop();
+  assert.equal(world.disk().orders.length, 302);
+});
+
+test("R12: when the ledgers after the checkpoint are gone, a recording fills them in, or the gap is on record and nothing is called done", async (t) => {
+  // Without a recording.
+  const bare = await rig(t);
+  const lost = await bare.order();
+  bare.ledger.pay(BigInt(lost.invoice), PRICE);
+  bare.ledger.oldest = 5000; // the node has dropped everything so far
+  await bare.round(true);
+  assert.deepEqual(bare.sender.status(VAULT).gap, { from: 999, to: 4999 });
+  assert.deepEqual([(await bare.view(lost.id)).state, (await bare.view(lost.id)).entitlements, await bare.download(lost.id)], ["pending", 0, 402]);
+  bare.restartSender();
+  assert.deepEqual(bare.sender.status(VAULT).gap, { from: 999, to: 4999 }, "the gap is on disk");
+
+  // The way back: with a recording that covers the stretch, the same event is delivered.
+  const recorded = { ranges: [[900, 4999]] as LedgerRange[], own: [] as RawEvent[] };
+  const kept = await rig(t, { recorded });
+  const order = await kept.order();
+  kept.ledger.pay(BigInt(order.invoice), PRICE);
+  recorded.own.push(...kept.ledger.all());
+  kept.ledger.oldest = 5000;
+  await kept.round(true);
+  assert.equal(kept.sender.status(VAULT).gap, null);
+  assert.deepEqual([(await kept.view(order.id)).state, (await kept.view(order.id)).entitlements], ["fulfilled", 1]);
+});
+
+test("R13: the same event id from another vault neither ships this vault's order nor stands in the way of the event that does", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  const id = `${(2000n << 32n).toString()}-0`;
+
+  assert.equal(await world.post(eventFor(order, { id, vault: OTHER_VAULT })), 204);
+  assert.deepEqual([(await world.view(order.id)).state, await world.download(order.id)], ["pending", 402]);
+
+  assert.equal(await world.post(eventFor(order, { id })), 204);
+  assert.deepEqual([(await world.view(order.id)).state, (await world.view(order.id)).entitlements], ["fulfilled", 1]);
+  await world.restartShop();
+  const inbox = world.disk().inbox;
+  assert.deepEqual(inbox.map((entry) => [entry.reason, entry.key]), [["other-vault", `${Networks.TESTNET}|${OTHER_VAULT}|${id}`]]);
+});
+
+test("R14: cancel, expiry, refund and overpayment keep the contract's rules, and the shop follows them", async (t) => {
+  const world = await rig(t);
+  const paidOver = await world.order("icons");
+  const cancelled = await world.order("label");
+  const expired = await world.order("stamp");
+  const refunded = await world.order("icons");
+
+  // Paid over: the vault releases all of it, and the order ships. What was asked and what was paid are told apart.
+  assert.deepEqual(world.ledger.pay(BigInt(paidOver.invoice), (PRICE * 125n) / 100n), { status: "Paid" });
+  // Cancelled: a transfer after that is not counted.
+  world.ledger.cancel(BigInt(cancelled.invoice));
+  assert.deepEqual(world.ledger.pay(BigInt(cancelled.invoice), BigInt(cancelled.amount)), { skipped: "invoice closed" });
+  // Refunded after a part payment: closed, and a later transfer is not counted either.
+  world.ledger.pay(BigInt(refunded.invoice), PRICE / 2n);
+  world.ledger.refund(BigInt(refunded.invoice), PRICE / 2n);
+  assert.deepEqual(world.ledger.pay(BigInt(refunded.invoice), PRICE), { skipped: "invoice closed" });
+  // Expired: a transfer that comes too late is not counted.
+  world.clock.now += 2 * 3_600_000;
+  assert.deepEqual(world.ledger.pay(BigInt(expired.invoice), BigInt(expired.amount)), { skipped: "invoice expired" });
+
+  await world.round(true);
+  const over = await world.view(paidOver.id);
+  assert.deepEqual([over.state, over.entitlements], ["fulfilled", 1]);
+  assert.deepEqual([over.paid?.asked, over.paid?.received], [PRICE.toString(), ((PRICE * 125n) / 100n).toString()]);
+  assert.equal(BigInt(over.paid?.net ?? 0) + BigInt(over.paid?.fee ?? 0), (PRICE * 125n) / 100n, "net and fee are of what was really paid");
+  for (const order of [cancelled, expired, refunded]) {
+    const view = await world.view(order.id);
+    assert.deepEqual([view.state, view.entitlements, await world.download(order.id)], ["pending", 0, 402], `order for invoice ${order.invoice}`);
+  }
+  assert.equal(world.seen.length, 1, "only the paid invoice was reported");
+});
+
+test("R15: a wrong signature, or one older than five minutes, changes nothing", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  const before = readFileSync(world.ordersFile, "utf8");
+
+  assert.equal(await world.post(eventFor(order), "b".repeat(64)), 401, "another secret");
+  assert.equal(await world.post(eventFor(order), SECRET, world.clock.now - 301_000), 401, "signed more than five minutes ago");
+  assert.equal(await world.post("not json at all", "b".repeat(64)), 401);
+
+  assert.equal(readFileSync(world.ordersFile, "utf8"), before);
+  assert.equal(world.disk().inbox.length, 0);
+  assert.deepEqual([(await world.view(order.id)).state, (await world.view(order.id)).attempts, await world.download(order.id)], ["pending", 0, 402]);
+  // A signed body that is not an event the shop acts on is acknowledged and dropped: sending it again would change nothing.
+  assert.equal(await world.post('{"type":"invoice.refunded"}'), 204);
+  assert.equal(readFileSync(world.ordersFile, "utf8"), before);
+});
+
+test("a state file that is damaged stops the start instead of becoming an empty book", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  await world.post(eventFor(order));
+  await world.stopShop();
+  const good = readFileSync(world.ordersFile, "utf8");
+
+  writeFileSync(world.ordersFile, good.slice(0, good.length / 2));
+  await assert.rejects(world.openShop(), /cannot be used.*not replaced with an empty one/s);
+  // One entry that does not read is as bad as a file that does not: an order would go missing.
+  writeFileSync(world.ordersFile, JSON.stringify([...(JSON.parse(good) as unknown[]), { id: "nope" }]));
+  await assert.rejects(world.openShop(), /1 of its 2 orders cannot be read/);
+
+  // The way back: the file from before the last save is beside it.
+  const backup = readFileSync(backupOf(world.ordersFile), "utf8");
+  assert.equal((JSON.parse(backup) as Order[]).length, 1);
+  writeFileSync(world.ordersFile, good);
+  await world.restartShop();
+  assert.equal((await world.view(order.id)).state, "fulfilled");
+});
+
+test("orders written by the version before this one are read as they are, and the file is not rewritten for it", async (t) => {
+  // The shape `shop-orders.json` has had since the shop was built: a bare list, with one order shipped.
+  const shipped = seeded(2, {
+    delivery: { eventId: "8589934592-0", receivedAt: "2026-12-20T11:00:00.000Z", signature: "t=1,v1=00", body: JSON.stringify(eventFor(seeded(2))), times: 1 },
+    fulfilledAt: "2026-12-20T11:00:00.000Z",
+  });
+  const old = JSON.stringify([seeded(1), shipped]);
+  const world = await rig(t, { seed: [seeded(1), shipped] });
+  // Started twice, and nothing was changed: the file is byte for byte the old one, and no inbox was made.
+  await world.restartShop();
+  assert.equal(readFileSync(world.ordersFile, "utf8"), old);
+  assert.equal(world.disk().orders.length, 2);
+  assert.throws(() => readFileSync(world.inboxFile, "utf8"), /ENOENT/);
+  assert.deepEqual([(await world.view(seeded(1).id)).state, (await world.view(shipped.id)).state, await world.download(shipped.id)], ["pending", "fulfilled", 200]);
+  // The first change writes the file in the same shape, so the version before this one can still read it.
+  assert.equal(await world.post(eventFor(seeded(1), { id: "9-0" })), 204);
+  const after = JSON.parse(readFileSync(world.ordersFile, "utf8")) as Order[];
+  assert.ok(Array.isArray(after) && after.length === 2 && after.every((entry) => entry.fulfilledAt !== null));
+  assert.equal(readFileSync(backupOf(world.ordersFile), "utf8"), old, "and what was there before is kept beside it");
+});

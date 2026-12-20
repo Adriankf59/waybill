@@ -217,6 +217,22 @@ test("both languages have the same keys", () => {
   }
 });
 
+test("every state and review reason the shop's server can report has words in both languages", () => {
+  const keys = [
+    ...["pending", "retrying", "fulfilled", "needs_review"].map((state) => `shop.state.${state}`),
+    ...["no-order", "other-vault", "other-asset", "other-amount"].map((reason) => `shop.review.${reason}`),
+    "shop.retrying",
+    "shop.paidOver",
+    // What the pay flow says when an invoice can no longer be paid, and when it was paid over.
+    "pay.expiredMsg",
+    "pay.cancelledMsg",
+    "pay.paidOver",
+  ];
+  for (const lang of ["en", "id"] as const) {
+    for (const key of keys) assert.ok((STRINGS[lang][key] ?? "").length > 0, `${lang}: ${key}`);
+  }
+});
+
 test("the landing page's small address encoder matches the SDK", () => {
   const contract = decodeContract(VAULT);
   for (const id of [1n, 41n, 2n ** 64n - 1n]) assert.equal(encodeMuxedContract(contract, id), depositAddress(VAULT, id));

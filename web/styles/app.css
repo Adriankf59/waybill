@@ -2177,3 +2177,13 @@ td.desc.is-missing {
 .detail__attention {
   margin-top: 16px;
 }
+
+/* The shop's own record of an order, under its steps */
+.facts--shop {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.panel__note {
+  margin-top: 14px;
+}

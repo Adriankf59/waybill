@@ -65,6 +65,10 @@ each watched vault's events, because the RPC drops them after about a week.
 Receipts and audits of older payments read from it. It also serves the
 recordings in the repository's `history/` folder as they are.
 
+`service.json` is written as a whole, and the file from before each save is
+kept beside it as `service.json.bak`. It also holds, per webhook, the events
+that could not be delivered and any gap in what could be read.
+
 Back `service.json` up somewhere safe. Vaults name this reconciler's address: if
 the key is lost, they stop being settled until each owner names a new
 reconciler, and every webhook has to be set again.
@@ -190,8 +194,15 @@ sudo systemctl restart waybill-shop    # if you run the demo shop
 - It ships an order only on a webhook whose signature checks out, that is at
   most five minutes old, and that names the shop's vault and the order's
   invoice, asset and amount. The buyer's browser cannot mark an order paid.
-- An order's id is 128 random bits and is the buyer's only key to it. The
-  shop keeps its last 300 orders.
+- An order's id is 128 random bits and is the buyer's only key to it.
+- It answers a webhook 2xx only once the event is on disk, and 503 when it
+  could not store it. Its state is `shop-orders.json` and `shop-inbox.json`
+  in its state folder, each written as a whole with the previous one kept as
+  `.bak`. If either does not read, the service does not start: repair it or
+  put the `.bak` in its place, which goes back by one save.
+- It never drops a paid order, nor an unpaid one until eight days after its
+  invoice expired. Past 5,000 orders it takes no new ones. Run one shop
+  process per state folder.
 - The file it ships is built from values it has checked, and is sent with a
   policy that lets it run nothing when opened.
 

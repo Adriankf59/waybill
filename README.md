@@ -148,6 +148,34 @@ order is paid. It ships when a webhook says so, and believes a webhook only
 if its signature checks out, it is at most five minutes old, and it names
 the shop's vault and the order's invoice, asset and amount.
 
+What it does with a webhook, and why a repeat cannot ship twice:
+
+- It answers 2xx only once the event is on disk. A change is made on a copy
+  of its books, the copy is written (to a temporary file, flushed, renamed
+  over the old one, with the old one kept as `.bak`), and only then does it
+  count. When the write fails it answers 503, nothing is shipped, and the
+  sender brings the event again.
+- An order has at most one right to its file, because that right is one
+  field of the order, set by the first event that matches it. A second
+  delivery of the same event, ten at once, or one after a restart finds it
+  set and only counts as a repeat.
+- A valid event it cannot apply is kept, not just logged: one for an invoice
+  it has no order for waits in an inbox and ships the order if that order
+  turns up; one that names another amount, asset or vault stays there for a
+  person to look at, and opens no download. The order's page shows which.
+- A wrong or stale signature gets 401 and changes nothing. A signed body
+  that is not an `invoice.paid` event is acknowledged and dropped, since
+  sending it again would change nothing.
+- A damaged state file stops the start. It is never replaced with an empty
+  one; the error names the `.bak` beside it.
+
+`npm run demo:recovery` replays an outage on one machine, with a vault made
+of fixtures and a clock moved by hand: the receiver answers 503 twice, both
+processes restart in between, the third try gets through, the event arrives
+once more, and the order ends with one right to its file. It is labelled a
+simulation, because its ledger is one; the delivery engine and the shop's
+server in it are the real ones.
+
 The vault owner's key is made by the set-up and kept in a file the server
 never reads (`.waybill/shop/shop-owner.json`); a real shop's owner keeps
 that key in a wallet. To run the shop without the web app:
@@ -184,11 +212,27 @@ service sends one POST per paid invoice:
 
 - `Waybill-Signature: t=<unix seconds>,v1=<hex>` is an HMAC-SHA256 of
   `<t>.<body>` under the secret. `examples/webhook-receiver.ts` checks it.
+- `amount` is what the invoice asked for, not what was received. What was
+  really released is `net` + `fee`, which is more than `amount` when the
+  payer sent too much: the vault releases all of it.
 - A delivery is repeated until the server answers 2xx, waiting from 5 seconds
-  up to 5 minutes between tries. What is owed is read from the vault's own
-  events, so a payment settled while the service or the shop was down is
-  still delivered while the RPC serves its event. The same event can arrive
-  twice; its `id` does not change.
+  up to 5 minutes between tries, and nothing after it is sent before it is
+  taken. What is owed is read from the vault's own events, so a payment
+  settled while the service or the shop was down is still delivered. The
+  same event can arrive more than once, also after the shop took it (a
+  timeout on the way back is enough); its `id` does not change. Delivery is
+  at least once, never exactly once: the shop has to make a repeat harmless.
+- Three things are written down instead of being skipped. An event whose
+  invoice cannot be read is held back and tried again; if it stays
+  unreadable it is set aside, so the ones after it go on, and it is tried on
+  every later round. An event for an invoice the vault does not show as paid
+  is never sent. And when the RPC no longer serves the ledgers after the
+  last delivery, the service's recording fills in if it covers all of them;
+  otherwise that stretch is kept as a gap. `GET /api/vaults/<id>/webhook`
+  reports all of it: `failing`, `attempts`, `nextAttemptAt`, `parked`, `gap`.
+  A gap means paid invoices in those ledgers may never have been reported;
+  the vault still says which ones are paid (`get_invoice`, the dashboard,
+  its CSV), and that is what to check the shop's orders against.
 - Setting a webhook needs no account with the service. The owner's wallet
   signs a transaction that names the vault, the address and a one-time value
   from the service, and that cannot be submitted (its sequence number is 0).
@@ -249,7 +293,8 @@ Without arguments the first three read the example vault on testnet.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop and web logic, 107 tests, no network
+npm test       # reconciler, SDK, shop and web logic, 139 tests, no network
+npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run typecheck
 cargo test     # contract, 35 tests, no network
 ```
@@ -502,11 +547,22 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
   limits in `deploy/` slow that down further.
 - Invoices opened by a checkout key show in the dashboard without a
   description, because that text stays with the server that made them.
-- The demo shop is a demonstration: it keeps its last 300 orders in a file,
-  has no accounts, and its vault's owner key is made by a script. Anyone
-  with an order's link can read that order and fetch its file. A payment in
-  USDC needs the testnet DEX to have a path from XLM, which the demo wallet
-  swaps from.
+- The demo shop is a demonstration: it keeps its orders in a JSON file, has
+  no accounts, and its vault's owner key is made by a script. Anyone with an
+  order's link can read that order and fetch its file. A payment in USDC
+  needs the testnet DEX to have a path from XLM, which the demo wallet swaps
+  from.
+- The shop never forgets a paid order, nor an unpaid one until eight days
+  after its invoice expired (a payment made in time can be reported that
+  late). Past 5,000 orders it takes no new ones rather than drop any. One
+  process serves one state folder; two would overwrite each other. Its
+  orders and its inbox are two files, each replaced as a whole but not
+  together: after a crash between the two, the start puts them in step.
+  Restoring the `.bak` of a file goes back by one save, which can be a
+  shipped order the sender will not send again.
+- Webhook delivery is in order, so a shop that keeps refusing one event with
+  an error holds back the ones after it until it takes that one. Only an
+  event the service itself cannot read is set aside.
 - There is no verified build yet. The code on testnet was built on a
   Windows machine; CI builds the same source on Linux with the same
   compiler and Stellar CLI and gets other bytes, so the hash CI reports

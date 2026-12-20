@@ -14,27 +14,48 @@
  * webhook says so, and a webhook is believed only when its signature checks
  * out and it names the vault, asset and amount the shop asked for.
  *
+ * What it answers a webhook with:
+ *
+ *   401  the signature is missing, wrong or older than five minutes. Nothing
+ *        is read from the body and nothing changes.
+ *   204  the event is dealt with and on disk: it shipped an order, repeated
+ *        one already shipped, or is kept in the inbox (waiting for an order
+ *        to match it, or for a person to look at it). Also for a signed body
+ *        that is not an `invoice.paid` event this shop acts on, which is
+ *        dropped: sending it again would change nothing.
+ *   503  the event is good but could not be stored. Nothing was shipped,
+ *        and the sender is expected to bring it again.
+ *
+ * So a 2xx always means "on disk", never "seen". A change is made on a copy
+ * of the books, the copy is written, and only then does it count: when the
+ * write fails, the books in memory are as they were.
+ *
  * An order's id is random and is the buyer's key to it. There are no
- * accounts.
+ * accounts. One process serves one state folder.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { Keypair } from "@stellar/stellar-sdk";
 
 import { clientKey, RateLimiter } from "../../reconciler/src/guard.ts";
+import { readStored, writeFileAtomic } from "../../reconciler/src/store.ts";
 import { Chain, depositAddress, knownAssets, Vault } from "../../sdk/src/index.ts";
 import { goodsFile } from "./goods.ts";
 import {
-  applyPaid,
+  Book,
+  BookFull,
+  inboxText,
   isCurrency,
   type Order,
-  Orders,
+  ordersText,
   orderView,
-  parseOrders,
   productOf,
   PRODUCTS,
+  readInbox,
+  readOrders,
   readPaidEvent,
   signedByWaybill,
 } from "./orders.ts";
@@ -42,8 +63,6 @@ import type { ShopKeys } from "./setup.ts";
 
 /** How long an order's invoice can be paid. */
 const VALID_FOR_SECONDS = 3600;
-/** Orders kept. Older ones are forgotten, their invoices stay in the vault. */
-const MAX_ORDERS = 300;
 /** Every order is a transaction the shop pays for: this many per client per minute, and per hour for everyone together. */
 const ORDERS_PER_MINUTE = 6;
 const ORDERS_PER_HOUR = 240;
@@ -55,13 +74,23 @@ const MAX_WEBHOOK_BYTES = 4096;
 const HEADERS_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 
+/** Opens an invoice for an order and says which number it got. */
+export type Issue = (invoice: { asset: string; amount: bigint; metaHash: Buffer }) => Promise<{
+  invoiceId: bigint;
+  /** The transaction that opened it. */
+  txHash: string;
+  /** Unix seconds, by the ledger's clock. */
+  expiresAt: bigint;
+}>;
+
 export interface ShopOptions {
+  /** Port to listen on. 0 picks a free one; the answer says which. */
   port: number;
   /** Address to listen on. 127.0.0.1 unless given: a reverse proxy with TLS faces the internet. */
   host?: string;
   /** Counts clients by the `X-Real-IP` header. Only behind a proxy that sets it itself. */
   trustProxy?: boolean;
-  /** Folder for the orders file. */
+  /** Folder for the orders file and the inbox. */
   stateDir: string;
   /** From `setUpShop`. */
   keys: ShopKeys;
@@ -70,6 +99,13 @@ export interface ShopOptions {
   /** Name on the invoices. */
   merchant?: string;
   chain?: Chain;
+  /**
+   * How an invoice is opened. The vault's checkout key does it unless a test
+   * or a local replay passes its own, so that neither needs a network.
+   */
+  issue?: Issue;
+  /** Milliseconds, as `Date.now()` gives them. A test passes a clock it moves by hand. */
+  now?: () => number;
   log?: (line: string) => void;
 }
 
@@ -103,18 +139,65 @@ async function readBody(request: IncomingMessage, max: number): Promise<string> 
   return body;
 }
 
-export async function startShop(options: ShopOptions): Promise<{ server: Server; vault: string; stop: () => void }> {
+export async function startShop(options: ShopOptions): Promise<{ server: Server; vault: string; port: number; stop: () => Promise<void> }> {
   const log = options.log ?? console.log;
+  const now = options.now ?? Date.now;
   const chain = options.chain ?? new Chain();
   const merchant = options.merchant ?? "Waybill Demo Shop";
   const vault = new Vault(chain, options.keys.vault);
   const invoicer = Keypair.fromSecret(options.keys.invoicerSecret);
   const assets = Object.fromEntries(knownAssets(chain.networkPassphrase).map((known) => [known.code, known.contract]));
+  const issue: Issue =
+    options.issue ??
+    (async (invoice) => {
+      // From the ledger's clock, which is the one the vault compares against.
+      const expiresAt = BigInt((await chain.now()) + VALID_FOR_SECONDS);
+      const opened = await vault.issueInvoice(invoicer, { ...invoice, expiresAt });
+      return { invoiceId: opened.invoiceId, txHash: opened.receipt.hash, expiresAt };
+    });
+
+  /* ----------------------------------------------------------- the books */
 
   mkdirSync(options.stateDir, { recursive: true });
   const ordersFile = join(options.stateDir, "shop-orders.json");
-  const orders = new Orders(MAX_ORDERS, existsSync(ordersFile) ? parseOrders(readFileSync(ordersFile, "utf8")) : []);
-  const save = () => writeFileSync(ordersFile, `${JSON.stringify(orders.list())}\n`, { mode: 0o600 });
+  const inboxFile = join(options.stateDir, "shop-inbox.json");
+  // A file that is there and cannot be read stops the start: an empty book
+  // written over it would be the end of every order in it.
+  let book = new Book(
+    { network: chain.networkPassphrase, vault: vault.id },
+    readStored(ordersFile, readOrders) ?? [],
+    readStored(inboxFile, readInbox) ?? [],
+  );
+  /** What each file holds now, so that a save writes only the file that changed. */
+  const written = { orders: ordersText(book.list()), inbox: inboxText(book.entries()) };
+  /** Valid events the server could not store, by invoice, since it started. Shown as "retrying". */
+  const failed = new Map<string, number>();
+
+  /**
+   * Changes the books: on a copy, which is written before it replaces the
+   * books in memory. Throws when a write fails, and then nothing changed.
+   *
+   * The two files are two writes. The orders go first, so the worst a crash
+   * between them leaves is an event still in the inbox whose order is
+   * shipped already, which `settle` puts right when the files are read.
+   */
+  function commit<T>(change: (draft: Book) => T): T {
+    const draft = book.clone();
+    const result = change(draft);
+    const orders = ordersText(draft.list());
+    const inbox = inboxText(draft.entries());
+    if (orders !== written.orders) {
+      writeFileAtomic(ordersFile, orders);
+      written.orders = orders;
+    }
+    if (inbox !== written.inbox) {
+      writeFileAtomic(inboxFile, inbox);
+      written.inbox = inbox;
+    }
+    book = draft;
+    return result;
+  }
+  commit((draft) => draft.settle(new Date(now()).toISOString()));
 
   const catalog = {
     merchant,
@@ -128,6 +211,8 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
       prices: Object.fromEntries(Object.entries(product.prices).map(([code, units]) => [code, units.toString()])),
     })),
   };
+  const viewOf = (order: Order) =>
+    orderView(order, vault.id, options.site, { review: book.reviewOf(order), failed: failed.get(order.invoice) ?? 0 });
 
   // Every invoice is a transaction from the same account, and an account
   // sends one transaction at a time. Orders that arrive together wait their turn.
@@ -149,22 +234,14 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
     const asset = assets[body.currency];
     if (asset === undefined) throw new BadRequest(`This shop does not take ${body.currency} on this network`);
     if (waiting >= MAX_WAITING) throw new BadRequest("The shop is busy; try again in a moment", 503);
+    // Before the invoice is opened: an invoice whose order could not be kept would be a bill nobody can deliver on.
+    if (book.clone().full(now())) throw new BadRequest("The shop's order book is full; try again later", 503);
 
     const amount = product.prices[body.currency];
     // The details stay off-chain. The vault stores their hash, and the pay
     // page shows them only if the text it is given hashes to the same value.
     const details = JSON.stringify({ v: 1, merchant, description: product.name });
-    const { invoiceId, receipt, expiresAt } = await inTurn(async () => {
-      // From the ledger's clock, which is the one the vault compares against.
-      const expires = BigInt((await chain.now()) + VALID_FOR_SECONDS);
-      const opened = await vault.issueInvoice(invoicer, {
-        asset,
-        amount,
-        expiresAt: expires,
-        metaHash: createHash("sha256").update(details).digest(),
-      });
-      return { ...opened, expiresAt: expires };
-    });
+    const opened = await inTurn(() => issue({ asset, amount, metaHash: createHash("sha256").update(details).digest() }));
 
     const order: Order = {
       id: randomBytes(16).toString("hex"),
@@ -172,34 +249,43 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
       currency: body.currency,
       asset,
       amount: amount.toString(),
-      invoice: invoiceId.toString(),
-      address: depositAddress(vault.id, invoiceId),
+      invoice: opened.invoiceId.toString(),
+      address: depositAddress(vault.id, opened.invoiceId),
       details,
-      openTx: receipt.hash,
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Number(expiresAt) * 1000).toISOString(),
+      openTx: opened.txHash,
+      createdAt: new Date(now()).toISOString(),
+      expiresAt: new Date(Number(opened.expiresAt) * 1000).toISOString(),
       delivery: null,
       fulfilledAt: null,
     };
-    orders.add(order);
-    save();
+    const matched = commit((draft) => draft.add(order, now()));
     log(`Order ${order.id.slice(0, 8)}… is invoice ${order.invoice}: ${product.name}, ${body.currency}`);
-    return order;
+    if (matched?.outcome === "fulfilled") log(`Order ${order.id.slice(0, 8)}… was paid before it was on the books; its file is released`);
+    return book.get(order.id) ?? order;
   }
 
-  /** Takes a webhook. Answers 2xx for anything the service need not send again. */
+  /** Takes a webhook and says what to answer. See the top of this file for what each answer means. */
   function receive(signature: string | undefined, body: string): number {
-    if (!signedByWaybill(signature, body, options.keys.webhookSecret, Date.now() / 1000)) return 401;
+    if (!signedByWaybill(signature, body, options.keys.webhookSecret, now() / 1000)) return 401;
     const event = readPaidEvent(body);
-    // Signed, but not an event this shop acts on: taken, so it is not sent again.
-    if (event === null) return 204;
-    const order = orders.byInvoice(event.invoice);
-    const outcome = applyPaid(order, vault.id, event, { at: new Date().toISOString(), signature: signature ?? "", body });
-    if (outcome === "fulfilled") log(`Order ${order?.id.slice(0, 8)}… is paid (invoice ${event.invoice}); its file is released`);
-    else if (outcome === "mismatch") log(`A webhook for invoice ${event.invoice} does not match the order; nothing released`);
-    else if (outcome === "unknown") log(`A webhook for invoice ${event.invoice}, which is no order of this shop`);
-    if (outcome === "fulfilled" || outcome === "repeat") save();
-    return 204;
+    if (event === null) {
+      log("A signed webhook that is not an invoice.paid event this shop acts on; acknowledged and dropped");
+      return 204;
+    }
+    try {
+      const taken = commit((draft) => draft.take(event, { at: new Date(now()).toISOString(), signature: signature ?? "", body }));
+      failed.delete(event.invoice);
+      const name = taken.order === undefined ? "" : `Order ${taken.order.id.slice(0, 8)}… `;
+      if (taken.outcome === "fulfilled") log(`${name}is paid (invoice ${event.invoice}); its file is released`);
+      else if (taken.outcome === "waiting") log(`A webhook for invoice ${event.invoice}, which is no order of this shop yet; kept in the inbox`);
+      else if (taken.outcome === "review") log(`${name}a webhook for invoice ${event.invoice} does not match (${taken.reason}); nothing released, kept for review`);
+      return 204;
+    } catch (error) {
+      failed.set(event.invoice, (failed.get(event.invoice) ?? 0) + 1);
+      const why = error instanceof BookFull ? error.message : "it could not be written to disk";
+      log(`A webhook for invoice ${event.invoice} was not taken: ${why}. Nothing was shipped; the sender will bring it again`);
+      return 503;
+    }
   }
 
   function download(order: Order, response: ServerResponse) {
@@ -248,27 +334,29 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
         }
         if (typeof body !== "object" || body === null) throw new BadRequest("Send product and currency");
         const order = await createOrder(body as Record<string, unknown>);
-        return send(response, 201, orderView(order, vault.id, options.site));
+        return send(response, 201, viewOf(order));
       }
 
       if (request.method === "POST" && path === "/shop-api/webhook") {
         if (!hooks.take(clientOf(request))) return send(response, 429, { error: "Too many requests" });
         const body = await readBody(request, MAX_WEBHOOK_BYTES);
         const status = receive(request.headers["waybill-signature"] as string | undefined, body);
-        return status === 204 ? send(response, 204, {}) : send(response, status, { error: "The signature does not check out" });
+        if (status === 204) return send(response, 204, {});
+        if (status === 503) response.setHeader("Retry-After", "5");
+        return send(response, status, { error: status === 401 ? "The signature does not check out" : "Not stored; send it again" });
       }
 
       const match = /^\/shop-api\/orders\/([0-9a-f]{32})(\/download)?$/.exec(path);
       if (request.method === "GET" && match?.[1] !== undefined) {
-        const order = orders.get(match[1]);
+        const order = book.get(match[1]);
         if (order === undefined) return send(response, 404, { error: "No such order" });
         if (match[2] !== undefined) return download(order, response);
-        return send(response, 200, orderView(order, vault.id, options.site));
+        return send(response, 200, viewOf(order));
       }
       send(response, 404, { error: "Not found" });
     } catch (error) {
       if (error instanceof BadRequest) return send(response, error.status, { error: error.message });
-      // Network and RPC trouble stays in the log: its text is no business of the caller's.
+      // Network, RPC and disk trouble stays in the log: its text is no business of the caller's.
       log(`Request ${request.method} ${request.url ?? ""} failed: ${error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error)}`);
       if (!response.headersSent) send(response, 500, { error: "Something went wrong; try again" });
     }
@@ -280,7 +368,17 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
     server.once("error", reject);
     server.listen(options.port, host, resolve);
   });
-  log(`Shop for vault ${vault.id} listening on ${host}:${options.port}; checkout key ${invoicer.publicKey()}`);
+  const port = (server.address() as AddressInfo).port;
+  log(`Shop for vault ${vault.id} listening on ${host}:${port}; checkout key ${invoicer.publicKey()}`);
 
-  return { server, vault: vault.id, stop: () => server.close() };
+  return {
+    server,
+    vault: vault.id,
+    port,
+    stop: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  };
 }

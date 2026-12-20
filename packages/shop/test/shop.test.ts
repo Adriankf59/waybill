@@ -8,8 +8,9 @@ import { goodsFile } from "../src/goods.ts";
 import {
   applyPaid,
   MAX_AGE_SECONDS,
+  Book,
+  LIMITS,
   type Order,
-  Orders,
   orderView,
   parseOrders,
   PRODUCTS,
@@ -115,15 +116,26 @@ test("an event about another vault, asset or amount releases nothing", () => {
   assert.equal(applyPaid(undefined, VAULT, paid(), received("{}")), "unknown");
 });
 
-test("orders are found by id and by invoice, and the oldest go first when the book is full", () => {
-  const book = new Orders(2);
-  book.add(order({ id: "1".repeat(32), invoice: "1" }));
-  book.add(order({ id: "2".repeat(32), invoice: "2" }));
-  book.add(order({ id: "3".repeat(32), invoice: "3" }));
+test("orders are found by id and by invoice, and only ones nobody can pay any more are ever forgotten", () => {
+  const shop = { network: "Test SDF Network ; September 2015", vault: VAULT };
+  const limits = { ...LIMITS, keepClosed: 1 };
+  const NOW = Date.parse("2026-12-20T10:00:00.000Z");
+  const longAgo = "2026-11-01T00:00:00.000Z";
+  const book = new Book(shop, [], [], limits);
+  book.add(order({ id: "1".repeat(32), invoice: "1", expiresAt: longAgo }), NOW);
+  book.add(order({ id: "2".repeat(32), invoice: "2", expiresAt: longAgo }), NOW);
+  book.add(order({ id: "3".repeat(32), invoice: "3" }), NOW); // still payable
+  book.add(order({ id: "4".repeat(32), invoice: "4", expiresAt: longAgo, fulfilledAt: longAgo, delivery: { eventId: "1-0", receivedAt: longAgo, signature: "", body: "{}", times: 1 } }), NOW);
+  book.prune(NOW);
+  // Two orders are long expired and unpaid; one of those may stay. The payable one and the paid one are not candidates.
   assert.equal(book.get("1".repeat(32)), undefined);
   assert.equal(book.byInvoice("1"), undefined);
   assert.equal(book.byInvoice("3")?.id, "3".repeat(32));
-  assert.deepEqual(book.list().map((entry) => entry.invoice), ["2", "3"]);
+  assert.deepEqual(book.list().map((entry) => entry.invoice), ["2", "3", "4"]);
+  // Inside its grace an expired order is kept whatever the count: its payment may be reported late.
+  const fresh = new Book(shop, [], [], limits);
+  for (const id of ["5", "6", "7"]) fresh.add(order({ id: id.repeat(32), invoice: id, expiresAt: "2026-12-19T00:00:00.000Z" }), NOW);
+  assert.equal(fresh.list().length, 3);
 });
 
 test("the orders file survives a round trip, and a damaged entry is dropped", () => {
