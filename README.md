@@ -1,20 +1,43 @@
 # Waybill
 
-Invoice payments on Stellar that need no checkout integration: every invoice
-gets its own deposit address, and the payer just sends a normal transfer to it.
+Stablecoin checkout on Stellar where a paid order is a finished order. Every
+order gets its own deposit address. The moment it is paid, the merchant's
+contract pays the merchant out and the shop's server is told with a signed
+webhook, so it can ship. The money never passes through that server.
 
 Built for Stellar Hacks: Full Orbit.
 
-**Try it:** [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com)
-(Stellar testnet; pick the testnet demo wallet, no extension needed). The
-[demo shop](https://waybill.adrianfirmansyah.com/shop/) takes one order from
-checkout to download in about a minute.
+**Try it:** the [demo shop](https://waybill.adrianfirmansyah.com/shop/) takes
+one order from checkout to download in about a minute (Stellar testnet; pick
+the testnet demo wallet, no extension needed). The rest of the app is at
+[waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com).
 
 ## Who it is for
 
-Freelancers and small businesses that get paid in stablecoins, and developers
-who want invoice payments without running a custodial payment processor. The
-payer needs nothing but a wallet or exchange that can send to an address.
+Shops that take stablecoins, and the developers who build them: bill every
+order from your server, get paid out as each one is paid, and be told when to
+ship, without running a custodial payment processor. Freelancers and small
+businesses get the same from the dashboard, with no code: an invoice, a pay
+link, a receipt. The payer needs nothing but a wallet or exchange that can
+send to an address.
+
+## What it does beyond handing out an address
+
+- **Pays out by itself.** When an invoice is covered, the vault releases the
+  funds to the merchant's payout address in the same call that marks it
+  paid. Nobody withdraws.
+- **A checkout key that cannot move money.** A shop's server opens invoices
+  with a key that can do that and nothing else: no refunds, no withdrawals,
+  no change of payout address.
+- **Signed webhooks.** The server learns that an order is paid from an
+  `invoice.paid` event it can check, and that is delivered again until it is
+  taken.
+- **The cases around a payment.** Part payments, refunds, cancelling, and
+  payments that match no invoice, which the dashboard lists with the reason
+  and sends back.
+- **Anyone can check the books.** `verify` replays the ledger and audits the
+  reconciler's work, in the terminal or the dashboard, and a recording keeps
+  that possible after the RPC has dropped the events.
 
 ## How it works
 
