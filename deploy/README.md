@@ -103,6 +103,17 @@ running on the machine.
 ```sh
 cd /srv/waybill/app && git pull && npm ci && npm run build
 rsync -a --delete web/out/ /srv/waybill/site/
+If the domain is on Cloudflare, create the DNS record as *DNS only* until the
+certificate is issued, then turn the proxy on if you want it. Real client
+addresses then come from `CF-Connecting-IP`, which nginx's `real_ip_header`
+must be set to; otherwise every client looks like a Cloudflare address to the
+rate limits. With Cloudflare Web Analytics on, also allow its script (see the
+comment in `nginx.conf`).
+
+A server that already has sites set up with `certbot --nginx` can instead
+start from the HTTP part of `nginx.conf` alone and let
+`certbot --nginx -d your.domain --redirect` add TLS and the redirect.
+
 sudo systemctl restart waybill-service
 ```
 

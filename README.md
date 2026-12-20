@@ -5,6 +5,9 @@ gets its own deposit address, and the payer just sends a normal transfer to it.
 
 Built for Stellar Hacks: Full Orbit.
 
+**Try it:** [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com)
+(Stellar testnet; pick the testnet demo wallet, no extension needed).
+
 ## Who it is for
 
 Freelancers and small businesses that get paid in stablecoins, and developers
@@ -247,7 +250,7 @@ Its two invoices were opened by the checkout key and paid with
 | Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
 | Pay widget, npm package | Not built |
-| Live site | Not deployed yet |
+| Live site | [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com) on testnet, set up as `deploy/README.md` describes, with its own reconciler service |
 
 ## Layout
 
