@@ -10,6 +10,8 @@
  *                                behind a reverse proxy with TLS
  *   WAYBILL_TRUST_PROXY=1        count clients by the proxy's X-Real-IP header
  *   WAYBILL_STATE_DIR            folder for the key and the vault list
+ *   WAYBILL_RECORDINGS_DIR       folder of recordings to serve as they are
+ *                                (the repository's history/)
  *   WAYBILL_RECONCILER_SECRET    the reconciler's key, instead of the state file
  *   WAYBILL_FEE_RECIPIENT, WAYBILL_FEE_BPS, WAYBILL_MAX_VAULTS
  *   WAYBILL_RPC_URL, WAYBILL_NETWORK_PASSPHRASE
@@ -24,6 +26,7 @@ const service = await startService({
   host: process.env.WAYBILL_HOST,
   stateDir: process.env.WAYBILL_STATE_DIR ?? fileURLToPath(new URL("../../../.waybill", import.meta.url)),
   chain: new Chain(process.env.WAYBILL_RPC_URL, process.env.WAYBILL_NETWORK_PASSPHRASE),
+  recordingsDir: process.env.WAYBILL_RECORDINGS_DIR ?? fileURLToPath(new URL("../../../history", import.meta.url)),
 });
 console.log(`Reconciler ${service.info().reconciler} is serving ${service.info().vaults} vault(s).`);
 

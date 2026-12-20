@@ -2,7 +2,7 @@
 // that `npm run dev` starts next to it.
 import { Asset } from "@stellar/stellar-sdk";
 
-import { Chain, knownAssets, type KnownAsset } from "../../packages/sdk/src/index.ts";
+import { Chain, knownAssets, parseRecording, type KnownAsset, type Recording } from "../../packages/sdk/src/index.ts";
 
 export const chain = new Chain();
 /** Contract of native XLM. */
@@ -101,6 +101,22 @@ export async function saveWebhook(
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+const recordings = new Map<string, Recording>();
+/**
+ * The service's recording of a vault's events, for what the RPC no longer
+ * serves. Null when it has none or cannot be reached. It comes from a server,
+ * so it is checked field by field, and whoever shows something read from it
+ * says so.
+ */
+export async function vaultRecording(id: string): Promise<Recording | null> {
+  const known = recordings.get(id);
+  if (known !== undefined) return known;
+  const recording = parseRecording(await api<unknown>(`/api/vaults/${id}/history`));
+  if (recording === null || recording.vault !== id || recording.networkPassphrase !== chain.networkPassphrase) return null;
+  recordings.set(id, recording);
+  return recording;
 }
 
 export async function isWatched(id: string): Promise<boolean | null> {

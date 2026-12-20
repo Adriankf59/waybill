@@ -27,6 +27,7 @@ const service = await startService({
   port: SERVICE_PORT,
   stateDir: at("../.waybill"),
   wasmPath: at("../target/wasm32v1-none/release/invoice_vault.wasm"),
+  recordingsDir: at("../history"),
   // Everything runs on this machine, the shop's server included.
   allowLocalWebhooks: true,
   log: (line) => console.log(`[reconciler] ${line}`),

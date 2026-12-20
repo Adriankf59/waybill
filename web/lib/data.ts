@@ -16,10 +16,12 @@ import {
   parseTransfer,
   parseWithdrawal,
   positionKey,
+  recordedEvents,
   transfersTo,
   type Invoice,
   type Position,
   type RawEvent,
+  type Recording,
   type Settlement,
   type Transfer,
   type Vault,
@@ -222,12 +224,26 @@ export class History {
   private transfers = new Map<string, Transfer>();
   private ownFrom: number;
   private transfersFrom: number | null = null;
+  private recording: Recording | null = null;
+  /**
+   * Entries from ledgers before this one were not read from the RPC, which
+   * no longer serves them, but from a recording. Null when nothing was.
+   */
+  recordedBefore: number | null = null;
 
   constructor(
     private readonly vault: Vault,
     fromLedger = 0,
   ) {
     this.ownFrom = fromLedger;
+  }
+
+  /**
+   * Gives the history a recording of this vault to fall back on. The first
+   * refresh after this takes from it what is older than the RPC serves.
+   */
+  useRecording(recording: Recording | null) {
+    this.recording = recording !== null && recording.vault === this.vault.id ? recording : null;
   }
 
   /** Reads what is new. Resolves true when anything was added. */
@@ -238,6 +254,18 @@ export class History {
     for (const event of own.events) this.own.set(event.id, event);
     this.ownFrom = own.latestLedger;
 
+    // For the ledgers the RPC serves, only the RPC is believed. The recording
+    // fills in what is older than that, once.
+    const recorded = this.recording === null ? null : recordedEvents(this.recording);
+    this.recording = null;
+    if (recorded !== null) {
+      for (const event of recorded.own) {
+        if (event.ledger >= own.startLedger || this.own.has(event.id)) continue;
+        this.own.set(event.id, event);
+        this.recordedBefore = own.startLedger;
+      }
+    }
+
     // Nothing has happened in this vault yet: no payment to look for either.
     if (this.own.size === 0) return false;
     this.transfersFrom ??= firstInvoiceLedger([...this.own.values()]) ?? own.startLedger;
@@ -245,6 +273,12 @@ export class History {
     for (const event of incoming.events) {
       const transfer = parseTransfer(event);
       if (transfer !== null && transfer.to === this.vault.id) this.transfers.set(positionKey(transfer.position), transfer);
+    }
+    for (const event of recorded?.transfers ?? []) {
+      const transfer = event.ledger < incoming.startLedger ? parseTransfer(event) : null;
+      if (transfer === null || transfer.to !== this.vault.id || this.transfers.has(positionKey(transfer.position))) continue;
+      this.transfers.set(positionKey(transfer.position), transfer);
+      this.recordedBefore = Math.max(this.recordedBefore ?? 0, incoming.startLedger);
     }
     this.transfersFrom = incoming.latestLedger;
     return this.own.size + this.transfers.size !== before;
@@ -436,6 +470,11 @@ export interface PaidRecord {
   fee: bigint;
   /** Oldest first. */
   payments: PaymentRecord[];
+  /**
+   * True when the RPC no longer serves this payment's events and the record
+   * was read from a recording instead. Whoever shows it says so.
+   */
+  recorded: boolean;
 }
 
 /**
@@ -471,14 +510,22 @@ export function paidRecord(invoiceId: bigint, ownEvents: RawEvent[], transfers: 
     net: data.net,
     fee: data.fee,
     payments,
+    recorded: false,
   };
 }
 
 /**
  * Reads a paid invoice's record from the ledger: the vault's events about
  * that one invoice, then only the ledgers its payments were in.
+ *
+ * When the RPC no longer serves those events, `recording` is asked for one
+ * of the vault, and the record is read from that and marked as recorded.
  */
-export async function loadPaidRecord(vault: Vault, invoiceId: bigint): Promise<PaidRecord | null> {
+export async function loadPaidRecord(
+  vault: Vault,
+  invoiceId: bigint,
+  recording?: () => Promise<Recording | null>,
+): Promise<PaidRecord | null> {
   const server = vault.chain.server;
   const own = await fetchEvents(server, [aboutInvoice(vault.id, invoiceId)], 0);
   const ledgers = new Set<number>();
@@ -494,5 +541,16 @@ export async function loadPaidRecord(vault: Vault, invoiceId: bigint): Promise<P
       if (transfer !== null && transfer.to === vault.id) transfers.push(transfer);
     }
   }
-  return paidRecord(invoiceId, own.events, transfers);
+  const live = paidRecord(invoiceId, own.events, transfers);
+  if (live !== null || recording === undefined) return live;
+
+  const kept = await recording();
+  if (kept === null || kept.vault !== vault.id) return null;
+  const recorded = recordedEvents(kept);
+  const fromRecording = paidRecord(
+    invoiceId,
+    recorded.own,
+    recorded.transfers.map(parseTransfer).filter((transfer): transfer is Transfer => transfer !== null && transfer.to === vault.id),
+  );
+  return fromRecording === null ? null : { ...fromRecording, recorded: true };
 }

@@ -414,6 +414,7 @@ function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) 
               ) : null}
             </dl>
             {paid && flow.record === null ? <p className="invoice__fine panel__old">{t("receipt.old")}</p> : null}
+            {record?.recorded ? <p className="invoice__fine panel__old">{t("receipt.recorded")}</p> : null}
             <p className="panel__links">
               <Link className="link" href={`/dashboard/?vault=${order.vault}`}>
                 {t("shop.audit")}

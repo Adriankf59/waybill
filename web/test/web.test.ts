@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import type { Invoice, Position, RawEvent, Transfer } from "../../packages/sdk/src/index.ts";
+import type { Invoice, Position, RawEvent, Transfer, Vault } from "../../packages/sdk/src/index.ts";
+import { parseRecording } from "../../packages/sdk/src/index.ts";
 import { Account, Asset, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 
 import { depositAddress, knownAssets, TESTNET_USDC_ISSUER } from "../../packages/sdk/src/index.ts";
@@ -9,6 +11,8 @@ import {
   checkedMeta,
   encodeMeta,
   findStrays,
+  History,
+  loadPaidRecord,
   metaFromLink,
   metaHash,
   owesTheSame,
@@ -353,6 +357,7 @@ test("a paid invoice's record names each payment and the settlement", () => {
       // Its transfer was not read: the amount and ledger still come from the vault.
       { amount: 60_0000000n, ledger: 120, from: null, txHash: null },
     ],
+    recorded: false,
   });
   assert.equal(paidRecord(5n, events, []), null);
 });
@@ -374,4 +379,59 @@ test("a WhatsApp link carries the whole message", () => {
   const link = new URL(whatsappLink("Invoice #0007: 25.00 USDC\nPay here: https://waybill.example/pay/?vault=C&id=7"));
   assert.equal(link.origin + link.pathname, "https://wa.me/");
   assert.equal(link.searchParams.get("text"), "Invoice #0007: 25.00 USDC\nPay here: https://waybill.example/pay/?vault=C&id=7");
+});
+
+// --- what the RPC no longer serves -----------------------------------------
+
+/** The example vault's recording that ships in `history/`: invoices 1 and 2 paid, 3 cancelled. */
+const shipped = () => {
+  const text = readFileSync(new URL(`../../history/${VAULT}.json`, import.meta.url), "utf8");
+  const recording = parseRecording(JSON.parse(text));
+  assert.ok(recording !== null, "the shipped recording is a recording");
+  return recording;
+};
+/** A vault whose RPC has dropped everything older than ledger 9,000,010 and has seen nothing since. */
+const forgetful = { id: VAULT, chain: { server: { getHealth: async () => ({ oldestLedger: 9_000_000, latestLedger: 9_000_100 }), getEvents: async () => ({ events: [] }) } } } as unknown as Vault;
+
+test("the recordings that ship with the code are whole", () => {
+  const recording = shipped();
+  assert.equal(recording.vault, VAULT);
+  assert.equal(recording.networkPassphrase, Networks.TESTNET);
+  assert.equal(recording.truncated, false);
+  assert.ok(recording.own.length >= 10 && recording.transfers.length >= 2);
+});
+
+test("a receipt older than the RPC serves is read from a recording, and says so", async () => {
+  assert.equal(await loadPaidRecord(forgetful, 1n), null, "without a recording there is nothing to show");
+  const record = await loadPaidRecord(forgetful, 1n, async () => shipped());
+  assert.ok(record !== null);
+  assert.equal(record.recorded, true);
+  // The settlement and the payment the README lists for invoice 1.
+  assert.equal(record.settleTx, "1fc55ca151dde4b47e373ab23d532d22b09d08db3fdd9d5f1f3f1435ad6385b7");
+  assert.equal(record.net + record.fee, 250000000n);
+  assert.deepEqual(
+    record.payments.map((payment) => [payment.amount, payment.txHash]),
+    [[250000000n, "7c64331141a4a42c19bf93521f5df6fd622caf5c289323c30bb620f3881b70b8"]],
+  );
+  // An invoice that was never paid has no record in the recording either.
+  assert.equal(await loadPaidRecord(forgetful, 4n, async () => shipped()), null);
+  // A recording of another vault is not used.
+  assert.equal(await loadPaidRecord({ ...forgetful, id: "CCCJ3XA6AOOBRZY6DAZAFAOF3G4RTD5PKXIDSK7HOJTWQXMWSAGL62NU" } as Vault, 1n, async () => shipped()), null);
+});
+
+test("a dashboard's history takes from a recording what the RPC no longer serves, and marks where that ends", async () => {
+  const bare = new History(forgetful);
+  await bare.refresh();
+  assert.deepEqual(bare.of(1n), []);
+  assert.equal(bare.recordedBefore, null);
+
+  const history = new History(forgetful);
+  history.useRecording(shipped());
+  assert.equal(await history.refresh(), true);
+  assert.deepEqual(history.of(1n).map((entry) => entry.type), ["created", "received", "paid"]);
+  assert.deepEqual(history.of(3n).map((entry) => entry.type), ["created", "cancelled"]);
+  assert.equal(history.lastPayer(1n), "GCPKBQCAVO5JLNSJHUYG2IHHG7NVMZPD3RHTJXP47FBNHKWMUD7H2AM5");
+  assert.equal(history.recordedBefore, 9_000_010);
+  // Asking again adds nothing: the recording is taken once.
+  assert.equal(await history.refresh(), false);
 });

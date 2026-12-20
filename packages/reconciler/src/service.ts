@@ -6,6 +6,7 @@
  *   GET  /api/info                          who the reconciler is and what a new vault should name
  *   POST /api/vaults {id}                   ask it to watch a vault
  *   GET  /api/vaults/<id>                   is this vault watched, and how did the last pass go
+ *   GET  /api/vaults/<id>/history           the service's recording of the vault's events
  *   GET  /api/vaults/<id>/webhook           does the vault have a webhook, and is it getting through
  *   POST /api/vaults/<id>/webhook/challenge a one-time value to sign into a webhook request
  *   PUT  /api/vaults/<id>/webhook           set or remove the webhook: {url, nonce, proof}
@@ -25,9 +26,14 @@
  * Kept on disk: the reconciler's key, the list of vault ids, and for each
  * webhook its address, its signing secret and the last event delivered.
  * Payment state lives in the vaults.
+ *
+ * Also kept, in `history/`, is a recording of each watched vault's events:
+ * a copy of what the network said, made because the RPC drops events after
+ * about a week. Nothing the service decides depends on it. It is there for
+ * receipts and audits of older payments, which say when they rest on it.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { Keypair, Networks, Operation, StrKey } from "@stellar/stellar-sdk";
@@ -40,10 +46,13 @@ import {
   knownAssets,
   ledgerOf,
   parseEventId,
+  parseRecording,
   positionKey,
   provesWebhook,
   PUBLISHED_WASM_HASH,
+  recordVault,
   Vault,
+  type Recording,
 } from "../../sdk/src/index.ts";
 import { clientKey, Nonces, RateLimiter } from "./guard.ts";
 import { NotReconciler, reconcileOnce, type Carry, type InTurn } from "./reconcile.ts";
@@ -69,6 +78,10 @@ const HOOK_RETRY_MAX_MS = 5 * 60_000;
 const DEFAULT_MAX_VAULTS = 200;
 /** Room for a webhook request: an address and a signed transaction. */
 const MAX_BODY_BYTES = 4096;
+/** How often each watched vault's recording is carried on. */
+const RECORD_INTERVAL_MS = 60_000;
+/** A recording with nothing new in it is still written this often, so a restart has little to read again. */
+const RECORD_SAVE_MS = 10 * 60_000;
 
 export interface ServiceInfo {
   networkPassphrase: string;
@@ -122,6 +135,12 @@ export interface ServiceOptions {
   /** Local contract build to upload at start, if there is one. */
   wasmPath?: string;
   /**
+   * Folder of recordings to serve as they are, by vault id: the repository's
+   * `history/`. For vaults this service does not watch, whose events the RPC
+   * has dropped.
+   */
+  recordingsDir?: string;
+  /**
    * Lets webhooks go to plain http and to private addresses. For development
    * on one machine only; WAYBILL_WEBHOOK_ALLOW_LOCAL=1 sets it when this is
    * left out.
@@ -173,6 +192,23 @@ function loadState(file: string, max: number): StoredState {
     const why = error instanceof Error ? error.message : String(error);
     throw new Error(`${file} is ${why}. Repair it, or move it away to start with a new key and an empty watch list.`);
   }
+}
+
+/** The recordings in `dir`, by vault id. A file that is not a recording of the vault it is named after is passed over. */
+export function loadRecordings(dir: string, networkPassphrase: string): Map<string, Recording> {
+  const found = new Map<string, Recording>();
+  if (!existsSync(dir)) return found;
+  for (const name of readdirSync(dir)) {
+    const id = /^([A-Z2-7]{56})\.json$/.exec(name)?.[1];
+    if (id === undefined) continue;
+    try {
+      const recording = parseRecording(JSON.parse(readFileSync(join(dir, name), "utf8")));
+      if (recording !== null && recording.vault === id && recording.networkPassphrase === networkPassphrase) found.set(id, recording);
+    } catch {
+      /* not JSON: not a recording */
+    }
+  }
+  return found;
 }
 
 /** Most vaults the service watches, from WAYBILL_MAX_VAULTS when that is a whole number above zero. */
@@ -269,6 +305,54 @@ export async function startService(
 
   const statuses = new Map<string, VaultStatus>();
   for (const id of state.vaults) statuses.set(id, { lastPassAt: null, lastError: null });
+
+  /* ------------------------------------------------------------ recordings */
+
+  const historyDir = join(options.stateDir, "history");
+  mkdirSync(historyDir, { recursive: true });
+  // What this service recorded itself, for the vaults it watches, and what
+  // came with the code. Each is kept as the text it is served as.
+  const recordings = new Map<string, Recording>();
+  const served = new Map<string, string>();
+  for (const [id, recording] of loadRecordings(historyDir, chain.networkPassphrase)) {
+    if (!state.vaults.includes(id)) continue;
+    recordings.set(id, recording);
+    served.set(id, JSON.stringify(recording));
+  }
+  const shipped = new Map<string, string>();
+  if (options.recordingsDir !== undefined) {
+    for (const [id, recording] of loadRecordings(options.recordingsDir, chain.networkPassphrase)) {
+      shipped.set(id, JSON.stringify(recording));
+    }
+  }
+  const savedAt = new Map<string, number>();
+  const forgetRecording = (id: string) => {
+    recordings.delete(id);
+    served.delete(id);
+    savedAt.delete(id);
+    rmSync(join(historyDir, `${id}.json`), { force: true });
+  };
+
+  /** Carries one vault's recording on. Never rejects: recording is a convenience, and the next round tries again. */
+  async function record(id: string) {
+    try {
+      const held = recordings.get(id) ?? null;
+      // Before its first invoice a vault has no history worth a scan.
+      if (held === null && (await new Vault(chain, id).nextInvoiceId()) === 1n) return;
+      const next = await recordVault(chain.server, chain.networkPassphrase, id, held);
+      if (!statuses.has(id)) return; // dropped from the watch list meanwhile
+      const grew = next.own.length + next.transfers.length !== (held === null ? 0 : held.own.length + held.transfers.length);
+      recordings.set(id, next);
+      if (grew || held === null) served.set(id, JSON.stringify(next));
+      if (grew || held === null || Date.now() - (savedAt.get(id) ?? 0) > RECORD_SAVE_MS) {
+        writeFileSync(join(historyDir, `${id}.json`), `${JSON.stringify(next)}\n`);
+        savedAt.set(id, Date.now());
+      }
+      if (held === null) log(`${id.slice(0, 8)}… recording started: ${next.own.length} vault events, ${next.transfers.length} transfers in`);
+    } catch {
+      /* the RPC was busy or away; nothing is lost that the next round cannot read */
+    }
+  }
   const info = (): ServiceInfo => ({
     networkPassphrase: chain.networkPassphrase,
     rpcUrl: chain.rpcUrl,
@@ -450,6 +534,13 @@ export async function startService(
         }
         return send(response, 404, { error: "Not found" });
       }
+      const history = /^\/api\/vaults\/([A-Z2-7]{56})\/history$/.exec(path);
+      if (request.method === "GET" && history?.[1] !== undefined) {
+        const text = served.get(history[1]) ?? shipped.get(history[1]);
+        if (text === undefined) return send(response, 404, { error: "No recording of that vault here" });
+        response.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        return response.end(text);
+      }
       const match = /^\/api\/vaults\/([A-Z2-7]{56})$/.exec(path);
       if (request.method === "GET" && match?.[1] !== undefined) {
         const status = statuses.get(match[1]);
@@ -521,6 +612,7 @@ export async function startService(
         statuses.delete(id);
         startAt.delete(id);
         carried.delete(id);
+        forgetRecording(id);
         delete state.webhooks[id];
         hookHealth.delete(id);
         save();
@@ -543,6 +635,17 @@ export async function startService(
         await Promise.all(ids.slice(first, first + PASSES_AT_ONCE).map(pass));
       }
       await new Promise((resolve) => setTimeout(resolve, ROUND_INTERVAL_MS));
+    }
+  })();
+
+  // Recording runs beside the passes and never holds them up.
+  void (async () => {
+    while (running) {
+      for (const id of [...state.vaults]) {
+        if (!running) break;
+        await record(id);
+      }
+      await new Promise((resolve) => setTimeout(resolve, RECORD_INTERVAL_MS));
     }
   })();
 

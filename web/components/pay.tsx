@@ -12,7 +12,7 @@ import { useAsk } from "../hooks/ask.ts";
 import { useHydrated } from "../hooks/hydrated.ts";
 import { useLanguage, useT } from "../hooks/language.tsx";
 import { usePoll } from "../hooks/poll.ts";
-import { assetOf, chain, explorerTx } from "../lib/config.ts";
+import { assetOf, chain, explorerTx, vaultRecording } from "../lib/config.ts";
 import { loadPaidRecord, metaFromLink, owesTheSame, toView, type InvoiceView, type PaidRecord } from "../lib/data.ts";
 import { money } from "../lib/format.ts";
 import { qrPath } from "../lib/qr.ts";
@@ -121,7 +121,7 @@ export function usePayFlow(vaultId: string | null, invoiceId: bigint | null, lin
     const read = async (triesLeft: number) => {
       // Right after a payment the events can be a moment behind the vault's
       // own state, and the network can fail: both are worth another try.
-      const found = await loadPaidRecord(vault, invoiceId).catch(() => null);
+      const found = await loadPaidRecord(vault, invoiceId, () => vaultRecording(vault.id)).catch(() => null);
       if (!live) return;
       if (found === null && triesLeft > 1) timer = setTimeout(() => void read(triesLeft - 1), POLL_MS);
       else setRecord(found);
@@ -811,7 +811,7 @@ function ReceiptBlock({ record, code }: { record: PaidRecord | null | undefined;
           <dd>{txLink(record.settleTx)}</dd>
         </div>
       </dl>
-      <p className="invoice__fine receipt__note">{t("receipt.note")}</p>
+      <p className="invoice__fine receipt__note">{record.recorded ? t("receipt.recorded") : t("receipt.note")}</p>
       <button type="button" className="btn btn--ghost btn--small" onClick={() => window.print()}>
         {t("receipt.print")}
       </button>

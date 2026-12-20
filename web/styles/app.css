@@ -2156,3 +2156,11 @@ td.desc.is-missing {
     flex-wrap: wrap;
   }
 }
+
+/* A line under an invoice's activity when part of it comes from a recording */
+.detail__recorded {
+  margin-top: 12px;
+  font: 400 12px/1.6 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--body);
+}

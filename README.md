@@ -224,7 +224,7 @@ Without arguments the first three read the example vault on testnet.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop and web logic, 92 tests, no network
+npm test       # reconciler, SDK, shop and web logic, 106 tests, no network
 npm run typecheck
 cargo test     # contract, 35 tests, no network
 ```
@@ -255,6 +255,34 @@ add up. Anyone can run it against anyone's vault.
 
 `WAYBILL_RPC_URL` and `WAYBILL_NETWORK_PASSPHRASE` select another network; the
 default is testnet.
+
+### Recordings: history older than the RPC serves
+
+The RPC keeps about seven days of events. After that a vault still says which
+invoices are paid, but the events that show how are gone from the RPC. A
+recording made while they were served keeps them: every event with its
+transaction hash, its topics and value as XDR, and the ledger ranges that
+were read in full.
+
+```sh
+npm run record -- --vault <contract id>                  # writes history/<contract id>.json, or carries it on
+npm run verify -- --vault <contract id>                  # uses that file for what the RPC no longer serves
+npm run verify -- --vault <contract id> --no-recording   # what the RPC alone shows
+```
+
+[`history/`](history/) holds recordings of the three vaults listed under
+"On testnet", made on 20 December 2026 while the RPC still served all of
+their events. The reconciler service records every vault it watches and
+serves the recording at `/api/vaults/<id>/history`; the dashboard, its
+**Run verify** and the receipts use it for what the RPC no longer serves.
+
+What a recording is worth. For ledgers the RPC still serves, only the RPC is
+believed: a recorded event it does not show there is ignored. For older
+ledgers the recording is all there is, and whoever made it could have left
+events out or made some up. So a result that rests on a recording says so
+(`verify` ends with "as far as the recording is true", a receipt says where
+its record comes from), and every recorded event names its transaction,
+which an explorer or an archive node can confirm.
 
 ## On testnet
 
@@ -295,7 +323,8 @@ after the payment was confirmed.
 |---|---|
 | `invoice_vault` contract | Working, 35 unit tests, deployed on testnet |
 | Reconciler | Working on testnet, one pass or `--watch` |
-| `verify` | Working on testnet |
+| `verify` | Working on testnet; about ten seconds for a week of history |
+| Recordings (`record`, `history/`, the service's own) | Working on testnet: `verify`, the dashboard and receipts fall back on them for events the RPC has dropped, and say so |
 | One-command demo | Working on testnet |
 | Reconciler service (many vaults, HTTP) | Working locally through `npm run dev` and `npm run service`; a server set-up is in `deploy/`, not hosted anywhere yet |
 | Pay page | Working on testnet with the demo wallet, in USDC (trustline, swap, transfer) and XLM. Real wallets go through Stellar Wallets Kit and are not tested yet |
@@ -317,6 +346,7 @@ packages/sdk/              W addresses, vault client, event reader
 packages/reconciler/       reconcile, verify, their CLI, and the service
 packages/shop/             the demo shop's server: orders, webhook, set-up
 web/                       landing page, pay page, dashboard, guide (Next.js, static export)
+history/                   recordings of the example vaults' events, by vault id
 examples/                  small scripts the integration guide shows
 scripts/demo.ts            the one-command demo
 scripts/dev.ts             web app, reconciler service and demo shop together
@@ -391,8 +421,15 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
   `transfer_from` reach the vault without an invoice number.
 - The reconciler and `verify` read events from the RPC, which keeps about
   seven days of history on testnet. A reconciler that was down for longer
-  misses the transfers in between; `verify` then checks settlements but not
-  totals, and says so.
+  misses the transfers in between. Without a recording of the vault,
+  `verify` then checks settlements but not totals, and says so; with one, it
+  checks both and says how much of the result rests on the recording.
+- A recording is only as good as whoever made it, for the ledgers the RPC no
+  longer serves. The service's recordings are made by the reconciler, the
+  party `verify` audits; for an audit that does not rest on it, record the
+  vault yourself with `npm run record` while the RPC still serves its
+  events. A recording holds at most 2,000 events; a vault with more is
+  recorded up to there.
 - A transfer the reconciler skips (unknown number, closed or expired invoice)
   stays in the vault as unallocated funds until the owner sends it out. The
   dashboard lists these transfers with the reason and sends each one back to
@@ -401,8 +438,10 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
   a vault, and only transfers the RPC still serves; older funds show as one
   amount to withdraw.
 - A paid invoice's pay link is its receipt: when it was paid, by whom, and the
-  transactions that show it. Those come from events, so after about seven
-  days on testnet the page shows that the invoice is paid and no more.
+  transactions that show it. Those come from events. After about seven days
+  on testnet the receipt is read from the service's recording of the vault
+  and says so; for a vault the service has no recording of, the page then
+  shows that the invoice is paid and no more.
 - The web app makes invoices in USDC and XLM, on testnet. The contract takes
   any token; the web app knows only these two, and USDC only by its testnet
   issuer.

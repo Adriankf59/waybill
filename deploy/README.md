@@ -60,7 +60,12 @@ On first start it makes a testnet account for the reconciler, funds it from
 friendbot and saves the key in `/var/lib/waybill/service.json`. The log
 should say `Listening on 127.0.0.1:8787, counting clients by X-Real-IP`.
 
-Back that file up somewhere safe. Vaults name this reconciler's address: if
+Next to it, in `/var/lib/waybill/history/`, the service keeps a recording of
+each watched vault's events, because the RPC drops them after about a week.
+Receipts and audits of older payments read from it. It also serves the
+recordings in the repository's `history/` folder as they are.
+
+Back `service.json` up somewhere safe. Vaults name this reconciler's address: if
 the key is lost, they stop being settled until each owner names a new
 reconciler, and every webhook has to be set again.
 

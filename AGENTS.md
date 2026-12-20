@@ -12,7 +12,10 @@ TypeScript reconciler that reports incoming payments to it. See
 - `contracts/invoice_vault/src/events.rs` — one event per state change
 - `contracts/invoice_vault/src/test.rs` — host-side unit tests
 - `packages/sdk/src/` — `address.ts` (W addresses), `chain.ts` (simulate, sign,
-  send), `vault.ts` (contract client), `events.ts` (event reader and parsers)
+  send), `vault.ts` (contract client), `events.ts` (event reader and parsers),
+  `recording.ts` (a vault's events kept past the RPC's seven days)
+- `history/` — recordings of the example vaults, by vault id, made with
+  `npm run record`; the service serves them, and tests read one as a fixture
 - `packages/reconciler/src/` — `decide.ts` (settle or skip, pure),
   `reconcile.ts` (one pass), `verify.ts` (audit), `report.ts`, `cli.ts`
 - `packages/*/test/` — unit tests for the pure parts (`node:test` through `tsx`)
@@ -157,6 +160,14 @@ vault is a payment.
   disk, and a pass without it must give the same result.
 - The service passes over several vaults at once, but every settlement goes
   through one queue (`inTurn`): they are all signed by the same account.
+- A recording is for readers, never for a decision: no pass of the
+  reconciler reads one, and nothing is settled because a recording says so.
+  Whoever reads one believes only the RPC for the ledgers the RPC serves
+  (see `snapshot` in `verify.ts` and `History.refresh`), and says so when a
+  result rests on recorded events alone. `parseRecording` checks every
+  field, because a recording comes from a file or a server.
+- `fetchEvents` reads a long range several windows at a time. Keep the
+  windows from overlapping, or events are found twice.
 - The demo shop ships on a verified webhook and on nothing else. It never
   reads the chain to decide that an order is paid, and the shop page never
   tells it so. Its server reads `shop.json` only; the vault owner's key in
@@ -175,7 +186,8 @@ vault is a payment.
 - A change that loads something new in the browser (a wallet module, a font,
   an image host) must still work under the CSP in `deploy/nginx.conf`.
 - `getEvents` scans at most 10,000 ledgers per request and refuses expensive
-  ranges; read history through `fetchEvents`, which windows and retries.
+  ranges; read history through `fetchEvents`, which windows and retries. It
+  keeps each event's XDR, so anything read can be recorded.
 - Pages that read the query string (`pay`, `dashboard`) render inside
   `<Suspense>` and only in the browser; keep `localStorage` and `location`
   out of anything rendered at build time.

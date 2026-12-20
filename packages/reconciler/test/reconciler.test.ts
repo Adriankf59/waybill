@@ -1,16 +1,21 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { Networks } from "@stellar/stellar-sdk";
 
 import type { Invoice, Position, RawEvent, Settlement, Transfer } from "../../sdk/src/index.ts";
 import { decide } from "../src/decide.ts";
 import { clientKey, Nonces, RateLimiter } from "../src/guard.ts";
 import { pendingTransfers, resumeScan, type Carry } from "../src/reconcile.ts";
-import { formatUnits } from "../src/report.ts";
-import { maxVaults, parseState } from "../src/service.ts";
+import { formatUnits, recordedOnly, verifyLines } from "../src/report.ts";
+import { loadRecordings, maxVaults, parseState } from "../src/service.ts";
 import { isPublicAddress, paidEvent, post, signatureHeader, webhookUrlProblem } from "../src/webhook.ts";
-import { audit, type AuditInput } from "../src/verify.ts";
+import { audit, reachesBack, type AuditInput, type VerifyReport } from "../src/verify.ts";
+import { emptyRecording } from "../../sdk/src/index.ts";
 
 const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
 const XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -218,6 +223,70 @@ test("a partial window checks settlements but not totals", () => {
 });
 
 // --- report ----------------------------------------------------------------
+
+// --- recordings ------------------------------------------------------------
+
+test("totals are checked only when what was read reaches from the first invoice to now without a gap", () => {
+  assert.equal(reachesBack([[100, 900]], 100, 900), true);
+  assert.equal(reachesBack([[100, 400], [401, 900]], 120, 900), true, "a recording and the RPC that meet");
+  assert.equal(reachesBack([[100, 400], [450, 900]], 120, 900), false, "a stretch nobody read");
+  assert.equal(reachesBack([[300, 900]], 120, 900), false, "the first invoice is older than anything read");
+  assert.equal(reachesBack([[100, 900]], null, 900), false);
+});
+
+test("a settlement that reports an event in ledgers nobody read is noted, not called a mismatch", () => {
+  const gap = books({ transfers: [], ranges: [[50, 80], [200, 900]], complete: false });
+  assert.deepEqual(mismatches(gap), []);
+  assert.match(notes(gap)[0] ?? "", /lies in ledgers that were not read/);
+  // The same settlement with ledger 100 read, and no transfer there, is a mismatch.
+  assert.equal(mismatches(books({ transfers: [], ranges: [[50, 900]] })).length, 1);
+});
+
+const report = (overrides: Partial<VerifyReport> = {}): VerifyReport => ({
+  scannedFrom: 100,
+  scannedTo: 900,
+  complete: true,
+  invoices: new Map(),
+  transfers: 3,
+  settlements: 3,
+  findings: [],
+  ok: true,
+  live: [500, 900],
+  recorded: null,
+  ...overrides,
+});
+
+test("a verify report says how much of it rests on a recording", () => {
+  assert.equal(recordedOnly(report()), 0);
+  assert.match(verifyLines(report()).at(-1) ?? "", /^No mismatches: every settlement matches a transfer, and the totals add up\.$/);
+
+  const unused = report({ recorded: { ranges: [[100, 880]], recordedAt: "2026-12-20T06:43:00.000Z", transfers: 0, settlements: 0 } });
+  assert.ok(verifyLines(unused).some((line) => line.includes("nothing here rests on the recording")));
+  assert.match(verifyLines(unused).at(-1) ?? "", /totals add up\.$/);
+
+  const used = report({ recorded: { ranges: [[100, 880]], recordedAt: "2026-12-20T06:43:00.000Z", transfers: 2, settlements: 1 } });
+  assert.equal(recordedOnly(used), 3);
+  const lines = verifyLines(used).join("\n");
+  assert.match(lines, /Read ledgers 500–900 from the RPC/);
+  assert.match(lines, /2 transfers and 1 settlements are older than the RPC serves and come from the recording alone/);
+  assert.match(lines, /as far as the recording is true\.$/);
+});
+
+test("recordings are served only for the vault they are named after, on this network", () => {
+  const dir = mkdtempSync(join(tmpdir(), "waybill-recordings-"));
+  try {
+    const other = "CCCJ3XA6AOOBRZY6DAZAFAOF3G4RTD5PKXIDSK7HOJTWQXMWSAGL62NU";
+    writeFileSync(join(dir, `${VAULT}.json`), JSON.stringify(emptyRecording(VAULT, Networks.TESTNET)));
+    writeFileSync(join(dir, `${other}.json`), JSON.stringify(emptyRecording(VAULT, Networks.TESTNET))); // misnamed
+    writeFileSync(join(dir, `${XLM}.json`), JSON.stringify(emptyRecording(XLM, Networks.PUBLIC))); // another network
+    writeFileSync(join(dir, `${OTHER_TOKEN}.json`), "not json");
+    writeFileSync(join(dir, "notes.txt"), "{}");
+    assert.deepEqual([...loadRecordings(dir, Networks.TESTNET).keys()], [VAULT]);
+    assert.equal(loadRecordings(join(dir, "missing"), Networks.TESTNET).size, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 // --- resuming a scan -------------------------------------------------------
 

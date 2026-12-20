@@ -9,6 +9,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { recordedOnly } from "../../packages/reconciler/src/report.ts";
 import { verify } from "../../packages/reconciler/src/verify.ts";
 import {
   ContractError,
@@ -30,6 +31,7 @@ import {
   chain,
   EXAMPLE_VAULT,
   isWatched,
+  vaultRecording,
   registerVault,
   saveWebhook,
   serviceInfo,
@@ -251,10 +253,16 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
   }, [vault, vaultId, refreshService]);
 
   const historyRunning = useRef(false);
+  const recordingAsked = useRef<History | null>(null);
   const refreshHistory = useCallback(async () => {
-    if (history === null || historyRunning.current) return;
+    if (history === null || vaultId === null || historyRunning.current) return;
     historyRunning.current = true;
     try {
+      // Once per vault: what the RPC no longer serves comes from the service's recording, if it has one.
+      if (recordingAsked.current !== history) {
+        recordingAsked.current = history;
+        history.useRecording(await vaultRecording(vaultId));
+      }
       if (await history.refresh()) setHistoryVersion((version) => version + 1);
       setHistoryReady(true);
     } catch {
@@ -262,7 +270,7 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
     } finally {
       historyRunning.current = false;
     }
-  }, [history]);
+  }, [history, vaultId]);
 
   usePoll(async () => {
     if (vault === null) return refreshService(null);
@@ -475,12 +483,13 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
     if (vault === null) return;
     setVerifyOut(t("dash.verifyRunning"));
     try {
-      const report = await verify(vault, prefs.fromLedger ?? 0);
+      const report = await verify(vault, prefs.fromLedger ?? 0, await vaultRecording(vault.id));
       const mismatches = report.findings.filter((finding) => finding.level === "mismatch");
+      const counts = { settlements: report.settlements, transfers: report.transfers, old: recordedOnly(report) };
       if (mismatches.length > 0) {
         setVerifyOut(`${t("dash.verifyBad", { n: mismatches.length })} ${mismatches.map((finding) => finding.message).join(" ")}`);
       } else if (!report.complete) setVerifyOut(t("dash.verifyPartial"));
-      else setVerifyOut(t("dash.verifyOk", { settlements: report.settlements, transfers: report.transfers }));
+      else setVerifyOut(t(counts.old > 0 ? "dash.verifyOkRecorded" : "dash.verifyOk", counts));
     } catch (error) {
       setVerifyOut(t("dash.verifyFailed", { reason: reason(error) }));
     }
@@ -638,6 +647,7 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
                     merchant={merchantName}
                     invoice={selectedView}
                     activity={historyReady ? (history?.of(selectedView.id) ?? []) : null}
+                    recordedBefore={history?.recordedBefore ?? null}
                     isOwner={isOwner}
                     busy={busy !== null}
                     lang={lang}
@@ -944,6 +954,8 @@ function Detail(props: {
   invoice: InvoiceView;
   /** Null while the history is still being read. */
   activity: ReturnType<History["of"]> | null;
+  /** Entries from ledgers before this one come from the service's recording. Null when none do. */
+  recordedBefore: number | null;
   isOwner: boolean;
   busy: boolean;
   lang: "en" | "id";
@@ -1043,6 +1055,9 @@ function Detail(props: {
           })
         )}
       </ol>
+      {props.recordedBefore !== null && props.activity?.some((entry) => entry.ledger < (props.recordedBefore ?? 0)) ? (
+        <p className="detail__recorded">{t("dash.activityRecorded")}</p>
+      ) : null}
       {canRefund || open ? (
         <>
           <hr />
