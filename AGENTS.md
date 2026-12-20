@@ -77,6 +77,11 @@ TypeScript reconciler that reports incoming payments to it. See
   copy), `config.ts`, `docs-content.ts` (the guide's prose), `strkey.ts`
 - `web/hooks/` — `language.tsx` (EN/ID context), `poll.ts`, `ask.ts`
 - `scripts/demo.ts` — the whole flow on testnet in one command
+- The judge page: `web/lib/judge.ts` (what the page says, worked out from
+  the published proofs, the lab's recording and the deployment manifest;
+  pure), `web/components/judge.tsx` (the page at `/judge/`),
+  `web/lib/proof-read.ts` (the reads of testnet that the proof page and the
+  judge page share)
 - Order proofs: `packages/shop/src/proof.ts` (a published proof's schema
   and its strict reader; imports nothing, because the browser bundles it),
   `packages/shop/src/publish.ts` (makes proofs from the shop's answer; Node
@@ -300,6 +305,22 @@ vault is a payment.
 - The proof page only reads. The id from the link goes through
   `proofIdFrom` and is looked up by exact match in the bundled list; it is
   never shown back and never put into a request.
+- The judge page adds no feature and states nothing by hand. Which proof it
+  shows, the recovery figures and the release status come from
+  `web/lib/judge.ts`, which reads them off the published list, the
+  recording and the manifest; change those, not the page. It has no state
+  called verified: while the manifest lists no release it says so, and with
+  one it names the release and the command that checks it. A CI run is a
+  record of a commit and is never shown as evidence of a deployment.
+- Every link on the judge page is a page the build makes or an address made
+  from the manifest's repository name, and a test follows them. Do not add a
+  placeholder link, a badge fetched from another host, or a button for
+  something that does not exist yet: the video button is drawn only when
+  `VIDEO` in `judge.ts` is set. The page promises no duration; how long the
+  tour takes is measured, not written in.
+- The judge page is drawn at build time and reads no address. Its only
+  request after loading is the read-only check of the published proof, and
+  everything else on it works with no network.
 - The lab's page calls no network and keeps nothing in the browser, so it
   cannot touch a shop or another tab. `lab.ts` is Node only and stays out
   of `web/`; a test follows the page's imports to check both.

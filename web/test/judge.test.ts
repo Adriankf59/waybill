@@ -1,0 +1,361 @@
+// The judge page (stage 3D): that a finished order's proof is one click away
+// and needs no wallet (J01), that its states are said in words and its
+// structure is one a keyboard and a screen reader can use (J02), that it
+// shows every verifier status and a ledger out of reach, links nowhere that
+// is not there and claims no verified deployment (J03), that nothing private
+// is on it (J04), and that the old ways in are where they were (J05).
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, normalize } from "node:path";
+import { test } from "node:test";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { parseDeployment } from "../../packages/release/src/deployment.ts";
+import { SimLedger } from "../../packages/shop/src/sim.ts";
+import { CI_RUN, ciRunUrl, featured, firstProof, linksOf, PATHS, proofPath, quickStart, recoveryFacts, releaseOf, VIDEO } from "../lib/judge.ts";
+import { loadProofs, receiptOf, verifyProof, type LedgerEvidence, type OrderProof, type Proofs, type PublicReceipt, type Verdict } from "../lib/proof.ts";
+import { loadTrace, scenarioOf, viewOf } from "../lib/recovery.ts";
+import { currencyFrom } from "../lib/shop.ts";
+import { STRINGS } from "../lib/strings.ts";
+
+(globalThis as { React?: unknown }).React = React;
+type View = (props: Record<string, unknown>) => React.ReactNode;
+const { JudgePage, ProofStatus } = (await import(String("../components/judge.tsx"))) as { JudgePage: View; ProofStatus: View };
+
+const en = (key: string) => STRINGS.en[key] as string;
+const clean = (markup: string) => markup.replaceAll("&#x27;", "'").replaceAll("&amp;", "&").replaceAll("&quot;", '"');
+const PAGE = clean(renderToStaticMarkup(React.createElement(JudgePage, {})));
+// Outside a build, the link component writes a page's address without the closing slash the built site serves it at
+// (`trailingSlash` is the build's setting). The addresses are compared as the site has them.
+const local = (href: string) => (href.startsWith("/") ? href.replace(/^(\/[\w-]+)(?=\?|$)/, "$1/") : href);
+const hrefs = (markup: string) => [...markup.matchAll(/href="([^"]*)"/g)].map(([, href]) => local(href as string));
+
+const DEPLOYMENT = parseDeployment(JSON.parse(readFileSync("deployments/testnet.json", "utf8")));
+const published = (): Proofs => {
+  const loaded = loadProofs(JSON.parse(readFileSync("web/lib/proofs.json", "utf8")));
+  assert.ok(loaded.ok);
+  return loaded.proofs;
+};
+/** The pages the site is built with, as the addresses they are served at. */
+const ROUTES = ["/", ...readdirSync("web/app/(app)", { withFileTypes: true }).filter((entry) => entry.isDirectory() && existsSync(`web/app/(app)/${entry.name}/page.tsx`)).map((entry) => `/${entry.name}/`)];
+
+// --- J01 ------------------------------------------------------------------------------------
+
+test("J01 a finished order's proof is one click from the judge page, by a link that needs no wallet and no login", () => {
+  const found = featured(published());
+  const first = firstProof(found) as OrderProof;
+  // What was read from a network comes before what was simulated; both are published, by their own ids.
+  assert.deepEqual([first.basis, found.simulated?.basis, found.ledger?.merchant], ["testnet", "fixture", null]);
+  assert.equal(first, found.order ?? found.ledger);
+  assert.match(proofPath(first), /^\/proof\/\?id=[osl][0-9a-f]{24}$/);
+  // The page links straight to it, twice (the third way in, and the proof it has already checked), and to the simulated whole order.
+  assert.equal(hrefs(PAGE).filter((href) => href === proofPath(first)).length, 2);
+  assert.ok(hrefs(PAGE).includes(proofPath(found.simulated as OrderProof)));
+  assert.ok(PAGE.includes(en("judge.path.proof.go")) && PAGE.includes(en("judge.live.open")) && PAGE.includes(en("judge.path.proof.simulated")));
+  // The three ways in, in the order asked for, each with its own button.
+  const paths = [...PAGE.matchAll(/<li class="card">.*?<h2>(.*?)<\/h2>/gs)].map(([, title]) => title);
+  assert.deepEqual(paths, [en("judge.path.checkout"), en("judge.path.lab"), en("judge.path.proof")]);
+  for (const href of [PATHS.xlm, PATHS.usdc, PATHS.lab]) assert.ok(hrefs(PAGE).includes(href), href);
+  // The page is drawn at build time: it reads no address, so a direct visit and a refresh need nothing but the file.
+  const shell = readFileSync("web/components/judge.tsx", "utf8");
+  assert.doesNotMatch(shell, /useSearchParams|useHydrated|location\.|localStorage|sessionStorage/);
+  assert.doesNotMatch(readFileSync("web/app/(app)/judge/page.tsx", "utf8"), /Suspense|searchParams/);
+  assert.ok(PAGE.includes(en("judge.title")) && PAGE.includes(en("judge.lede")));
+  // With nothing published, "verify" still leads somewhere that exists, and no proof is invented.
+  assert.equal(firstProof(featured({ schema: "waybill-order-proofs/1", proofs: [] })), null);
+  const onlySimulated = featured({ schema: "waybill-order-proofs/1", proofs: [found.simulated as OrderProof] });
+  assert.equal(firstProof(onlySimulated), found.simulated);
+  // An order whose file the shop did not release is not offered as a finished order, published or not.
+  const held: OrderProof = {
+    ...first,
+    id: `o${"1".repeat(24)}`,
+    merchant: { product: "icons", currency: "XLM", asked: "100000000", state: "needs_review", entitlements: 0, deliveries: 1, acknowledgedAt: "2026-12-20T00:00:00Z", fulfilledAt: null, review: "other-amount", event: null, recordedAt: "2026-12-20T00:00:00Z" },
+  };
+  const withHeld = featured({ schema: "waybill-order-proofs/1", proofs: [held, found.simulated as OrderProof] });
+  assert.deepEqual([withHeld.order, withHeld.ledger, firstProof(withHeld)], [null, null, found.simulated]);
+  // A shipped order of the shop's on a network is, and it then comes before a proof of the ledger alone.
+  const shipped: OrderProof = {
+    ...held,
+    id: `o${"2".repeat(24)}`,
+    merchant: {
+      ...(held.merchant as NonNullable<OrderProof["merchant"]>),
+      state: "fulfilled",
+      entitlements: 1,
+      fulfilledAt: "2026-12-20T00:00:05Z",
+      review: null,
+      event: { id: "4294967296-0", tx: "cd".repeat(32), ledger: 1000, paidAt: "2026-12-20T00:00:00Z", asked: "100000000", net: "99500000", fee: "500000" },
+    },
+  };
+  assert.equal(firstProof(featured({ schema: "waybill-order-proofs/1", proofs: [found.ledger as OrderProof, held, shipped, found.simulated as OrderProof] })), shipped);
+});
+
+// --- J02 ------------------------------------------------------------------------------------
+
+test("J02 the page is one a keyboard and a screen reader can use, and every line is in both languages", () => {
+  // One heading for the page, and every part under a heading of its own that names it.
+  assert.equal(PAGE.match(/<h1[ >]/g)?.length, 1);
+  const labelled = [...PAGE.matchAll(/aria-labelledby="([\w-]+)"/g)].map(([, id]) => id);
+  assert.deepEqual(labelled, ["judge-proof", "judge-demo", "judge-dep", "judge-ci", "judge-dev", "judge-limits"]);
+  for (const id of labelled) assert.match(PAGE, new RegExp(`<h2 id="${id}">`));
+  // The three ways in are a numbered list with a name; what changes after loading is announced.
+  assert.ok(PAGE.includes(`<ol class="judge__paths" aria-label="${en("judge.paths")}">`));
+  assert.match(PAGE, /<div aria-live="polite">/);
+  // Every control is a link or a button, so each takes the keyboard by itself; none is a div with a handler.
+  assert.doesNotMatch(readFileSync("web/components/judge.tsx", "utf8"), /<div[^>]*onClick|<span[^>]*onClick|tabIndex=\{-1\}/);
+  assert.match(PAGE, /<button type="button" class="btn btn--ghost" aria-disabled="false">/);
+  // A link that leaves the site opens beside it and gives the new page no handle on this one.
+  for (const [tag] of PAGE.matchAll(/<a [^>]*target="_blank"[^>]*>/g)) assert.match(tag, /rel="noopener"/);
+  // The code sample can be reached and scrolled without a mouse.
+  assert.match(PAGE, /<pre tabindex="0">/);
+
+  const sources = ["web/components/judge.tsx"].map((file) => readFileSync(file, "utf8")).join("\n");
+  const used = new Set<string>();
+  for (const [, key] of sources.matchAll(/"((?:judge|common|proof|lab|shop|pay)\.[\w.-]+)"/g)) used.add(key as string);
+  for (const role of ["demo-shop", "example", "legacy"]) used.add(`judge.dep.role.${role}`);
+  for (const n of [1, 2, 3, 4, 5, 6]) used.add(`judge.limits.${n}`);
+  used.add(`judge.ci.${CI_RUN.conclusion}`);
+  for (const kind of ["fixture", "ledger", "order"]) used.add(`proof.kind.${kind}`);
+  assert.ok(used.size > 80, `only ${used.size} keys were found`);
+  // Names that are the same in both languages; everything else left the same was not translated.
+  const same = new Set(["judge.ci.commit"]);
+  for (const key of used) {
+    for (const lang of ["en", "id"] as const) assert.ok((STRINGS[lang][key] ?? "").length > 0, `${key} is missing in ${lang}`);
+    if (key.startsWith("judge.") && !same.has(key)) assert.notEqual(STRINGS.en[key], STRINGS.id[key], `${key} is the same text in both languages`);
+    const names = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map(([, name]) => name).sort();
+    assert.deepEqual(names(STRINGS.id[key] as string), names(STRINGS.en[key] as string), key);
+  }
+  assert.deepEqual(Object.keys(STRINGS.en).filter((key) => key.startsWith("judge.") && !used.has(key)), []);
+  // No line promises a duration: how long the tour takes is measured, not written into the page.
+  for (const lang of ["en", "id"] as const) {
+    for (const key of Object.keys(STRINGS[lang]).filter((one) => one.startsWith("judge."))) assert.doesNotMatch(STRINGS[lang][key] as string, /\b(minutes?|menit|seconds?|detik)\b/i, key);
+  }
+});
+
+// --- J03 ------------------------------------------------------------------------------------
+
+const NETWORK = "Test SDF Network ; September 2015";
+const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
+const XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+const proof: OrderProof = { id: `l${"0".repeat(24)}`, basis: "testnet", network: NETWORK, vault: VAULT, invoice: "1", asset: XLM, merchant: null, fixture: null };
+
+/** A receipt for each thing the ledger's check can come to, made by the verifier itself from a simulated vault. */
+function receipts(): Record<Verdict, PublicReceipt> {
+  const sim = new SimLedger(VAULT, () => Date.UTC(2026, 11, 20));
+  const { invoiceId } = sim.issue({ asset: XLM, amount: 100_000_000n });
+  sim.pay(invoiceId, 100_000_000n);
+  const transfers = sim.incoming();
+  const read: LedgerEvidence = {
+    basis: "testnet",
+    network: { read: true, value: NETWORK },
+    invoice: { read: true, value: sim.read(invoiceId) },
+    events: { read: true, value: { own: sim.all(), transfers, ledgers: transfers.map((one) => [one.ledger, one.ledger]), complete: true, recorded: false } },
+    feeBps: { read: true, value: 50 },
+    executable: { read: true, value: DEPLOYMENT.contracts.find((one) => one.id === VAULT)?.build ?? null },
+  };
+  const failed = { read: false, why: "fetch failed" } as const;
+  const of = (one: OrderProof, evidence: LedgerEvidence) => receiptOf(one, verifyProof(one, evidence, DEPLOYMENT), "2026-12-20T12:00:00.000Z");
+  return {
+    VERIFIED: of(proof, read),
+    PARTIAL: of(proof, { ...read, events: failed }),
+    MISMATCH: of({ ...proof, asset: VAULT }, read),
+    UNAVAILABLE: of(proof, { basis: "testnet", network: failed, invoice: failed, events: failed, feeBps: failed, executable: failed }),
+  };
+}
+
+test("J03 the checked proof is shown in each of the four statuses and with the ledger out of reach, always in words", () => {
+  const status = (receipt: PublicReceipt | null, checking = false) => clean(renderToStaticMarkup(React.createElement(ProofStatus, { proof, receipt, checking, onAgain: () => undefined })));
+  const made = receipts();
+  for (const verdict of ["VERIFIED", "PARTIAL", "MISMATCH", "UNAVAILABLE"] as const) {
+    assert.equal(made[verdict].verdicts.ledger, verdict);
+    const drawn = status(made[verdict]);
+    // The word for the verdict, and what the word means: the colour only repeats it.
+    assert.ok(drawn.includes(`<b data-v="${verdict}">${en(`proof.verdict.${verdict}`)}</b><small>${en(`proof.verdict.${verdict}.fine`)}</small>`), verdict);
+    assert.ok(drawn.includes(`${made[verdict].coverage.agree} of ${made[verdict].coverage.checks} checks agree`), verdict);
+    // The three layers stay apart here too: the ledger's word is not the deployment's or the merchant's.
+    assert.equal(drawn.match(/<div class="card" data-layer="/g)?.length, 3);
+    assert.equal(drawn.includes(en("judge.live.offline")), verdict === "UNAVAILABLE", verdict);
+  }
+  // Out of reach: said plainly, with what still works and how to check on one's own machine, and a way to read again.
+  const dark = status(made.UNAVAILABLE);
+  assert.ok(dark.includes(en("judge.live.offline.fine")) && dark.includes("npm run demo:recovery") && dark.includes(`>${en("judge.live.again")}</button>`));
+  assert.ok(!dark.includes(`>${en("proof.verdict.VERIFIED")}<`));
+  // Still reading: a line that says so, no verdict yet, and the way to the full proof already there.
+  const waiting = status(null, true);
+  assert.ok(waiting.includes(en("judge.live.reading")) && !waiting.includes("data-v=") && hrefs(waiting).includes(proofPath(proof)));
+  assert.match(waiting, /aria-disabled="true"[^>]*>Reading…<\/button>/);
+  // The page as built shows that state: nothing on it is a verdict nobody has read yet.
+  assert.ok(PAGE.includes(en("judge.live.reading")) && !PAGE.includes("data-v="));
+});
+
+test("J03 no verified deployment is shown while no release exists, and CI is not passed off as one", () => {
+  const release = releaseOf(DEPLOYMENT);
+  // The manifest as it stands: no build listed was made by a workflow.
+  assert.deepEqual([release.state, release.releases, release.current.kind, release.current.tag], ["none", 0, "unattested", null]);
+  assert.ok(release.contracts.length >= 4 && release.contracts.every((contract) => contract.kind === "unattested"));
+  const section = PAGE.slice(PAGE.indexOf('aria-labelledby="judge-dep"'), PAGE.indexOf('aria-labelledby="judge-ci"'));
+  assert.ok(section.includes(en("judge.dep.none")) && section.includes(en("judge.dep.none.fine")) && section.includes("npm run verify:deployment"));
+  assert.match(section, /class="msg msg--warn/);
+  assert.doesNotMatch(section, /msg--good|data-v="VERIFIED"/);
+  // Nowhere does the page call a deployment verified, in either language: the only uses of the word say it is not, or how to get there.
+  for (const lang of ["en", "id"] as const) {
+    for (const key of Object.keys(STRINGS[lang]).filter((one) => one.startsWith("judge."))) {
+      const text = STRINGS[lang][key] as string;
+      if (/verified deployment|deployment terverifikasi|terverifikasi|verified/i.test(text)) {
+        assert.ok(["judge.dep.none", "judge.dep.recorded.fine", "judge.dep.guide", "judge.limits.4"].includes(key), `${key} speaks of something verified: ${text}`);
+      }
+    }
+    assert.match(STRINGS[lang]["judge.dep.none"] as string, /^(Not a verified|Bukan deployment terverifikasi)/);
+  }
+  // A manifest that does name a release: the page would name it and say how to check it. There is no state called verified.
+  const sha = "a".repeat(64);
+  const withRelease = releaseOf(
+    parseDeployment({
+      schema: "waybill-deployment/1",
+      network: { name: "testnet", passphrase: NETWORK },
+      repository: "Adriankf59/waybill",
+      current: sha,
+      builds: [
+        {
+          kind: "release",
+          sha256: sha,
+          tag: "v0.1.0",
+          commit: "b".repeat(40),
+          workflow: ".github/workflows/release.yml",
+          artifact: { name: "invoice_vault.wasm", bytes: 1000 },
+          release: "https://github.com/Adriankf59/waybill/releases/tag/v0.1.0",
+          attestation: "https://github.com/Adriankf59/waybill/attestations/123",
+        },
+      ],
+      contracts: [{ id: VAULT, role: "demo-shop", build: sha, transaction: null }],
+    }),
+  );
+  assert.deepEqual([withRelease.state, withRelease.current.tag, withRelease.releases, withRelease.contracts[0]?.kind], ["recorded", "v0.1.0", 1, "release"]);
+  assert.doesNotMatch(readFileSync("web/lib/judge.ts", "utf8"), /state: "none" \| "recorded" \| /);
+
+  // CI: a record of one run of one commit, said to be that, with the runs one click away, and said not to be about deployment.
+  const ci = PAGE.slice(PAGE.indexOf('aria-labelledby="judge-ci"'), PAGE.indexOf('aria-labelledby="judge-dev"'));
+  assert.ok(ci.includes(en("judge.ci.notDeploy")) && ci.includes(CI_RUN.id) && ci.includes(CI_RUN.commit.slice(0, 7)));
+  assert.ok(ci.includes("As GitHub showed it on") && ci.includes("not a live status"));
+  assert.ok(hrefs(ci).includes(ciRunUrl(DEPLOYMENT.repository)) && hrefs(ci).includes(linksOf(DEPLOYMENT.repository).ci));
+  // No badge or other picture is fetched from elsewhere to stand in for a status.
+  assert.doesNotMatch(PAGE, /<img|<iframe|<video|badge\.svg/);
+});
+
+test("J03 every link leads somewhere that is there, the video has no button while there is no video, and the page sends nothing", () => {
+  const links = linksOf(DEPLOYMENT.repository);
+  const outside = new Set<string>([...Object.values(links), ciRunUrl(DEPLOYMENT.repository), ...DEPLOYMENT.contracts.map((contract) => `https://stellar.expert/explorer/testnet/contract/${contract.id}`)]);
+  const ids = new Set(published().proofs.map((one) => one.id));
+  const all = hrefs(PAGE);
+  assert.ok(all.length >= 25);
+  for (const href of all) {
+    assert.ok(href !== "" && href !== "#" && !href.startsWith("javascript:"), `a placeholder link: ${JSON.stringify(href)}`);
+    if (href.startsWith("https://")) {
+      assert.ok(outside.has(href), `a link to somewhere the page has no evidence for: ${href}`);
+      continue;
+    }
+    // A page of this site that the build makes, and for a proof, one that is published.
+    const [path, query] = href.split("?");
+    assert.ok(ROUTES.includes(path as string), `${href} is not a page of the site`);
+    if (path === "/proof/" && query !== undefined) assert.ok(ids.has(query.replace("id=", "")), `${href} is not a published proof`);
+    if (path === "/shop/" && query !== undefined) assert.equal(query, "currency=XLM");
+  }
+  // Every GitHub address is made from the repository the manifest names.
+  for (const href of Object.values(links)) assert.ok(href.startsWith(`https://github.com/${DEPLOYMENT.repository}`), href);
+  // No video exists, so nothing offers one; when there is one, a button is drawn for it and for nothing else.
+  assert.equal(VIDEO, null);
+  assert.ok(!PAGE.includes("judge__video") && !PAGE.includes(en("judge.video")));
+  assert.match(readFileSync("web/components/judge.tsx", "utf8"), /\{VIDEO !== null \? \(\s*<a className="btn btn--ghost btn--small judge__video" href=\{VIDEO\}/);
+
+  // The quick start is made of scripts this repository has, and of a fixture that is there.
+  const scripts = (JSON.parse(readFileSync("package.json", "utf8")) as { scripts: Record<string, string> }).scripts;
+  const commands = quickStart(DEPLOYMENT.repository);
+  for (const [, script] of commands.join("\n").matchAll(/npm run ([\w:-]+)/g)) assert.ok(script !== undefined && scripts[script] !== undefined, `npm run ${script} is not a script`);
+  assert.ok(commands.includes("npm test") && scripts.test !== undefined);
+  assert.ok(existsSync("packages/release/test/fixture.json") && commands.some((one) => one.includes("packages/release/test/fixture.json")));
+  // None of them sends a transaction: the two that do are named apart, as going further.
+  assert.ok(!commands.some((one) => /npm run (dev|demo)\b(?!:)/.test(one)));
+  assert.ok(PAGE.includes(en("judge.dev.note")));
+  for (const command of commands) assert.ok(PAGE.includes(command), command);
+
+  // What the recording came to is read from the recording, at its last step.
+  const loaded = loadTrace(JSON.parse(readFileSync("web/lib/recovery-trace.json", "utf8")));
+  assert.ok(loaded.ok);
+  const facts = recoveryFacts(loaded.trace);
+  const outage = scenarioOf(loaded.trace, "outage");
+  const end = viewOf(loaded.trace, { scenario: "outage", at: outage.steps.length - 1, playing: false });
+  assert.deepEqual(facts, { failed: 2, restarts: 1, requests: end.counts.requests, repeats: 3, received: end.counts.received, rights: 1, scenarios: 7 });
+  assert.ok(PAGE.includes("2 tries fail") && PAGE.includes("3 more times") && PAGE.includes("Rights to the file at the end: 1."));
+
+  // The page and its model neither sign nor send, and bundle no wallet, no pay flow and no shop client.
+  for (const file of ["web/components/judge.tsx", "web/lib/judge.ts", "web/lib/proof-read.ts"]) {
+    assert.doesNotMatch(readFileSync(file, "utf8"), /fetch\(|XMLHttpRequest|sendBeacon|signTransaction|\.submit\(|method:|localStorage|document\.cookie/, file);
+  }
+  const files = reachable("web/components/judge.tsx");
+  for (const kept of ["web/lib/wallet.ts", "web/lib/shop.ts", "web/components/pay.tsx", "web/components/shop.tsx", "web/components/wallet-dialog.tsx", "packages/shop/src/orders.ts", "packages/shop/src/publish.ts", "packages/shop/src/lab.ts"]) {
+    assert.ok(!files.includes(kept), `${kept} is bundled with the judge page`);
+  }
+  for (const file of files.filter((one) => !one.endsWith(".json"))) assert.doesNotMatch(readFileSync(file, "utf8"), /from\s+"node:|require\(/, `${file} imports a Node module`);
+});
+
+function reachable(entry: string): string[] {
+  const seen = new Set<string>();
+  const queue = [normalize(entry)];
+  while (queue.length > 0) {
+    const file = queue.pop() as string;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (file.endsWith(".json")) continue;
+    for (const [, only, target] of readFileSync(file, "utf8").matchAll(/^(?:import|export)\s+(type\s)?[^;]*?"(\.[^"]+)";/gm)) {
+      if (only !== undefined) continue;
+      const next = normalize(join(dirname(file), target as string));
+      assert.ok(existsSync(next), `${file} imports ${target}, which is not there`);
+      queue.push(next);
+    }
+  }
+  return [...seen].map((file) => file.replaceAll("\\", "/")).sort();
+}
+
+// --- J04 ------------------------------------------------------------------------------------
+
+test("J04 nothing private is on the judge page, and its links to proofs open no file", () => {
+  // Hashes of code and ids of contracts are public and are on the page. Nothing shaped like an order's id is.
+  const text = PAGE.replace(/title="[0-9a-f]{64}"/g, "").replace(/runs\/\d+/g, "");
+  assert.doesNotMatch(text, /\b[0-9a-f]{32}\b/);
+  assert.doesNotMatch(PAGE, /shop-api|\/download|order=|signature|v1=|webhookSecret|invoicerSecret|S[A-Z2-7]{55}/);
+  // A proof is linked by its public id, and that id is one the published list holds.
+  const proofs = hrefs(PAGE).filter((href) => href.startsWith("/proof/?"));
+  assert.ok(proofs.length >= 3);
+  for (const href of proofs) assert.match(href, /^\/proof\/\?id=[osl][0-9a-f]{24}$/);
+  // The published list the page reads has no order's id, no file and no signature in it (stage 3C checks how it is made).
+  const list = readFileSync("web/lib/proofs.json", "utf8");
+  assert.doesNotMatch(list, /"id": "[0-9a-f]{32}"|download|shop-api|signature|payLink/);
+  // The checked proof on the page is drawn from the public receipt and from nothing else.
+  assert.match(readFileSync("web/components/judge.tsx", "utf8"), /export function ProofStatus\(\{ proof, receipt, checking, onAgain \}: \{ proof: OrderProof; receipt: PublicReceipt \| null;/);
+  // The only thing the link to the shop carries is which currency to open on.
+  assert.deepEqual([PATHS.xlm, PATHS.usdc], ["/shop/?currency=XLM", "/shop/"]);
+});
+
+// --- J05 ------------------------------------------------------------------------------------
+
+test("J05 the old ways in are where they were: landing, checkout, dashboard, docs, shop, lab and proofs, with XLM and USDC as before", () => {
+  // Every page the site had is still a page, and the new one is beside them, not in place of one.
+  for (const route of ["/", "/pay/", "/dashboard/", "/docs/", "/shop/", "/recovery/", "/proof/", "/judge/"]) assert.ok(ROUTES.includes(route), route);
+  assert.ok(existsSync("web/app/(site)/page.tsx"));
+  // The app's header still leads to each of them.
+  const header = readFileSync("web/components/ui.tsx", "utf8");
+  for (const href of ["/dashboard/", "/shop/", "/recovery/", "/proof/", "/judge/", "/docs/"]) assert.match(header, new RegExp(`href="${href}"`));
+  // The landing page keeps its own calls to action; the judge page is one more link in its footer.
+  const landing = readFileSync("web/components/landing/landing.tsx", "utf8");
+  for (const href of ['href="/shop/"', 'href="/dashboard/"', 'href="/docs/"', 'href="/recovery/"', 'href="/judge/"']) assert.ok(landing.includes(href), href);
+  assert.ok(landing.includes('t("hero.cta")'));
+  // Quick XLM is the shop opened on XLM; the plain link is the shop as anyone gets it, on USDC. Neither orders or sends.
+  assert.equal(currencyFrom(new URLSearchParams(PATHS.xlm.split("?")[1]).get("currency")), "XLM");
+  assert.equal(currencyFrom(new URLSearchParams(PATHS.usdc.split("?")[1] ?? "").get("currency")), "USDC");
+  // The page says what USDC needs, in the words the shop itself uses.
+  assert.ok(PAGE.includes(en("shop.usdcNote")) && /trustline/.test(en("shop.usdcNote")));
+  // The pay page, the dashboard and the docs are not touched by the judge page: none of them imports it.
+  for (const file of ["web/components/pay.tsx", "web/components/dashboard.tsx", "web/components/docs.tsx", "web/components/shop.tsx", "web/components/recovery.tsx"]) {
+    assert.doesNotMatch(readFileSync(file, "utf8"), /judge/, file);
+  }
+});

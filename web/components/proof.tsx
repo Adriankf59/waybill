@@ -15,30 +15,14 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useReducer, useRef } from "react";
 
-import manifest from "../../deployments/testnet.json";
-import { parseDeployment, type Deployment } from "../../packages/release/src/deployment.ts";
-import { executableOf } from "../../packages/release/src/ledger.ts";
-import { Vault } from "../../packages/sdk/src/index.ts";
 import { useHydrated } from "../hooks/hydrated.ts";
 import { useLanguage, useT } from "../hooks/language.tsx";
-import { chain, vaultRecording } from "../lib/config.ts";
-import { loadInvoiceEvents } from "../lib/data.ts";
-import { findProof, fixtureEvidence, gather, loadProofs, proofIdFrom, receiptOf, receiptText, turn, unchecked, verifyProof, type OrderProof, type Readers } from "../lib/proof.ts";
-import published from "../lib/proofs.json";
+import { checkProof, PUBLISHED } from "../lib/proof-read.ts";
+import { findProof, proofIdFrom, receiptText, turn, unchecked, type OrderProof } from "../lib/proof.ts";
 import { invoiceLabel, when } from "../lib/ui.ts";
 import { ReceiptView } from "./proof-receipt.tsx";
 import { AppHeader, Message, Spinner } from "./ui.tsx";
 
-/** Read once: the published proofs are part of the page, not something fetched. */
-const PUBLISHED = loadProofs(published);
-/** The deployment manifest of this repository. One that does not read is treated as none. */
-const DEPLOYMENT: Deployment | null = (() => {
-  try {
-    return parseDeployment(manifest);
-  } catch {
-    return null;
-  }
-})();
 const PUBLISH = "npm run proof:publish";
 
 /** The proof comes from the link, which the server does not have: until hydration only the header is drawn. */
@@ -129,19 +113,6 @@ function Index({ proofs }: { proofs: OrderProof[] }) {
   );
 }
 
-/** The reads a check makes of testnet. Every one only reads, and none carries the proof's id. */
-function readersOf(proof: OrderProof): Readers {
-  const vault = new Vault(chain, proof.vault);
-  const invoice = BigInt(proof.invoice);
-  return {
-    network: async () => (await chain.server.getNetwork()).passphrase,
-    invoice: () => vault.invoice(invoice),
-    events: () => loadInvoiceEvents(vault, invoice, () => vaultRecording(proof.vault)),
-    feeBps: async () => (await vault.config()).feeBps,
-    executable: () => executableOf(chain.server, proof.vault),
-  };
-}
-
 function Receipt({ proof }: { proof: OrderProof }) {
   const t = useT();
   const { lang } = useLanguage();
@@ -152,11 +123,7 @@ function Receipt({ proof }: { proof: OrderProof }) {
   const check = useCallback(() => {
     const run = ++runs.current;
     dispatch({ type: "start", id: proof.id });
-    void (async () => {
-      const evidence = proof.basis === "fixture" ? fixtureEvidence(proof) : await gather(readersOf(proof));
-      const report = verifyProof(proof, evidence, DEPLOYMENT);
-      dispatch({ type: "done", id: proof.id, run, receipt: receiptOf(proof, report, new Date().toISOString()), model: report.model });
-    })();
+    void checkProof(proof).then((checked) => dispatch({ type: "done", id: proof.id, run, receipt: checked.receipt, model: checked.model }));
   }, [proof]);
   useEffect(() => check(), [check]);
 

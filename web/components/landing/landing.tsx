@@ -603,6 +603,7 @@ export function Landing() {
               <a href="#who">{t("nav.who")}</a>
               <a href="/shop/">{t("nav.shop")}</a>
               <a href="/recovery/">{t("foot.lab")}</a>
+              <a href="/judge/">{t("foot.judge")}</a>
             </div>
             <div>
               <p>{t("foot.dev")}</p>

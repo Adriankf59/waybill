@@ -40,6 +40,27 @@ const STATUS_CHIPS: Record<string, { kind: string; label: string }> = {
 /** The word for a verdict. A fixture that agrees is a match: "verified" is for what was read from a network. */
 export const verdictWord = (verdict: Verdict, basis: PublicReceipt["basis"]) => (verdict === "VERIFIED" && basis === "fixture" ? "MATCH" : verdict);
 
+/** The three layers' verdicts, each as a word and what the word means. The colour repeats the word; it does not carry it. */
+export function Verdicts({ receipt }: { receipt: PublicReceipt }) {
+  const t = useT();
+  return (
+    <dl className="proof__verdicts">
+      {LAYERS.map((layer) => {
+        const word = verdictWord(receipt.verdicts[layer], receipt.basis);
+        return (
+          <div className="card" key={layer} data-layer={layer}>
+            <dt>{t(`proof.layer.${layer}`)}</dt>
+            <dd>
+              <b data-v={word}>{t(`proof.verdict.${word}`)}</b>
+              <small>{t(`proof.verdict.${word}.fine`)}</small>
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
 function Section({ title, sources, children }: { title: string; sources: (Source | null)[]; children: ReactNode }) {
   const t = useT();
   const named = [...new Set(sources.filter((source): source is Source => source !== null))];
@@ -93,20 +114,7 @@ export function ReceiptView({ receipt, model }: { receipt: PublicReceipt; model:
 
   return (
     <div className="proof__receipt">
-      <dl className="proof__verdicts">
-        {LAYERS.map((layer) => {
-          const word = verdictWord(receipt.verdicts[layer], receipt.basis);
-          return (
-            <div className="card" key={layer} data-layer={layer}>
-              <dt>{t(`proof.layer.${layer}`)}</dt>
-              <dd>
-                <b data-v={word}>{t(`proof.verdict.${word}`)}</b>
-                <small>{t(`proof.verdict.${word}.fine`)}</small>
-              </dd>
-            </div>
-          );
-        })}
-      </dl>
+      <Verdicts receipt={receipt} />
 
       {model !== null ? (
         <OrderTimeline

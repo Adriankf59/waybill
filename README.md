@@ -257,6 +257,34 @@ npm run shop:setup   # once
 npm run shop
 ```
 
+### For judges
+
+`/judge/` puts the whole project on one screen, for someone with a few
+minutes: what Waybill is for, and three ways to see it work.
+
+1. **Try live checkout**: the demo shop on Stellar testnet, opened on XLM
+   (`/shop/?currency=XLM`, no trustline and no swap) or on USDC as anyone
+   gets it. The link only chooses the currency.
+2. **Simulate recovery**: the recovery lab, with no wallet and no ledger.
+3. **Verify an order**: a published order proof, one click away, read again
+   from testnet as it opens. No wallet and no login.
+
+The page adds no feature of its own. Under the three ways in it checks the
+published proof as it loads and shows the three verdicts, then points at the
+customer and merchant views, the deployment manifest, the CI runs, a
+quick-start that needs no network, and the known limits.
+
+What it says is worked out from what the repository holds
+([`web/lib/judge.ts`](web/lib/judge.ts)), not written in: which proof to
+show comes from the published list, the recovery figures from the lab's
+recording, and the release status from the deployment manifest. So it shows
+**"Not a verified deployment: no release has been cut"** for as long as the
+manifest lists no release, and it has no state called verified at all: who
+built a vault's code is a signature's to say, and no browser checks one. A
+passing CI run is shown as a record of one commit, and is said not to be
+evidence of what is deployed. There is no video button, because there is no
+video.
+
 ### Order proofs
 
 `/proof/?id=<public id>` shows what anyone can check about one order,
@@ -432,7 +460,7 @@ Without arguments the first three read the example vault on testnet.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 210 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 217 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run typecheck
@@ -577,6 +605,7 @@ after the payment was confirmed.
 | Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
 | Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download. The order's page shows a customer view and a merchant view of the one order |
+| Judge page | Working: `/judge/` is one screen with three ways in (live checkout in XLM or USDC, the recovery lab, a published order proof), the proof checked live, and the deployment, CI, quick-start and limits beneath. It claims no verified deployment |
 | Order proof | Working: `/proof/?id=…` checks one published order without a wallet, in three layers judged apart (ledger, merchant record, deployment), with Verify again, a JSON export and a print view. Ships with a simulated example and a ledger-only proof of an invoice on testnet. No order of the live shop is published yet |
 | Recovery lab | Working: `/recovery/` replays a recording of the delivery engine and the shop's server through seven scenarios (an outage, a normal checkout, a duplicate notification, a payment in part, for another amount, too late, and after a cancellation), in the same two views. A simulation with a fixture ledger; a static page that calls nothing |
 | Verified deployment | The release workflow, the deployment manifest and `npm run verify:deployment` are in place and tested offline. No release has been cut: on testnet the command reports `NOT VERIFIED` |

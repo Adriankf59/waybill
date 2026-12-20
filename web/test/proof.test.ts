@@ -541,8 +541,10 @@ test("P04 the page reads the link's id and nothing else from it, sends it nowher
   assert.match(shell, /findProof\(PUBLISHED\.proofs, proofIdFrom\(asked\)\)/);
   // What was asked for is not shown back, and no request carries it: the reads name the vault and the invoice.
   assert.doesNotMatch(shell, /\{asked\}|fetch\(|XMLHttpRequest|localStorage|sessionStorage|document\.cookie|sendBeacon/);
-  assert.match(shell, /vaultRecording\(proof\.vault\)/);
-  assert.doesNotMatch(shell.slice(shell.indexOf("function readersOf"), shell.indexOf("function Receipt(")), /proof\.id/);
+  const reads = readFileSync("web/lib/proof-read.ts", "utf8");
+  assert.match(reads, /vaultRecording\(proof\.vault\)/);
+  assert.doesNotMatch(reads, /proof\.id|fetch\(|localStorage|method:/);
+  assert.match(shell, /void checkProof\(proof\)\.then\(/);
 
   const files = reachable("web/components/proof.tsx");
   // The proofs, their schema, the verifier and what it is built on. No shop server, no publisher, no lab, nothing of Node's.

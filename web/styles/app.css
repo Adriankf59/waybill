@@ -2670,6 +2670,137 @@ td.desc.is-missing {
     gap: 6px;
   }
 }
+/* ------------------------------------------------------------- judge page */
+/* What Waybill is for and three ways in, on one screen. Cards, tags and
+   buttons as everywhere else; new are the three numbered paths. */
+.judge .shop__head {
+  max-width: 860px;
+  margin-bottom: 28px;
+}
+.judge .shop__head h1 {
+  text-wrap: balance;
+}
+.judge__eyebrow {
+  margin-bottom: 12px;
+  font: 400 12px/1.5 var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--body);
+}
+.judge__video {
+  margin-top: 18px;
+}
+.judge__paths {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 32px;
+}
+.judge__paths > li {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px;
+}
+.judge__paths h2 {
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+}
+.judge__paths li > p {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--body);
+}
+.judge__paths .judge__n {
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  color: var(--soft);
+}
+.judge__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+/* The buttons sit on one line across the three cards, whatever the text above them runs to. */
+.judge__go {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 6px;
+}
+.judge__go .btn {
+  height: auto;
+  min-height: 48px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  white-space: normal;
+  text-align: left;
+}
+.judge__proof,
+.judge__demo,
+.judge__board {
+  margin-bottom: 32px;
+}
+.judge__proof .proof__verdicts {
+  margin: 4px 0 14px;
+}
+.judge__proof .judge__go {
+  margin-top: 18px;
+}
+/* As tall as the three verdicts that take its place, so the page does not jump when they arrive. */
+.judge__wait {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 132px;
+  font-size: 14px;
+  color: var(--body);
+}
+.judge__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 22px;
+  margin-top: 18px;
+}
+.judge__facts {
+  margin-top: 18px;
+}
+.judge__facts a {
+  color: var(--blue);
+}
+.judge__code {
+  margin: 0 0 14px;
+}
+.judge__code pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 980px) {
+  .judge__paths {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .judge__paths > li {
+    padding: 20px;
+  }
+  .judge__go .btn {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
+  .judge__proof,
+  .judge__demo,
+  .judge__board {
+    margin-bottom: 20px;
+  }
+  .judge__wait {
+    min-height: 0;
+    padding: 18px 0;
+  }
+}
 /* Printed, a proof is the receipt and nothing else: no header, no buttons, and links as plain text. */
 @media print {
   .proof__actions,
