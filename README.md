@@ -247,7 +247,7 @@ Without arguments the first three read the example vault on testnet.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop and web logic, 106 tests, no network
+npm test       # reconciler, SDK, shop and web logic, 107 tests, no network
 npm run typecheck
 cargo test     # contract, 35 tests, no network
 ```
@@ -351,7 +351,7 @@ after the payment was confirmed.
 | One-command demo | Working on testnet |
 | Reconciler service (many vaults, HTTP) | Working locally through `npm run dev` and `npm run service`; a server set-up is in `deploy/`, not hosted anywhere yet |
 | Pay page | Working on testnet with the demo wallet, in USDC (trustline, swap, transfer) and XLM. Real wallets go through Stellar Wallets Kit and are not tested yet |
-| Merchant dashboard | Working on testnet: deploy vault, create (USDC or XLM), refund, cancel, verify, send back payments no invoice took, share a bill on WhatsApp, export CSV |
+| Merchant dashboard | Working on testnet: deploy vault, create (USDC or XLM), refund, cancel, verify, send back payments no invoice took, share a bill on WhatsApp, export CSV. A "Needs attention" filter gathers invoices paid in part, paid over, or closed with funds still inside |
 | Receipt | Working on testnet: a paid invoice's pay link shows who paid, when, and the transactions, and prints |
 | Landing page | Working, English and Indonesian |
 | Integration guide and `examples/` | Working; the examples were run on testnet |
@@ -439,7 +439,8 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
   A payment made just before expiry and reported after it stays in the vault
   as unallocated funds until the owner refunds or withdraws it.
 - An overpayment is released in full to the merchant; there is no automatic
-  change back to the payer.
+  change back to the payer. The dashboard and the receipt name the
+  difference, and returning it is up to the merchant, from their own wallet.
 - Only `transfer` carries a mux id. Tokens that arrive by `mint` or
   `transfer_from` reach the vault without an invoice number.
 - The reconciler and `verify` read events from the RPC, which keeps about

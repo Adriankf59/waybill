@@ -181,6 +181,29 @@ export function toView(vault: string, id: bigint, invoice: Invoice, json: string
   };
 }
 
+/** Why an invoice wants its owner's eye, and the amount it is about. */
+export interface Attention {
+  /**
+   * `short`: paid in part, `amount` is still due.
+   * `over`: paid `amount` more than asked; the vault released all of it.
+   * `stuck`: closed while `amount` is still in the vault, waiting for a refund.
+   */
+  kind: "short" | "over" | "stuck";
+  amount: bigint;
+}
+
+/** What about an invoice needs doing, if anything. An open invoice with nothing paid, or one paid exactly, needs nothing. */
+export function attentionOf(invoice: InvoiceView): Attention | null {
+  if (invoice.status === "paid") {
+    return invoice.received > invoice.amount ? { kind: "over", amount: invoice.received - invoice.amount } : null;
+  }
+  if (invoice.status === "partial") return { kind: "short", amount: invoice.due };
+  if ((invoice.status === "expired" || invoice.status === "cancelled") && invoice.held > 0n) {
+    return { kind: "stuck", amount: invoice.held };
+  }
+  return null;
+}
+
 /**
  * Whether an invoice read again just before paying still asks for what the
  * page showed. False once it was paid, closed, or paid in part meanwhile.

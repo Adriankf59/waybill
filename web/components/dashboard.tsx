@@ -42,6 +42,7 @@ import {
 } from "../lib/config.ts";
 import {
   encodeMeta,
+  attentionOf,
   findStrays,
   History,
   loadInvoices,
@@ -71,12 +72,15 @@ import {
   type SendRequest,
   type WebhookSaved,
 } from "./dashboard-forms.tsx";
-import { AppHeader, ArrowIcon, CopyButton, RightIcon, Spinner, StatusChip } from "./ui.tsx";
+import { AppHeader, ArrowIcon, CopyButton, Message, RightIcon, Spinner, StatusChip } from "./ui.tsx";
 import { useWalletPicker } from "./wallet-dialog.tsx";
 
 const POLL_MS = 5000;
-const FILTERS = ["all", "awaiting", "partial", "paid"] as const;
+const FILTERS = ["all", "awaiting", "partial", "paid", "attention"] as const;
 type Filter = (typeof FILTERS)[number];
+/** Whether `invoice` shows under `filter`. "attention" gathers what needs doing, whatever its status. */
+const matches = (invoice: InvoiceView, filter: Filter) =>
+  filter === "all" || (filter === "attention" ? attentionOf(invoice) !== null : invoice.status === filter);
 
 const dashboardHref = (vault: string) => `/dashboard/?vault=${vault}`;
 const chipKind = (status: ViewStatus) => (status === "refunded" ? "cancelled" : status);
@@ -427,7 +431,7 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
   // Every invoice as a spreadsheet file, for the books. Made in the browser; nothing is uploaded.
   const exportCsv = () => {
     if (vaultId === null) return;
-    const head = ["invoice", "description", "asset", "amount", "received", "status", "expires", "address", "link"].map((name) => t(`csv.${name}`));
+    const head = ["invoice", "description", "asset", "amount", "received", "status", "note", "expires", "address", "link"].map((name) => t(`csv.${name}`));
     const rows = [...views]
       .sort((a, b) => (a.id < b.id ? -1 : 1))
       .map((invoice) => [
@@ -437,6 +441,7 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
         toAmountText(invoice.amount),
         toAmountText(invoice.received),
         t(`status.${invoice.status}`),
+        ((attention) => (attention === null ? "" : t(`dash.note.${attention.kind}`, { amount: toAmountText(attention.amount) })))(attentionOf(invoice)),
         invoice.expires === null ? "" : new Date(invoice.expires).toISOString(),
         invoice.address,
         payLink(vaultId, invoice.id, invoice.metaJson),
@@ -786,7 +791,7 @@ function InvoiceTable(props: {
   const { all } = props;
   const query = props.query.trim().toLowerCase();
   const visible = all
-    .filter((invoice) => props.filter === "all" || invoice.status === props.filter)
+    .filter((invoice) => matches(invoice, props.filter))
     .filter(
       (invoice) =>
         !query || invoiceLabel(invoice.id).includes(query) || (invoice.meta?.description.toLowerCase().includes(query) ?? false),
@@ -799,10 +804,11 @@ function InvoiceTable(props: {
       <div className="table__tools">
         <div className="filters" role="group" aria-label="Status">
           {FILTERS.map((filter) => {
-            const count = filter === "all" ? all.length : all.filter((invoice) => invoice.status === filter).length;
+            const count = all.filter((invoice) => matches(invoice, filter)).length;
+            const label = filter === "all" ? t("dash.all") : filter === "attention" ? t("dash.attention") : t(`status.${filter}`);
             return (
               <button key={filter} type="button" aria-pressed={props.filter === filter} onClick={() => props.onFilter(filter)}>
-                {filter === "all" ? t("dash.all") : t(`status.${filter}`)} <small>{count}</small>
+                {label} <small>{count}</small>
               </button>
             );
           })}
@@ -838,6 +844,7 @@ function InvoiceTable(props: {
             visible.map((invoice) => {
               const date = invoice.status === "paid" ? t("status.paid") : invoice.expires === null ? "—" : shortDate(lang, invoice.expires);
               const description = invoice.meta?.description;
+              const attention = attentionOf(invoice);
               return (
                 <tr
                   key={invoice.id.toString()}
@@ -859,6 +866,9 @@ function InvoiceTable(props: {
                   <td className={`num rec${invoice.received > 0n ? "" : " zero"}`}>{money(invoice.received)}</td>
                   <td className="st">
                     <StatusChip kind={chipKind(invoice.status)} label={t(`status.${invoice.status}`)} />
+                    {attention === null ? null : (
+                      <small className="st__note">{t(`dash.note.${attention.kind}`, { amount: money(attention.amount) })}</small>
+                    )}
                   </td>
                   <td className="num date">{date}</td>
                 </tr>
@@ -982,6 +992,7 @@ function Detail(props: {
   });
   const canRefund = invoice.held > 0n;
   const off = !props.isOwner || props.busy;
+  const attention = attentionOf(invoice);
 
   return (
     <>
@@ -1005,6 +1016,13 @@ function Detail(props: {
         <span>{t("dash.received", { amount: money(invoice.received) })}</span>
         <span>{right}</span>
       </p>
+      {attention === null ? null : (
+        <Message
+          kind={attention.kind === "short" ? "" : "warn"}
+          className="detail__attention"
+          title={t(`dash.attn.${attention.kind}`, { amount: money(attention.amount), asset: codeOf(invoice.asset) })}
+        />
+      )}
       <hr />
       <h3>{t("dash.deposit")}</h3>
       <div className="address">

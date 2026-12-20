@@ -8,6 +8,7 @@ import { Account, Asset, Networks, Operation, TransactionBuilder } from "@stella
 
 import { depositAddress, knownAssets, TESTNET_USDC_ISSUER } from "../../packages/sdk/src/index.ts";
 import {
+  attentionOf,
   checkedMeta,
   encodeMeta,
   findStrays,
@@ -154,6 +155,30 @@ test("closed invoices keep their closing status", () => {
   assert.equal(toView(VAULT, 1n, invoice({ status: "Cancelled" }), null, NOW).status, "cancelled");
   assert.equal(toView(VAULT, 1n, invoice({ status: "Refunded" }), null, NOW).status, "refunded");
   assert.equal(toView(VAULT, 1n, invoice({ status: "Cancelled" }), null, NOW).due, 0n);
+});
+
+test("an invoice needs attention when it is short, paid over, or closed with funds inside", () => {
+  const view = (overrides: Partial<Invoice>, now = NOW) => toView(VAULT, 7n, invoice(overrides), null, now);
+  // Nothing to do: open and untouched, or paid exactly.
+  assert.equal(attentionOf(view({})), null);
+  assert.equal(attentionOf(view({ status: "Paid", received: 100_0000000n, paidOut: 100_0000000n })), null);
+  // Paid in part: the rest is still due.
+  assert.deepEqual(attentionOf(view({ status: "Partial", received: 40_0000000n })), { kind: "short", amount: 60_0000000n });
+  // Paid over: the vault released all of it, so only the difference is named.
+  assert.deepEqual(attentionOf(view({ status: "Paid", received: 125_0000000n, paidOut: 125_0000000n })), {
+    kind: "over",
+    amount: 25_0000000n,
+  });
+  // Closed with money inside: expired after a part payment, or cancelled before a refund.
+  const late = NOW + 3 * 86_400_000;
+  assert.deepEqual(attentionOf(view({ status: "Partial", received: 40_0000000n, expiresAt: BigInt(NOW / 1000 + 60) }, late)), {
+    kind: "stuck",
+    amount: 40_0000000n,
+  });
+  assert.deepEqual(attentionOf(view({ status: "Cancelled", received: 40_0000000n })), { kind: "stuck", amount: 40_0000000n });
+  // Once it is refunded, a closed invoice is done.
+  assert.equal(attentionOf(view({ status: "Cancelled", received: 40_0000000n, refunded: 40_0000000n })), null);
+  assert.equal(attentionOf(view({ status: "Refunded", received: 40_0000000n, refunded: 40_0000000n })), null);
 });
 
 test("a payment goes ahead only if the invoice still asks for what the page showed", () => {

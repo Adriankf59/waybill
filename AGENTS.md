@@ -46,7 +46,8 @@ TypeScript reconciler that reports incoming payments to it. See
   motion hooks)
 - `web/lib/` — no React: `wallet.ts` (Stellar Wallets Kit and the demo wallet),
   `data.ts` (views, invoice details, history, funds outside invoices,
-  receipts), `shop.ts` (the demo shop's server, as the page calls it),
+  receipts, what about an invoice needs attention), `shop.ts` (the demo
+  shop's server, as the page calls it),
   `format.ts` (amounts, CSV), `ui.ts` (copy,
   dates, labels), `strings.ts` and `site-strings.ts` (English and Indonesian
   copy), `config.ts`, `docs-content.ts` (the guide's prose), `strkey.ts`

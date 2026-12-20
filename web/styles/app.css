@@ -2164,3 +2164,16 @@ td.desc.is-missing {
   letter-spacing: 0.02em;
   color: var(--body);
 }
+
+/* What about an invoice needs doing: a line under its status, and a notice in its detail */
+.st__note {
+  display: block;
+  margin-top: 5px;
+  font: 400 12px/1.3 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--body);
+  white-space: nowrap;
+}
+.detail__attention {
+  margin-top: 16px;
+}

@@ -13,7 +13,7 @@ import { useHydrated } from "../hooks/hydrated.ts";
 import { useLanguage, useT } from "../hooks/language.tsx";
 import { usePoll } from "../hooks/poll.ts";
 import { assetOf, chain, explorerTx, vaultRecording } from "../lib/config.ts";
-import { loadPaidRecord, metaFromLink, owesTheSame, toView, type InvoiceView, type PaidRecord } from "../lib/data.ts";
+import { attentionOf, loadPaidRecord, metaFromLink, owesTheSame, toView, type InvoiceView, type PaidRecord } from "../lib/data.ts";
 import { money } from "../lib/format.ts";
 import { qrPath } from "../lib/qr.ts";
 import { addTrustline, buyWithXlm, describe, holding, type Holding } from "../lib/tokens.ts";
@@ -596,9 +596,17 @@ function Actions(props: {
   );
 
   if (invoice.status === "paid") {
+    const over = attentionOf(invoice);
     return (
       <>
         <Message kind="good" title={t("pay.paidFull")} detail={`${money(invoice.amount)} ${props.code}`} />
+        {over?.kind === "over" ? (
+          <Message
+            kind="warn"
+            title={t("pay.paidOver", { amount: money(over.amount), asset: props.code })}
+            detail={t("pay.paidOverAsk", { merchant })}
+          />
+        ) : null}
         {props.receipt ? (
           <>
             <ReceiptBlock record={props.record} code={props.code} />
