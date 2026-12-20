@@ -246,9 +246,9 @@ export function Landing() {
               {menuItem("how", 2, "#faq", <IconWarn />)}
             </div>
             <div className={`nav__menu${shownMenu === "who" ? " is-open" : ""}`} id="menu-who" ref={(node) => void (menuRefs.current.who = node)}>
-              {menuItem("who", 0, "#who", <IconPerson />)}
-              {menuItem("who", 1, "#who", <IconShop />)}
-              {menuItem("who", 2, "#who", <IconCode />)}
+              {menuItem("who", 0, "#who", <IconShop />)}
+              {menuItem("who", 1, "#who", <IconCode />)}
+              {menuItem("who", 2, "#who", <IconPerson />)}
             </div>
           </div>
         </div>
@@ -315,8 +315,8 @@ export function Landing() {
               </span>
             </h1>
             <div className="hero__actions">
-              {/* Scrolls to the diagram, then adds an invoice there. */}
-              <a className="btn btn--blue magnetic" href="#how" onClick={() => setTimeout(addInvoice, 1100)}>
+              {/* The quickest way to see it: one order, from checkout to download. */}
+              <a className="btn btn--blue magnetic" href="/shop/">
                 <Arrow />
                 <span>{t("hero.cta")}</span>
               </a>
@@ -516,7 +516,7 @@ export function Landing() {
                 <p className="who__lead">{t("who.lead")}</p>
               </div>
               <div className="who__rows">
-                {(["doc", "shop", "dev"] as const).map((icon, index) => (
+                {(["shop", "dev", "doc"] as const).map((icon, index) => (
                   <Audience key={icon}>
                     <Matrix icon={icon} reduceMotion={reduce} />
                     <h3>{t(`who.${index}.t`)}</h3>

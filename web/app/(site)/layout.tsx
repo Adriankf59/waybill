@@ -7,8 +7,9 @@ import { LanguageProvider } from "../../hooks/language.tsx";
 import "../../styles/site.css";
 
 export const metadata: Metadata = {
-  title: "Waybill — every invoice gets its own address",
-  description: "Waybill gives every invoice its own deposit address on one Stellar contract you own.",
+  title: "Waybill — stablecoin checkout on Stellar",
+  description:
+    "Waybill gives every order its own deposit address on a Stellar contract you own, pays you out the moment it is paid, and tells your server with a signed webhook.",
 };
 
 export default function SiteLayout({ children }: { children: ReactNode }) {

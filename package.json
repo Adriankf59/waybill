@@ -2,7 +2,7 @@
   "name": "waybill",
   "version": "0.1.0",
   "private": true,
-  "description": "Invoice payments on Stellar through muxed contract addresses",
+  "description": "Stablecoin checkout and invoices on Stellar through muxed contract addresses",
   "license": "MIT",
   "type": "module",
   "engines": {
