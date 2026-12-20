@@ -10,6 +10,11 @@ What runs where:
 - The **reconciler service** (`npm run service`) is a Node.js process on
   `127.0.0.1:8787`. nginx passes `/api/` to it. It holds the reconciler's key
   and the webhook secrets, and sends webhooks to shops' servers.
+- The **demo shop** (`npm run shop`, optional) is a second Node.js process on
+  `127.0.0.1:8790`. nginx passes `/shop-api/` to it. It is a shop like any
+  other: it holds a checkout key for a vault of its own and is told about
+  paid invoices by webhook. Without it the `/shop/` page says that the shop
+  is not answering, and everything else works.
 
 Never run `npm run dev` on a server. It starts the Next.js development
 server and lets webhooks go to local addresses, so anyone with a vault could
@@ -62,10 +67,52 @@ reconciler, and every webhook has to be set again.
 To bring a key you already have, set `WAYBILL_RECONCILER_SECRET` with
 `systemctl edit waybill-service` instead of putting it in the unit file.
 
-## 4. nginx and TLS
+## 4. The demo shop (optional)
+
+With the reconciler service running, set the shop up once. This makes its
+testnet accounts, deploys its vault, names its checkout key and sets its
+webhook, which is why it needs your domain:
+
+```sh
+sudo install -d -o waybill -g waybill -m 700 /var/lib/waybill-shop
+sudo -u waybill env \
+  WAYBILL_SHOP_STATE_DIR=/var/lib/waybill-shop \
+  WAYBILL_SITE=https://your.domain \
+  /usr/bin/node node_modules/tsx/dist/cli.mjs packages/shop/src/serve.ts setup
+```
+
+Two files appear in `/var/lib/waybill-shop`. `shop.json` is what the shop's
+server runs with: the vault's id, the checkout key and the webhook's signing
+secret. `shop-owner.json` holds the vault owner's and the payout account's
+keys; the server never reads it, so move it off the machine once the set-up
+is done. Then:
+
+```sh
+sudo cp deploy/waybill-shop.service /etc/systemd/system/
+# replace waybill.example.com in the unit with your domain
+sudo systemctl daemon-reload
+sudo systemctl enable --now waybill-shop
+```
+
+The webhook goes to `https://your.domain/shop-api/webhook`, so nginx (next
+step) has to be in place before an order can complete. Running the set-up
+again changes nothing that is already there.
+
+## 5. nginx and TLS
 
 Get a certificate first (for example `certbot certonly --webroot -w
 /var/www/acme -d your.domain`), then:
+
+If the domain is on Cloudflare, create the DNS record as *DNS only* until the
+certificate is issued, then turn the proxy on if you want it. Real client
+addresses then come from `CF-Connecting-IP`, which nginx's `real_ip_header`
+must be set to; otherwise every client looks like a Cloudflare address to the
+rate limits. With Cloudflare Web Analytics on, also allow its script (see the
+comment in `nginx.conf`).
+
+A server that already has sites set up with `certbot --nginx` can instead
+start from the HTTP part of `nginx.conf` alone and let
+`certbot --nginx -d your.domain --redirect` add TLS and the redirect.
 
 ```sh
 sudo cp deploy/nginx.conf /etc/nginx/conf.d/waybill.conf
@@ -80,11 +127,12 @@ sudo nginx -t && sudo systemctl reload nginx
   `Strict-Transport-Security`, `X-Content-Type-Options`, `Referrer-Policy`,
   `Permissions-Policy`). `frame-ancestors 'none'` keeps the pay page out of
   other sites' frames;
-- limits `/api/` to 10 requests a second per client, and registering a vault
-  or setting a webhook to 30 a minute;
+- limits `/api/` and `/shop-api/` to 10 requests a second per client, and
+  their writes (registering a vault, setting a webhook, placing an order) to
+  30 a minute;
 - sets `X-Real-IP` itself, which the service uses to count clients.
 
-## 5. Firewall
+## 6. Firewall
 
 Only SSH, HTTP and HTTPS from outside:
 
@@ -103,18 +151,8 @@ running on the machine.
 ```sh
 cd /srv/waybill/app && git pull && npm ci && npm run build
 rsync -a --delete web/out/ /srv/waybill/site/
-If the domain is on Cloudflare, create the DNS record as *DNS only* until the
-certificate is issued, then turn the proxy on if you want it. Real client
-addresses then come from `CF-Connecting-IP`, which nginx's `real_ip_header`
-must be set to; otherwise every client looks like a Cloudflare address to the
-rate limits. With Cloudflare Web Analytics on, also allow its script (see the
-comment in `nginx.conf`).
-
-A server that already has sites set up with `certbot --nginx` can instead
-start from the HTTP part of `nginx.conf` alone and let
-`certbot --nginx -d your.domain --redirect` add TLS and the redirect.
-
 sudo systemctl restart waybill-service
+sudo systemctl restart waybill-shop    # if you run the demo shop
 ```
 
 ## What the service does to protect itself
@@ -130,12 +168,27 @@ sudo systemctl restart waybill-service
 - Clients get 10 seconds to send their headers and 15 for the whole request.
 - Errors from the network or the RPC are logged, not sent back.
 
+## What the demo shop does to protect itself
+
+- It listens on `127.0.0.1` unless `WAYBILL_HOST` says otherwise.
+- Every order is a transaction the shop pays for, so orders count against 6 a
+  minute per client and 240 an hour for everyone together, and at most 8 wait
+  for their invoice at once.
+- It ships an order only on a webhook whose signature checks out, that is at
+  most five minutes old, and that names the shop's vault and the order's
+  invoice, asset and amount. The buyer's browser cannot mark an order paid.
+- An order's id is 128 random bits and is the buyer's only key to it. The
+  shop keeps its last 300 orders.
+- The file it ships is built from values it has checked, and is sent with a
+  policy that lets it run nothing when opened.
+
 ## Checks after deploying
 
 ```sh
 curl -sI https://your.domain/ | grep -i content-security-policy
 curl -s https://your.domain/api/info
 ss -ltnp | grep 8787        # should show 127.0.0.1:8787 only
+curl -s https://your.domain/shop-api/catalog   # with the demo shop
 ```
 
 Then open `/dashboard/`, pick the testnet demo wallet and deploy a vault.

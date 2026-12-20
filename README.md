@@ -91,6 +91,44 @@ and `WAYBILL_SERVICE_PORT`.
 The service watches at most 200 vaults; `WAYBILL_MAX_VAULTS` changes that. A
 vault whose owner names another reconciler is dropped from the list.
 
+### The demo shop
+
+http://localhost:5173/shop/ is a small shop that is paid through Waybill, to
+show the whole way from a checkout to a shipped order. `npm run dev` starts
+its server too; on first run the shop sets itself up, which takes about a
+minute (testnet accounts, a vault of its own, a checkout key, a webhook).
+
+Buy one of its three files with the testnet demo wallet, in USDC or XLM. The
+order's page then shows four sides of the same payment, each read from where
+it lives:
+
+1. **Checkout** (the customer): the invoice's own deposit address, and the
+   same pay flow as the pay page.
+2. **The shop's order**: invoice opened, payment arrived, vault paid out,
+   webhook received, order shipped. The download appears at the last step.
+3. **Webhook** (the shop's server): the request as it arrived, header and
+   body. A button sends the shop a forged "paid" event from your browser, and
+   the shop answers 401.
+4. **On the ledger**: the vault, the payment and the settlement, read by the
+   page from Stellar and not from the shop.
+
+The shop's server ([`packages/shop/`](packages/shop/src/shop.ts)) holds two
+secrets: the vault's checkout key, which can open invoices and nothing else,
+and the signing secret of its webhook. It never asks the chain whether an
+order is paid. It ships when a webhook says so, and believes a webhook only
+if its signature checks out, it is at most five minutes old, and it names
+the shop's vault and the order's invoice, asset and amount.
+
+The vault owner's key is made by the set-up and kept in a file the server
+never reads (`.waybill/shop/shop-owner.json`); a real shop's owner keeps
+that key in a wallet. To run the shop without the web app:
+
+```sh
+npm run service      # the reconciler service, in one terminal
+npm run shop:setup   # once
+npm run shop
+```
+
 ### Webhooks
 
 A shop's server can be told when an invoice is paid. The vault's owner opens
@@ -182,7 +220,7 @@ Without arguments the first three read the example vault on testnet.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK and web logic, 75 tests, no network
+npm test       # reconciler, SDK, shop and web logic, 92 tests, no network
 npm run typecheck
 cargo test     # contract, 35 tests, no network
 ```
@@ -252,6 +290,7 @@ Its two invoices were opened by the checkout key and paid with
 | Integration guide and `examples/` | Working; the examples were run on testnet |
 | Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
+| Demo shop | Working on testnet through `npm run dev`: order, payment in USDC or XLM, payout, signed webhook, download; not on the live site yet |
 | Pay widget, npm package | Not built |
 | Live site | [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com) on testnet, set up as `deploy/README.md` describes, with its own reconciler service |
 
@@ -260,11 +299,12 @@ Its two invoices were opened by the checkout key and paid with
 ```
 contracts/invoice_vault/   the contract (Rust, Soroban SDK 30)
 packages/sdk/              W addresses, vault client, event reader
-packages/reconciler/       reconcile, verify, and their CLI
+packages/reconciler/       reconcile, verify, their CLI, and the service
+packages/shop/             the demo shop's server: orders, webhook, set-up
 web/                       landing page, pay page, dashboard, guide (Next.js, static export)
 examples/                  small scripts the integration guide shows
 scripts/demo.ts            the one-command demo
-scripts/dev.ts             web app and reconciler service together
+scripts/dev.ts             web app, reconciler service and demo shop together
 deploy/                    nginx and systemd set-up for a server
 ```
 
@@ -377,6 +417,11 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
   limits in `deploy/` slow that down further.
 - Invoices opened by a checkout key show in the dashboard without a
   description, because that text stays with the server that made them.
+- The demo shop is a demonstration: it keeps its last 300 orders in a file,
+  has no accounts, and its vault's owner key is made by a script. Anyone
+  with an order's link can read that order and fetch its file. A payment in
+  USDC needs the testnet DEX to have a path from XLM, which the demo wallet
+  swaps from.
 - The owner cannot be changed after deployment.
 - Amounts are printed with seven decimals, which is right for Stellar assets
   but not for every custom token.

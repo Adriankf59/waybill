@@ -1,0 +1,48 @@
+# The demo shop's server under systemd, as the same unprivileged user as the
+# reconciler service. Goes in /etc/systemd/system/waybill-shop.service; see
+# deploy/README.md. Set the shop up once before the first start.
+
+[Unit]
+Description=Waybill demo shop
+After=network-online.target waybill-service.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=waybill
+Group=waybill
+WorkingDirectory=/srv/waybill/app
+# Node itself rather than npm, which wants to write logs to a home folder.
+ExecStart=/usr/bin/node node_modules/tsx/dist/cli.mjs packages/shop/src/serve.ts
+Restart=on-failure
+RestartSec=5
+
+Environment=NODE_ENV=production
+Environment=WAYBILL_SHOP_PORT=8790
+Environment=WAYBILL_HOST=127.0.0.1
+# nginx sets X-Real-IP; nothing else can reach 127.0.0.1:8790.
+Environment=WAYBILL_TRUST_PROXY=1
+# Replace with your domain: pay links in orders point here.
+Environment=WAYBILL_SITE=https://waybill.example.com
+# Its own folder, apart from the reconciler's key.
+Environment=WAYBILL_SHOP_STATE_DIR=/var/lib/waybill-shop
+StateDirectory=waybill-shop
+StateDirectoryMode=0700
+UMask=0077
+
+# What the process may touch: its state folder, nothing else on disk.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

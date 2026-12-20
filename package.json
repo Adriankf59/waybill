@@ -13,6 +13,8 @@
     "demo": "tsx scripts/demo.ts",
     "build": "next build web",
     "service": "tsx packages/reconciler/src/serve.ts",
+    "shop": "tsx packages/shop/src/serve.ts",
+    "shop:setup": "tsx packages/shop/src/serve.ts setup",
     "reconcile": "tsx packages/reconciler/src/cli.ts reconcile",
     "verify": "tsx packages/reconciler/src/cli.ts verify",
     "test": "tsx --test --test-reporter=spec packages/*/test/*.test.ts web/test/*.test.ts",

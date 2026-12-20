@@ -18,6 +18,7 @@ export const HORIZON = "https://horizon-testnet.stellar.org";
 export const EXAMPLE_VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
 
 export const explorerTx = (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`;
+export const explorerContract = (id: string) => `https://stellar.expert/explorer/testnet/contract/${id}`;
 
 /**
  * Where the reconciler service answers. `npm run dev` sets it to the local

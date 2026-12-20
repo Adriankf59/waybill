@@ -20,7 +20,11 @@ TypeScript reconciler that reports incoming payments to it. See
   many vaults, answers `/api/info` and `/api/vaults`, sends webhooks
 - `packages/reconciler/src/guard.ts` — per-client rate limit and the signed,
   stateless webhook nonces
-- `deploy/` — nginx config, systemd unit and the server guide; the headers in
+- `packages/shop/src/` — the demo shop's server: `orders.ts` (catalogue,
+  orders, the checks on a webhook; pure), `goods.ts` (the files it sells),
+  `shop.ts` (HTTP), `setup.ts` (its vault, checkout key and webhook, made
+  once), `serve.ts` (`npm run shop`, `npm run shop:setup`)
+- `deploy/` — nginx config, systemd units and the server guide; the headers in
   `nginx.conf` are the ones the site was checked with
 - `packages/reconciler/src/webhook.ts` — what a webhook may be sent to, its
   signature and its body; `packages/sdk/src/webhook.ts` — the request an owner
@@ -28,21 +32,24 @@ TypeScript reconciler that reports incoming payments to it. See
 - `web/` — Next.js 16 App Router app, exported as static files
   (`next.config.ts`: `output: "export"`). Two route groups with their own root
   layout and stylesheet: `app/(site)/` (landing, `styles/site.css`) and
-  `app/(app)/` (`pay/`, `dashboard/`, `docs/`, `styles/app.css`)
+  `app/(app)/` (`pay/`, `dashboard/`, `shop/`, `docs/`, `styles/app.css`)
 - `examples/` — runnable scripts; `web/app/(app)/docs/page.tsx` reads these
   same files at build time as the guide's code samples, so change the example,
   not a copy of it
-- `web/components/` — `pay.tsx`, `dashboard.tsx` + `dashboard-forms.tsx`,
-  `docs.tsx`, `wallet-dialog.tsx`, `ui.tsx` (header, dialogs, copy button),
-  `landing/` (page, drawn pieces, motion hooks)
+- `web/components/` — `pay.tsx` (the pay page, and `usePayFlow` for any page
+  that lets someone pay an invoice), `shop.tsx` (the demo shop),
+  `dashboard.tsx` + `dashboard-forms.tsx`, `docs.tsx`, `wallet-dialog.tsx`,
+  `ui.tsx` (header, dialogs, copy button), `landing/` (page, drawn pieces,
+  motion hooks)
 - `web/lib/` — no React: `wallet.ts` (Stellar Wallets Kit and the demo wallet),
   `data.ts` (views, invoice details, history, funds outside invoices,
-  receipts), `format.ts` (amounts, CSV), `ui.ts` (copy,
+  receipts), `shop.ts` (the demo shop's server, as the page calls it),
+  `format.ts` (amounts, CSV), `ui.ts` (copy,
   dates, labels), `strings.ts` and `site-strings.ts` (English and Indonesian
   copy), `config.ts`, `docs-content.ts` (the guide's prose), `strkey.ts`
 - `web/hooks/` — `language.tsx` (EN/ID context), `poll.ts`, `ask.ts`
 - `scripts/demo.ts` — the whole flow on testnet in one command
-- `scripts/dev.ts` — web app plus reconciler service
+- `scripts/dev.ts` — web app plus reconciler service plus demo shop
 
 ## Quick check
 
@@ -53,8 +60,10 @@ npm run demo        # full flow on testnet, about two minutes, needs no keys
 
 The demo exits non-zero if any step gives an unexpected result.
 
-For the web app: `npm run dev`, then http://localhost:5173/dashboard/.
-It needs no wallet extension; pick the testnet demo wallet. `npm run build`
+For the web app: `npm run dev`, then http://localhost:5173/dashboard/, or
+http://localhost:5173/shop/ for a whole order from checkout to download (the
+shop needs about a minute to set itself up on the first run; its state is in
+`.waybill/shop/`). It needs no wallet extension; pick the testnet demo wallet. `npm run build`
 writes the static site to `web/out/`. `npm run typecheck` checks the web app
 with tsc (`next build` skips type checking: it cannot load TypeScript 7).
 
@@ -142,6 +151,19 @@ vault is a payment.
   vault is the vault's cursor. The service keeps its key, its vault list, and
   per webhook the address, the signing secret and the last event delivered;
   what a webhook still owes is read from the vault's events, never queued.
+  Between passes the service holds the transfers it read after each vault's
+  cursor in memory (`Carry` in `reconcile.ts`), so a pass reads only new
+  ledgers. That is a cache of what the network says: it is never written to
+  disk, and a pass without it must give the same result.
+- The service passes over several vaults at once, but every settlement goes
+  through one queue (`inTurn`): they are all signed by the same account.
+- The demo shop ships on a verified webhook and on nothing else. It never
+  reads the chain to decide that an order is paid, and the shop page never
+  tells it so. Its server reads `shop.json` only; the vault owner's key in
+  `shop-owner.json` belongs to the set-up.
+- What the shop puts into the file it ships comes from a webhook, so
+  `readPaidEvent` checks every field's shape. Keep it that way when a field
+  is added.
 - A webhook goes only where `webhookUrlProblem` and the guarded lookup in
   `packages/reconciler/src/webhook.ts` allow. Do not add a way around them,
   and do not return a delivery's error text over HTTP.
