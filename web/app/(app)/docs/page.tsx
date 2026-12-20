@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Metadata } from "next";
 
 import { Docs, type ExampleFiles } from "../../../components/docs.tsx";
+import { EXAMPLE_FILES } from "../../../lib/docs-content.ts";
 
 export const metadata: Metadata = {
   title: "Integrate",
@@ -21,13 +22,7 @@ async function example(name: string): Promise<string> {
 }
 
 export default async function Page() {
-  const files: ExampleFiles = {
-    address: await example("deposit-address.ts"),
-    status: await example("check-invoice.ts"),
-    wait: await example("wait-for-payment.ts"),
-    webhook: await example("webhook-receiver.ts"),
-    create: await example("create-invoice.ts"),
-    checkout: await example("checkout-server.ts"),
-  };
-  return <Docs files={files} />;
+  // Every sample that is a file, by the list the guide and its tests share.
+  const read = await Promise.all(Object.entries(EXAMPLE_FILES).map(async ([key, name]) => [key, await example(name)] as const));
+  return <Docs files={Object.fromEntries(read) as ExampleFiles} />;
 }

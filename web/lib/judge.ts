@@ -21,6 +21,8 @@ export const PATHS = {
   lab: "/recovery/",
   proofs: "/proof/",
   docs: "/docs/",
+  /** The guide's playground: seven steps from an invoice to a fulfilled order, and a replay of their run. */
+  playground: "/docs/#playground",
   dashboard: "/dashboard/",
 } as const;
 
@@ -134,6 +136,7 @@ export function quickStart(repository: string): string[] {
     `git clone https://github.com/${repository}.git`,
     "cd waybill && npm install",
     "npm run demo:recovery",
+    "npm run demo:integration",
     "npm test",
     "npm run verify:deployment -- --fixture packages/release/test/fixture.json",
   ];

@@ -94,6 +94,15 @@ TypeScript reconciler that reports incoming payments to it. See
   with the RPC alone, shared with the browser)
 - `scripts/recovery.ts` — a receiver outage replayed locally, no network;
   with `--write` it records the lab's scenarios (`npm run trace:recovery`)
+- The integration playground: `examples/integration/` (seven steps from an
+  invoice to a fulfilled order, one file each, and `simulation.ts`, which
+  runs them against a vault made of fixtures and the service's delivery
+  engine), `scripts/integration.ts` (`npm run demo:integration`; with
+  `--write`, `npm run trace:integration`), `web/lib/integration.ts` (the
+  recording's schema, its strict reader and the replay's model; imports
+  nothing, because the browser bundles it), `web/lib/integration-run.json`
+  (the recording), `web/components/integration.tsx` (the replay in the
+  guide's playground section)
 - `scripts/dev.ts` — web app plus reconciler service plus demo shop
 
 ## Quick check
@@ -321,6 +330,36 @@ vault is a payment.
 - The judge page is drawn at build time and reads no address. Its only
   request after loading is the read-only check of the published proof, and
   everything else on it works with no network.
+- The guide's samples that are files are listed once, in `EXAMPLE_FILES`
+  (`web/lib/docs-content.ts`): the page reads its files by that list and a
+  test runs the same ones, so what a reader copies is what was tested. Add
+  a sample there, never as text in the page.
+- A step of `examples/integration/` is what an integrator would write. It
+  imports Node, the Stellar SDK, Waybill's SDK and the steps before it, and
+  nothing internal; a test reads its imports, and checks that every name
+  from the SDK is one the SDK exports. Only `simulation.ts` plays Waybill's
+  part, and it does so with the service's own engine and signature. The
+  steps have been run against the fixture vault, not against testnet: say
+  so wherever they are shown, until one has been.
+- The example's entitlement is also its record of what was handled: one
+  write of the whole file grants it, and step 5 reads it. Do not add a
+  separate list of handled events beside it, and do not answer a webhook
+  2xx before the write has returned.
+- `web/lib/integration-run.json` is written by `npm run trace:integration`,
+  never by hand, and a test compares it with a fresh run: after a change to
+  the example, the delivery engine or the fixture vault that changes what
+  happens, make it again. It is public, so `recordingOf` picks every field
+  by name and `parseRun` refuses one it does not know: it holds no
+  signature, no secret, no payer and no transaction, and its ledger is
+  `"fixture"`.
+- The payloads the playground shows are sanitized and the guide says so
+  next to them: they cannot be used to check a real signature. Keep that
+  label, and keep the page free of anything to type a secret into or to
+  send a request with. The replay moves through the recording and nothing
+  more; what a request did is read off the disk before and after it.
+- A copy button in the guide never fails in silence: when the clipboard is
+  refused the code is selected and the reader is told (`copyText` in
+  `web/lib/ui.ts`).
 - The lab's page calls no network and keeps nothing in the browser, so it
   cannot touch a shop or another tab. `lab.ts` is Node only and stays out
   of `web/`; a test follows the page's imports to check both.
@@ -357,7 +396,10 @@ vault is a payment.
 - No Next.js server features (Server Actions, route handlers, middleware):
   the site must stay a static export.
 - The guide documents only what works. Anything planned goes under "Not
-  available yet", and a new example is run on testnet before it is shown. Text from the chain or a link goes into JSX as text,
+  available yet", and a new example is run on testnet before it is shown.
+  The one exception is the integration playground, whose steps run against
+  a vault made of fixtures: it is shown as a simulation and says it was not
+  run on testnet. Text from the chain or a link goes into JSX as text,
   never through `dangerouslySetInnerHTML`.
 - Error codes in `types.rs` are part of the interface; do not renumber them.
 - A deployed vault keeps the code it was deployed with. After changing the

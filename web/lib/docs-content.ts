@@ -2,7 +2,10 @@
 //
 // Prose only. Code samples are named here and loaded from `examples/`, the
 // same files that are run against testnet, so the page cannot drift from code
-// that works. In text, `x` is code, **x** is strong, [label](href) is a link.
+// that works. The playground's are the files in `examples/integration/`, run
+// by a test against a vault made of fixtures, and its payloads come from a
+// recording of that run. In text, `x` is code, **x** is strong, [label](href)
+// is a link.
 import type { Language } from "./strings.ts";
 
 export type CodeKey =
@@ -16,14 +19,52 @@ export type CodeKey =
   | "create"
   | "checkout"
   | "orders"
-  | "verify";
+  | "verify"
+  | "runIntegration"
+  | "step1"
+  | "step2"
+  | "step3"
+  | "step4"
+  | "step5"
+  | "step6"
+  | "step7"
+  | "checkoutAnswer"
+  | "deliveryNormal"
+  | "deliveryDuplicate"
+  | "storedOrder";
+
+/**
+ * The samples that are files, by the name the guide calls them and their
+ * path under `examples/`. The page reads each when the site is built, and a
+ * test runs the same files, so what a reader copies is what was tested.
+ */
+export const EXAMPLE_FILES = {
+  address: "deposit-address.ts",
+  status: "check-invoice.ts",
+  wait: "wait-for-payment.ts",
+  webhook: "webhook-receiver.ts",
+  create: "create-invoice.ts",
+  checkout: "checkout-server.ts",
+  step1: "integration/1-create-invoice.ts",
+  step2: "integration/2-checkout-link.ts",
+  step3: "integration/3-receive-webhook.ts",
+  step4: "integration/4-verify-signature.ts",
+  step5: "integration/5-deduplicate.ts",
+  step6: "integration/6-grant-entitlement.ts",
+  step7: "integration/7-confirm-fulfilment.ts",
+} as const satisfies Partial<Record<CodeKey, string>>;
+
+export type ExampleKey = keyof typeof EXAMPLE_FILES;
 
 export type Block =
   | { p: string }
+  | { h3: string }
   | { code: CodeKey }
   | { note: string; warn?: boolean }
   | { list: string[]; ordered?: boolean }
-  | { table: { head: [string, string]; rows: [string, string][] } };
+  | { table: { head: [string, string]; rows: [string, string][] } }
+  /** The recorded run of the integration example, sent one request at a time. */
+  | { replay: true };
 
 export interface Section {
   id: string;
@@ -59,6 +100,9 @@ export const GUIDE: Record<Language, Guide> = {
           { code: "setup" },
           {
             note: "Amounts are whole numbers in the asset's smallest unit. XLM has seven decimals, so 1 XLM is `10000000`.",
+          },
+          {
+            p: "To see the whole flow before reading on, the [integration playground](#playground) runs it on your machine with no wallet.",
           },
         ],
       },
@@ -195,6 +239,100 @@ export const GUIDE: Record<Language, Guide> = {
         ],
       },
       {
+        id: "playground",
+        title: "Integration playground",
+        blocks: [
+          {
+            p: "The whole way from an order to a fulfilled one, in seven steps. Each code block below is a file in `examples/integration/`, read when this site is built, and the tests run those same files against the service's own delivery engine. Run all seven on your machine:",
+          },
+          { code: "runIntegration" },
+          {
+            note: "This is a simulation. The vault is made of fixtures, so it needs no wallet, no key and no network, and nothing in it is a payment. What is real is the code on both sides: the seven files as the shop, and the service's delivery engine and signature as Waybill. The seven files have been run against this fixture, not against testnet.",
+          },
+          { h3: "Replay: one paid invoice, four requests" },
+          {
+            p: "The run above, recorded. Send its requests one at a time and watch what the shop's server answers and what it has on disk. This page sends nothing and asks for no secret.",
+          },
+          { replay: true },
+          { h3: "1. Create an invoice" },
+          {
+            p: "The shop's server opens an invoice with its **checkout key**, the key from [Invoices at checkout](#checkout). `Vault.issueInvoice` is the call the demo shop makes on testnet; in the simulation a fixture answers it.",
+          },
+          { code: "step1" },
+          { h3: "2. Generate the checkout link" },
+          {
+            p: "Give the customer the invoice's own deposit address, a link to the pay page, or both. The address is computed from the vault's ID and the invoice number, so this step reads nothing.",
+          },
+          { code: "step2" },
+          { p: "In the recorded run it returned:" },
+          { code: "checkoutAnswer" },
+          { h3: "3. Receive the payment notification" },
+          {
+            p: "When the invoice is paid, the service POSTs one event to your webhook address. Read the body as text, with a limit, and keep it as it arrived. Parse it only after the signature in step 4 has checked out, and check every field's shape: some of them end up in what you ship.",
+          },
+          { code: "step3" },
+          { p: "The delivery that got through in the recorded run:" },
+          { code: "deliveryNormal" },
+          {
+            warn: true,
+            note: "This payload is sanitized and cannot be used to check a real signature. The signature and the secret are not published, `payout` and `tx` are left out because a simulation has no true value for them, and the time is the simulation's clock. To see a signature check out, run the command above: it signs with a secret made for that run.",
+          },
+          { h3: "4. Validate the signed webhook" },
+          {
+            p: "The address of your server is not a secret, so a body proves nothing by itself. The `Waybill-Signature` header holds a time and an HMAC-SHA256 of the time and the body under your signing secret. Refuse anything that does not match or is older than five minutes, before reading the body.",
+          },
+          { code: "step4" },
+          {
+            list: [
+              "The signing secret is shown once, in the dashboard, when the webhook is set. Keep it on the server. It never belongs in a browser.",
+              "In the recorded run, a copy of the event signed with another secret was answered `401` and changed nothing.",
+            ],
+          },
+          { h3: "5. Deduplicate the delivery" },
+          {
+            p: "The same event can arrive more than once: its `id` never changes. Decide what an arrival means from the order it is about, in one pure function. An order that already has its entitlement gets nothing more, whichever event asks.",
+          },
+          { code: "step5" },
+          { p: "The same event, delivered again in the recorded run. Same body, new time and signature, and the same answer:" },
+          { code: "deliveryDuplicate" },
+          { h3: "6. Grant the entitlement" },
+          {
+            p: "Write the entitlement into the order, in one write of the whole file, before anyone is told. That record is also what step 5 reads, so there is no second list of handled events that could disagree with it after a crash.",
+          },
+          { code: "step6" },
+          { p: "What a server started anew read from disk after both deliveries: one entitlement, and a count of two arrivals." },
+          { code: "storedOrder" },
+          { h3: "7. Confirm fulfilment" },
+          {
+            p: "Your answer to the webhook is the confirmation. Answer 2xx only once the event is on disk, and with anything else when it is not: the service then brings it again.",
+          },
+          { code: "step7" },
+          {
+            table: {
+              head: ["Answer", "Meaning"],
+              rows: [
+                ["`204`", "On disk: granted just now, a repeat of one already granted, or set aside for a person to look at."],
+                ["`401`", "Not signed by Waybill, or older than five minutes. Nothing was read from the body."],
+                ["`413`", "Longer than an event can be."],
+                ["`503`", "A good event that could not be written. Nothing was granted, and it is sent again."],
+              ],
+            },
+          },
+          { h3: "Retries" },
+          {
+            list: [
+              "A delivery that is not answered 2xx within 5 seconds is tried again: after 5 seconds, then twice as long each time, up to 5 minutes between tries. There is no last try.",
+              "Events are sent in the order they happened. Nothing after a failed one is sent until it gets through.",
+              "What is owed is read from the vault's events, not from a queue, so a restart of the service loses nothing. It can send an event you already took, which is why step 5 exists.",
+              "The RPC serves about seven days of events. A server that was down for longer shows as a gap on the webhook's status instead of being passed over in silence.",
+            ],
+          },
+          {
+            p: "The [recovery lab](/recovery/) replays an outage with two failed deliveries, a restart on both sides and repeats, recorded from the same engine.",
+          },
+        ],
+      },
+      {
         id: "verify",
         title: "Audit a vault",
         blocks: [
@@ -240,6 +378,9 @@ export const GUIDE: Record<Language, Guide> = {
           { code: "setup" },
           {
             note: "Jumlah ditulis sebagai bilangan bulat dalam satuan terkecil aset. XLM punya tujuh desimal, jadi 1 XLM adalah `10000000`.",
+          },
+          {
+            p: "Untuk melihat alur lengkapnya sebelum lanjut membaca, [playground integrasi](#playground) menjalankannya di komputer Anda tanpa wallet.",
           },
         ],
       },
@@ -372,6 +513,100 @@ export const GUIDE: Record<Language, Guide> = {
           },
           {
             note: "Invoice yang dibuat server tampil di dashboard tanpa deskripsi, karena teksnya tetap berada di pihak yang membuatnya. Vault yang di-deploy sebelum peran ini ada tidak memilikinya: deploy vault baru untuk memakai kunci checkout.",
+          },
+        ],
+      },
+      {
+        id: "playground",
+        title: "Playground integrasi",
+        blocks: [
+          {
+            p: "Seluruh perjalanan dari pesanan sampai terpenuhi, dalam tujuh langkah. Tiap blok kode di bawah adalah berkas di `examples/integration/` yang dibaca saat situs ini dibangun, dan tes menjalankan berkas yang sama terhadap mesin pengiriman milik layanan. Jalankan ketujuhnya di komputer Anda:",
+          },
+          { code: "runIntegration" },
+          {
+            note: "Ini simulasi. Vault-nya terbuat dari fixture, jadi tidak butuh wallet, kunci, maupun jaringan, dan tidak ada pembayaran sungguhan di dalamnya. Yang nyata adalah kode di kedua sisi: tujuh berkas itu sebagai toko, serta mesin pengiriman dan tanda tangan layanan sebagai Waybill. Ketujuh berkas itu sudah dijalankan terhadap fixture ini, belum terhadap testnet.",
+          },
+          { h3: "Putar ulang: satu invoice lunas, empat permintaan" },
+          {
+            p: "Hasil perintah di atas, terekam. Kirim permintaannya satu per satu dan lihat apa jawaban server toko dan apa yang tersimpan di disk-nya. Halaman ini tidak mengirim apa pun dan tidak meminta secret.",
+          },
+          { replay: true },
+          { h3: "1. Buat invoice" },
+          {
+            p: "Server toko membuka invoice dengan **kunci checkout**, kunci dari bagian [Invoice otomatis saat checkout](#checkout). `Vault.issueInvoice` adalah panggilan yang dilakukan toko demo di testnet; dalam simulasi, sebuah fixture yang menjawabnya.",
+          },
+          { code: "step1" },
+          { h3: "2. Buat tautan checkout" },
+          {
+            p: "Beri pelanggan alamat deposit milik invoice itu, tautan ke halaman bayar, atau keduanya. Alamatnya dihitung dari ID vault dan nomor invoice, jadi langkah ini tidak membaca apa pun.",
+          },
+          { code: "step2" },
+          { p: "Dalam rekaman, hasilnya:" },
+          { code: "checkoutAnswer" },
+          { h3: "3. Terima notifikasi pembayaran" },
+          {
+            p: "Saat invoice lunas, layanan mengirim satu event lewat POST ke alamat webhook Anda. Baca body sebagai teks, dengan batas panjang, dan simpan persis seperti saat datang. Urai isinya hanya setelah tanda tangan di langkah 4 cocok, dan periksa bentuk tiap field: sebagian akan masuk ke barang yang Anda kirim.",
+          },
+          { code: "step3" },
+          { p: "Pengiriman yang sampai dalam rekaman:" },
+          { code: "deliveryNormal" },
+          {
+            warn: true,
+            note: "Payload ini sudah disanitasi dan tidak bisa dipakai untuk memeriksa tanda tangan asli. Tanda tangan dan secret tidak dipublikasikan, `payout` dan `tx` dikosongkan karena simulasi tidak punya nilai yang benar untuk keduanya, dan waktunya adalah jam simulasi. Untuk melihat tanda tangan yang cocok, jalankan perintah di atas: ia menandatangani dengan secret yang dibuat untuk sekali jalan itu.",
+          },
+          { h3: "4. Validasi webhook bertanda tangan" },
+          {
+            p: "Alamat server Anda bukan rahasia, jadi sebuah body tidak membuktikan apa-apa dengan sendirinya. Header `Waybill-Signature` berisi waktu dan HMAC-SHA256 dari waktu serta body, memakai secret tanda tangan Anda. Tolak apa pun yang tidak cocok atau lebih tua dari lima menit, sebelum membaca body-nya.",
+          },
+          { code: "step4" },
+          {
+            list: [
+              "Secret tanda tangan ditampilkan satu kali, di dashboard, saat webhook dipasang. Simpan di server. Secret tidak pernah boleh ada di browser.",
+              "Dalam rekaman, salinan event yang ditandatangani dengan secret lain dijawab `401` dan tidak mengubah apa pun.",
+            ],
+          },
+          { h3: "5. Deduplikasi pengiriman" },
+          {
+            p: "Event yang sama bisa datang lebih dari sekali: `id`-nya tidak pernah berubah. Putuskan arti sebuah kedatangan dari pesanan yang dimaksud, dalam satu fungsi murni. Pesanan yang sudah punya hak akses tidak mendapat apa-apa lagi, event mana pun yang memintanya.",
+          },
+          { code: "step5" },
+          { p: "Event yang sama, dikirim lagi dalam rekaman. Body sama, waktu dan tanda tangan baru, dan jawabannya sama:" },
+          { code: "deliveryDuplicate" },
+          { h3: "6. Berikan hak akses" },
+          {
+            p: "Tulis hak akses ke dalam pesanan, dalam satu kali tulis seluruh berkas, sebelum siapa pun diberi tahu. Catatan itu juga yang dibaca langkah 5, jadi tidak ada daftar kedua berisi event yang sudah ditangani yang bisa berselisih dengannya setelah crash.",
+          },
+          { code: "step6" },
+          { p: "Yang dibaca dari disk oleh server yang baru dinyalakan, setelah kedua pengiriman: satu hak akses, dan hitungan dua kedatangan." },
+          { code: "storedOrder" },
+          { h3: "7. Konfirmasi pemenuhan" },
+          {
+            p: "Jawaban Anda atas webhook adalah konfirmasinya. Jawab 2xx hanya setelah event tersimpan di disk, dan jawab dengan status lain bila belum: layanan akan membawanya lagi.",
+          },
+          { code: "step7" },
+          {
+            table: {
+              head: ["Jawaban", "Arti"],
+              rows: [
+                ["`204`", "Tersimpan di disk: baru saja diberikan, pengulangan dari yang sudah diberikan, atau disisihkan untuk diperiksa orang."],
+                ["`401`", "Bukan ditandatangani Waybill, atau lebih tua dari lima menit. Tidak ada yang dibaca dari body."],
+                ["`413`", "Lebih panjang dari ukuran sebuah event."],
+                ["`503`", "Event yang sah tetapi gagal ditulis. Tidak ada yang diberikan, dan event dikirim lagi."],
+              ],
+            },
+          },
+          { h3: "Pengiriman ulang" },
+          {
+            list: [
+              "Pengiriman yang tidak dijawab 2xx dalam 5 detik dicoba lagi: setelah 5 detik, lalu dua kali lebih lama tiap kali, sampai jeda 5 menit antarpercobaan. Tidak ada percobaan terakhir.",
+              "Event dikirim menurut urutan kejadiannya. Tidak ada event setelah yang gagal yang dikirim sampai yang gagal itu sampai.",
+              "Yang masih terutang dibaca dari event vault, bukan dari antrean, jadi restart layanan tidak menghilangkan apa pun. Layanan bisa mengirim event yang sudah Anda terima, dan karena itulah langkah 5 ada.",
+              "RPC menyimpan event sekitar tujuh hari. Server yang mati lebih lama dari itu tampil sebagai celah pada status webhook, bukan dilewati diam-diam.",
+            ],
+          },
+          {
+            p: "[Recovery lab](/recovery/) memutar ulang sebuah gangguan dengan dua pengiriman gagal, restart di kedua sisi, dan pengulangan, direkam dari mesin yang sama.",
           },
         ],
       },

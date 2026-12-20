@@ -267,6 +267,10 @@ export function JudgePage() {
             </figure>
             <p className="invoice__fine">{t("judge.dev.note")}</p>
             <p className="judge__links">
+              <Link className="link" href={PATHS.playground}>
+                {t("judge.dev.playground")}
+                <Arrow />
+              </Link>
               <Link className="link" href={PATHS.docs}>
                 {t("judge.dev.docs")}
                 <Arrow />

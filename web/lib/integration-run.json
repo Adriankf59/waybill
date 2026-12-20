@@ -1,0 +1,69 @@
+{
+  "schema": "waybill-integration-run/1",
+  "ledger": "fixture",
+  "checkout": {
+    "invoice": "1",
+    "address": "WATCHKJMV3GHH2NPM2TX2OEYPIOO6I6Y3CKRFBVLDLRLV33IQ7VQOAAAAAAAAAAAAGUCY",
+    "payLink": "http://localhost:5173/pay/?vault=CATCHKJMV3GHH2NPM2TX2OEYPIOO6I6Y3CKRFBVLDLRLV33IQ7VQOSCM&id=1&d=eyJ2IjoxLCJtZXJjaGFudCI6IlN0dWRpbyBMYXJhcyIsImRlc2NyaXB0aW9uIjoiU2hpcHBpbmcgaWNvbiBzZXQifQ"
+  },
+  "event": {
+    "id": "4307852197888-1",
+    "vault": "CATCHKJMV3GHH2NPM2TX2OEYPIOO6I6Y3CKRFBVLDLRLV33IQ7VQOSCM",
+    "invoice": "1",
+    "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "amount": "100000000",
+    "net": "99500000",
+    "fee": "500000",
+    "ledger": 1003,
+    "paidAt": "2026-01-05T09:00:00Z"
+  },
+  "deliveries": [
+    {
+      "kind": "unanswered",
+      "at": 0,
+      "signedAt": 1767603600,
+      "status": null,
+      "entitlements": 0,
+      "received": 0,
+      "retryInSeconds": 5
+    },
+    {
+      "kind": "delivered",
+      "at": 5,
+      "signedAt": 1767603605,
+      "status": 204,
+      "entitlements": 1,
+      "received": 1,
+      "retryInSeconds": null
+    },
+    {
+      "kind": "duplicate",
+      "at": 65,
+      "signedAt": 1767603665,
+      "status": 204,
+      "entitlements": 1,
+      "received": 2,
+      "retryInSeconds": null
+    },
+    {
+      "kind": "forged",
+      "at": 65,
+      "signedAt": 1767603665,
+      "status": 401,
+      "entitlements": 1,
+      "received": 2,
+      "retryInSeconds": null
+    }
+  ],
+  "stored": {
+    "invoice": "1",
+    "product": "icons",
+    "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "amount": "100000000",
+    "entitlement": {
+      "event": "4307852197888-1",
+      "grantedAt": "2026-01-05T09:00:05.000Z",
+      "received": 2
+    }
+  }
+}

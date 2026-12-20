@@ -457,12 +457,57 @@ WAYBILL_INVOICER_SECRET=S... npx tsx examples/checkout-server.ts <vault id>
 
 Without arguments the first three read the example vault on testnet.
 
+#### Integration playground
+
+The guide's **Integration playground** section
+(http://localhost:5173/docs/#playground) is the whole way from an order to a
+fulfilled one, in seven steps:
+
+1. create an invoice with the checkout key (`Vault.issueInvoice`),
+2. generate the checkout link and the invoice's deposit address,
+3. receive the payment notification,
+4. validate the signed webhook,
+5. deduplicate a delivery that comes twice,
+6. grant the product entitlement, once and on disk,
+7. confirm fulfilment by answering 2xx only for what is on disk.
+
+Each step is one small file in
+[`examples/integration/`](examples/integration/), and the page shows those
+files as they are. One command runs all seven on your machine, with no
+wallet, no key and no network:
+
+```sh
+npm run demo:integration
+```
+
+It is a simulation, and says so. The vault is made of fixtures
+(`packages/shop/src/sim.ts`), so nothing in it is a payment. What is real is
+the code on both sides: the seven files as the shop, and the service's own
+delivery engine and signature as Waybill. One paid invoice becomes four
+requests (a first try at a server that is down, the retry that gets
+through, the same event again, and a copy signed with another secret) and
+ends with one entitlement on disk.
+
+The page replays a recording of that run
+([`web/lib/integration-run.json`](web/lib/integration-run.json), made by
+`npm run trace:integration`), one request at a time. The payloads it shows
+are sanitized and labelled so: the recording holds no signature, no secret,
+no payer and no transaction, so what is shown **cannot be used to check a
+real signature**. The page sends nothing and asks for no secret.
+
+Not done here: the seven files were run against the fixture vault and the
+real delivery engine, not against testnet. Step 1 makes the same
+`issueInvoice` call as `examples/checkout-server.ts` and the demo shop,
+which were.
+
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 217 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 233 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
+npm run demo:integration   # the integration example, simulated locally; no network
+npm run trace:integration  # the recording the guide's playground replays, made again
 npm run typecheck
 cargo test     # contract, 35 tests, no network
 ```
@@ -602,6 +647,7 @@ after the payment was confirmed.
 | Receipt | Working on testnet: a paid invoice's pay link shows who paid, when, and the transactions, and prints |
 | Landing page | Working, English and Indonesian |
 | Integration guide and `examples/` | Working; the examples were run on testnet |
+| Integration playground | Working: `/docs/#playground` walks seven steps from an invoice to a fulfilled order, each a file in `examples/integration/` that the tests run. `npm run demo:integration` runs them against a vault made of fixtures and the service's real delivery engine, with no wallet or network, and the page replays a sanitized recording of that run. Not run against testnet |
 | Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
 | Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download. The order's page shows a customer view and a merchant view of the one order |
@@ -623,7 +669,7 @@ packages/release/          the build and deployment manifests, and the check of 
 deployments/               which contracts on which network run which build
 web/                       landing page, pay page, dashboard, guide (Next.js, static export)
 history/                   recordings of the example vaults' events, by vault id
-examples/                  small scripts the integration guide shows
+examples/                  small scripts the integration guide shows; integration/ is the playground's seven steps
 scripts/demo.ts            the one-command demo
 scripts/dev.ts             web app, reconciler service and demo shop together
 deploy/                    nginx and systemd set-up for a server

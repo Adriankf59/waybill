@@ -1842,6 +1842,177 @@ td.desc.is-missing {
   }
 }
 
+/* Integration playground, inside the guide: the steps' headings, the copy
+   button's fallback, and the replay of the recorded run. */
+.doc section > h3 {
+  margin-top: 40px;
+  font-size: 19px;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+.doc .code__manual {
+  max-width: none;
+  margin: 0;
+  padding: 10px 18px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.12);
+  background: #2b2305;
+  color: #ffe08a;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.doc .code__manual:empty {
+  display: none;
+}
+.play {
+  margin: 0;
+  padding-bottom: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--paper);
+}
+.play__head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+}
+.play__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 18px 0;
+}
+.play__count {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--body);
+}
+.play__meter {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 16px 18px 0;
+}
+.play__meter > div {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--ground);
+}
+.play__meter dt {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--body);
+}
+.play__meter dd {
+  margin-top: 6px;
+  font: 500 24px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.doc .play__status,
+.doc .play__label,
+.doc .play__fine {
+  max-width: none;
+}
+.doc .play__status {
+  margin: 16px 18px 0;
+  font-size: 15px;
+  line-height: 1.55;
+}
+.doc .play__log {
+  display: block;
+  margin: 14px 18px 0;
+  padding: 0;
+  list-style: none;
+}
+.doc .play__log li {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  max-width: none;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  line-height: 1.4;
+}
+.play__log li[data-now="true"] .play__what {
+  font-weight: 500;
+}
+.play__when {
+  font-size: 12px;
+  color: var(--body);
+}
+.play__wire {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 18px 0;
+}
+.play__wire > div {
+  min-width: 0;
+}
+.play__wire > div:only-child {
+  grid-column: 1 / -1;
+}
+.doc .play__label {
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--body);
+}
+.play__wire pre {
+  margin: 0;
+  padding: 14px;
+  border-radius: 6px;
+  background: #0c0c0d;
+  color: #ececec;
+  overflow-x: auto;
+  font: 12.5px/1.6 var(--mono);
+  tab-size: 2;
+}
+.doc .play__fine {
+  margin: 14px 18px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--body);
+}
+@media (max-width: 640px) {
+  .play__count {
+    width: 100%;
+    margin-left: 0;
+  }
+  .play__meter {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .play__meter > div {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+  }
+  .play__meter dd {
+    margin-top: 0;
+    font-size: 20px;
+  }
+  .play__wire {
+    grid-template-columns: 1fr;
+  }
+  .doc .play__log li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .play__when {
+    grid-column: 1 / -1;
+  }
+}
+
 /* Footer links on the dashboard, and the remove button's hidden state */
 .foot__links {
   display: inline-flex;

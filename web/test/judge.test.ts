@@ -13,6 +13,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { parseDeployment } from "../../packages/release/src/deployment.ts";
 import { SimLedger } from "../../packages/shop/src/sim.ts";
+import { GUIDE } from "../lib/docs-content.ts";
 import { CI_RUN, ciRunUrl, featured, firstProof, linksOf, PATHS, proofPath, quickStart, recoveryFacts, releaseOf, VIDEO } from "../lib/judge.ts";
 import { loadProofs, receiptOf, verifyProof, type LedgerEvidence, type OrderProof, type Proofs, type PublicReceipt, type Verdict } from "../lib/proof.ts";
 import { loadTrace, scenarioOf, viewOf } from "../lib/recovery.ts";
@@ -28,7 +29,7 @@ const clean = (markup: string) => markup.replaceAll("&#x27;", "'").replaceAll("&
 const PAGE = clean(renderToStaticMarkup(React.createElement(JudgePage, {})));
 // Outside a build, the link component writes a page's address without the closing slash the built site serves it at
 // (`trailingSlash` is the build's setting). The addresses are compared as the site has them.
-const local = (href: string) => (href.startsWith("/") ? href.replace(/^(\/[\w-]+)(?=\?|$)/, "$1/") : href);
+const local = (href: string) => (href.startsWith("/") ? href.replace(/^(\/[\w-]+)(?=\?|#|$)/, "$1/") : href);
 const hrefs = (markup: string) => [...markup.matchAll(/href="([^"]*)"/g)].map(([, href]) => local(href as string));
 
 const DEPLOYMENT = parseDeployment(JSON.parse(readFileSync("deployments/testnet.json", "utf8")));
@@ -255,8 +256,11 @@ test("J03 every link leads somewhere that is there, the video has no button whil
       continue;
     }
     // A page of this site that the build makes, and for a proof, one that is published.
-    const [path, query] = href.split("?");
+    const [address, place] = href.split("#");
+    const [path, query] = (address as string).split("?");
     assert.ok(ROUTES.includes(path as string), `${href} is not a page of the site`);
+    // A place on a page is one the page has: the only one linked is a section of the guide.
+    if (place !== undefined) assert.ok(path === "/docs/" && GUIDE.en.sections.some((section) => section.id === place), `${href} names no section of the guide`);
     if (path === "/proof/" && query !== undefined) assert.ok(ids.has(query.replace("id=", "")), `${href} is not a published proof`);
     if (path === "/shop/" && query !== undefined) assert.equal(query, "currency=XLM");
   }
@@ -273,6 +277,10 @@ test("J03 every link leads somewhere that is there, the video has no button whil
   for (const [, script] of commands.join("\n").matchAll(/npm run ([\w:-]+)/g)) assert.ok(script !== undefined && scripts[script] !== undefined, `npm run ${script} is not a script`);
   assert.ok(commands.includes("npm test") && scripts.test !== undefined);
   assert.ok(existsSync("packages/release/test/fixture.json") && commands.some((one) => one.includes("packages/release/test/fixture.json")));
+  // The integration example is one of them, and the guide's playground is linked beside the commands, by its section.
+  assert.ok(commands.includes("npm run demo:integration") && commands.includes("npm run demo:recovery"));
+  assert.equal(PATHS.playground, "/docs/#playground");
+  assert.ok(all.includes(PATHS.playground) && all.includes(PATHS.docs) && PAGE.includes(en("judge.dev.playground")));
   // None of them sends a transaction: the two that do are named apart, as going further.
   assert.ok(!commands.some((one) => /npm run (dev|demo)\b(?!:)/.test(one)));
   assert.ok(PAGE.includes(en("judge.dev.note")));
