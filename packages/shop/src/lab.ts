@@ -380,7 +380,11 @@ async function sandbox(world: World) {
       return steps[steps.length - 1] as Delivery;
     },
 
-    /** Stops and starts processes. A new one knows only what the old one wrote to disk. */
+    /**
+     * Stops the shop's server and drops the sender's engine, and starts new ones. A new one knows only what the old
+     * one wrote to disk. Both are new objects inside this one process: `test/restart.test.ts` plays the same story
+     * with every restart a new operating-system process.
+     */
     async restart(who: ("shop" | "sender")[]): Promise<After> {
       if (who.includes("shop")) {
         await shop.stop();
@@ -456,7 +460,7 @@ interface Story {
 }
 
 const STORIES: Record<ScenarioId, Story> = {
-  /** The receiver answers 503 twice; both processes are restarted in between; the third try gets through. */
+  /** The receiver answers 503 twice; shop and sender are both restarted in between; the third try gets through. */
   outage: {
     ships: true,
     repeats: true,

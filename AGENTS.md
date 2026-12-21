@@ -42,7 +42,8 @@ TypeScript reconciler that reports incoming payments to it. See
 - `packages/release/src/` — `deployment.ts` (the build and deployment
   manifests, what GitHub and `gh` print, and `judge`: evidence against a
   manifest, layer by layer; pure), `evidence.ts` (reads the RPC, GitHub's
-  attestations and `gh attestation verify`), `commands.ts` and `cli.ts`
+  attestations and `gh attestation verify`; `ghCapability` and `ghVerdict`
+  decide what gh's answer means), `commands.ts` and `cli.ts`
   (`npm run verify:deployment`, `npm run release:manifest`)
 - `deployments/testnet.json` — every contract this project deployed on
   testnet and the build it runs
@@ -145,7 +146,7 @@ cargo clippy --all-targets -- -D warnings
 stellar contract build
 ```
 
-`.github/workflows/ci.yml` runs the same on every push and pull request, and
+`.github/workflows/ci.yml` runs the same on every push to `main` and every pull request, and
 builds the contract and the static site. Keep the two lists in step. The
 contract CI builds is not the released file: the release workflow writes
 `source_repo` into the Wasm, so CI's bytes do not hash to
@@ -265,6 +266,15 @@ vault is a payment.
   (`Connection: close`): a server restarted on the port it had is otherwise
   handed a request on a connection kept open to its old self, which fails
   with ECONNRESET about half the time.
+- The lab restarts a shop and a sender as new objects inside its own
+  process, so its recordings cannot show state that a module keeps between
+  them. `packages/shop/test/restart.test.ts` plays the outage and the lost
+  answer with every restart a new operating-system process
+  (`restart-process.ts`), ended without warning, and reads the counts from
+  the files. Keep it passing when the way state is stored or read back
+  changes, and say of a recording that the shop and the sender were
+  restarted, never that processes were. A process the test starts is ended
+  by the test, and every wait in it has a limit: it must fail, not hang.
 - The recovery lab replays a recording and nothing else.
   `web/lib/recovery-trace.json` is written by `npm run trace:recovery` and
   `web/lib/recovery-testnet.json` by `npm run trace:recovery:testnet`,
@@ -290,7 +300,14 @@ vault is a payment.
   network, opening, every counted transfer by its mux id, asset and amount,
   the settlement that points at it, the paid event in the same transaction,
   one range read in full, no event twice, and the published proof of the
-  same invoice). `parseTrace` holds every scenario against them, and offers
+  same invoice). That is a check of a copy against itself, and of its paid
+  event against the proof's: it reads no network and cannot tell a true
+  copy from a consistent forgery (a changed transfer hash passes, and a
+  test says so). Call a recording checked for consistency, never verified.
+  The copy in `history/replay/` is named by its SHA-256 in
+  `replay.test.ts`; before another recording is replayed, make it from the
+  RPC (`npm run record`) or hold it against the RPC, and note when.
+  `parseTrace` holds every scenario against them, and offers
   a recorded payment only the scenarios about delivery. The input
   recording stays a file of its own (`history/replay/`), apart from what the
   run made, and the trace never takes the real shop's record: the shop in
@@ -300,7 +317,9 @@ vault is a payment.
   scenario's fault named beside it (the lost answer, for the duplicate), and
   its explorer links are for its own transactions and its vault only. The
   page says where testnet's part ends (the paid event) and that the shop,
-  its order, every request and the fault were simulated. A trace
+  its order, every request and the fault were simulated. A repeat is shown
+  as sent by the lab (`lab.try.repeat.lab`): the sender did not send it and
+  no network brought it. A trace
   that says its outage happened on testnet (`controlled-testnet`) is refused
   until there is an experiment that recorded the payment, the outage and the
   shop in one run (`deploy/OUTAGE.md`); two runs that happen to sit side by
@@ -342,7 +361,7 @@ vault is a payment.
 - A real order's proof is made into a private copy of the list (`--state …
   --out`, run with node and tsx rather than npm, which prints and logs a
   script's arguments, the order's id among them), checked with `--check`
-  (the page's own `checkProof`; it exits 1 while `holdsOf` names a reason:
+  (the page's own `checkProof`, reading the RPC alone; it exits 1 while `holdsOf` names a reason:
   a difference, an unpaid invoice, a ledger not read whole or live, a
   merchant's record that does not agree), and brought into the site's list
   with `--take --from`, which reads and writes through `parseProofs` and
@@ -366,11 +385,24 @@ vault is a payment.
   `VERIFIED`.
 - The merchant's layer is held against the vault's own paid event: its
   transaction, its event id (of a fixture, which keeps none, its ledger
-  only), its ledger and its time. When any of the invoice's events were
-  read from a recording, the checks that rest on that event carry the
-  source `recorded`, so the layer is `PARTIAL` at most, like the ledger's. `loadInvoiceEvents` calls an invoice's events whole only when
-  what was recorded and what the RPC serves run on without a gap from its
-  creation, and counts a ledger as read only when the RPC still served it.
+  only), its ledger and its time. When that paid event was read from a
+  recording, the checks that rest on it carry the source `recorded`, so the
+  layer is `PARTIAL` at most, like the ledger's. Each check's source follows
+  its own events: `loadInvoiceEvents` says in `reading` which events and
+  transfer ledgers came from the recording, the RPC's window, what came of
+  the recording (`ArchiveState`) and the ledgers nobody read (`gaps`). A
+  loader that fails, or a recording that does not decode, counts as none,
+  and what the RPC served is kept. A read without `reading` (a fixture, an
+  older caller) is taken whole. `loadInvoiceEvents` calls an invoice's
+  events whole only when what was recorded and what the RPC serves run on
+  without a gap from its creation, and counts a ledger as read only when the
+  RPC still served it.
+- A layer that is not verified says why on its card, from the receipt
+  alone (`partialReasons`). The ledger shows as read from testnet and the
+  merchant's record as a dated snapshot (`stampOf`). A check resting on the
+  recording is labelled the service's recording, never a replay. No page
+  line says when the RPC will drop anything; estimates live in
+  `deploy/PROOF.md`. The receipt is `waybill-public-receipt/3`.
 - The proof page only reads. The id from the link goes through
   `proofIdFrom` and is looked up by exact match in the bundled list; it is
   never shown back and never put into a request.
@@ -382,6 +414,27 @@ vault is a payment.
   (from the manifest) first, then the newest payment (for payments alone
   the later invoice of the same vault), then the id. Its words are
   `WORDS` in `judge.ts`, one set per kind, and a set for no proof at all.
+  The known limit about published proofs is part of those words
+  (`limitOf`): it is chosen by the same proof as the way in, never written
+  as one fixed sentence, so the top of the page and its foot cannot say
+  different things.
+- The judge page's first screen is the buyer's problem and a still from the
+  recovery lab's opening (`openingOf`): read from the recording the lab
+  opens with (the same `shelfOf` as the lab, so a recorded testnet payment
+  first), under that source's own label, and drawn only when the opening
+  step has the invoice paid, no right to the file, the file answering 402
+  and the event owed. Its counts are the recording's last step. Then the
+  ways in, in this order (`tourOf`): the recovery demo, the proof (named by
+  `WORDS`), live checkout, and after them the playground; the first is the
+  screen's one primary button; the cards below it use ghost buttons. The
+  landing page shows the same opening and the same ways in, in the same
+  order, from `homeOf` (its `tour` is `tourOf`), which its page
+  (`app/(site)/page.tsx`, a server component) works out when the site is
+  built; the landing component imports only the type, never a recording or
+  the list. Change the order or the places in `judge.ts` and both pages
+  follow; the landing page names the ways in in its own copy
+  (`site-strings.ts`), and `web/test/home.test.ts` holds those words to the
+  judge page's.
 - The judge page adds no feature and states nothing by hand. Which proof it
   shows, the recovery figures and the release status come from
   `web/lib/judge.ts`, which reads them off the published list, the
@@ -504,6 +557,16 @@ vault is a payment.
   certificate `gh` checked, not from the statement, which the workflow
   writes itself. Do not call a build reproducible: nobody else has rebuilt
   it.
+- gh ends with 1 for every failure, so in `verify:deployment` its exit code
+  means a refusal only after `ghCapability` has seen `gh attestation verify
+  --help` list every flag in `GH_FLAGS`, and only when `ghVerdict` finds
+  nothing in the output saying gh never reached the evidence (a sign-in, a
+  usage error, a failure to fetch Sigstore's roots, a bundle it cannot
+  read). Those, a missing or unstartable gh, a timeout, an exit with no word
+  but what it loaded, and output it cannot read are BLOCKED with a `fix`;
+  every other non-zero exit, said in words, stays a FAIL. A new flag in the call goes
+  into `GH_FLAGS` with it. Tests give gh's answers through a `Runner`; none
+  starts gh or reaches a network.
 - `release.yml` pins every action to a commit resolved from the release
   named beside it; do not write one from memory. The job that builds has
   no right to write or sign, and the job that signs runs nothing from the

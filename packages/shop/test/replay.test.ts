@@ -120,6 +120,26 @@ test("G05 the recording is the copy its digest names, and shows one testnet paym
   assert.equal(proof.merchant.event.fee, payment.facts.settlement.fee);
 });
 
+test("G05 a recording is a copy: the check holds it against itself and the proof's paid event, so a changed transfer hash passes, and only the digest tells", () => {
+  // Review finding F-01. Nothing in a copy, and nothing in the published proof, says where the transfer's and the
+  // opening's transaction hashes came from: the proof holds the paid event alone.
+  const changed = recording();
+  changed.transfers[0].txHash = "a".repeat(64);
+  changed.own[1].txHash = "b".repeat(64);
+  const payment = check(changed);
+  assert.equal(payment.facts.payments[0]?.tx, "a".repeat(64));
+  assert.equal(payment.facts.opened.tx, "b".repeat(64));
+  assert.equal(payment.facts.proof, PROOF, "and it is still linked to the proof, whose paid event it does hold");
+  // What tells the true copy from this one is its digest, which the test above pins, and with it the trace the site ships.
+  assert.notEqual(payment.sha256, DIGEST);
+  assert.notDeepEqual(payment.facts, shipped().source);
+  assert.deepEqual(checked().facts, shipped().source);
+  // The settlement's hash, which the proof does hold, cannot be changed so.
+  const settled = recording();
+  settled.own[2].txHash = settled.own[3].txHash = "c".repeat(64);
+  assert.throws(() => check(settled), /names another paid event/);
+});
+
 /* ---------------------------------------------------------------- G01: the recording */
 
 test("G01 a recording that does not show this payment whole is refused, each with its reason", () => {
@@ -251,7 +271,7 @@ test("G01 a published proof that names another payment, or another asset, stops 
 /** What the reference table counts at a step: requests at the receiver's door, arrivals at the shop's server, rights to the file. */
 const counts = (scenario: Scenario) => scenario.steps.map((step) => [step.kind, step.after.requests, step.after.reached, step.after.shop.rights] as const);
 
-test("G02 G03 the recorded payment through two 503s, a restart of both processes and three repeats: no right before, one after, and the disk keeps it", async () => {
+test("G02 G03 the recorded payment through two 503s, a restart of shop and sender and three repeats: no right before, one after, and the disk keeps it", async () => {
   const scenario = await offline(() => runRecordedScenario("outage", checked()));
   assert.deepEqual(scenario.order, { product: "icons", currency: "USDC", amount: "20000000", invoice: "1" });
   assert.deepEqual(counts(scenario), [
@@ -261,7 +281,7 @@ test("G02 G03 the recorded payment through two 503s, a restart of both processes
     // 503 and 503, both at the door: neither reached the shop's server.
     ["delivery", 1, 0, 0],
     ["delivery", 2, 0, 0],
-    // Both processes restarted on the same disk.
+    // Shop and sender started anew on the same disk, inside the lab's process (restart.test.ts does it with processes of their own).
     ["restart", 2, 0, 0],
     // The next try is taken: HTTP 204, one arrival, one right.
     ["delivery", 3, 1, 1],

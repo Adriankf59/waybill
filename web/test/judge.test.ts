@@ -1,9 +1,12 @@
-// The judge page (stage 3D): that a finished order's proof is one click away
-// and needs no wallet (J01), that its states are said in words and its
-// structure is one a keyboard and a screen reader can use (J02), that it
-// shows every verifier status and a ledger out of reach, links nowhere that
-// is not there and claims no verified deployment (J03), that nothing private
-// is on it (J04), and that the old ways in are where they were (J05).
+// The judge page (stage 3D, reordered in 3H): that a finished order's proof
+// is one click away and needs no wallet (J01), that its states are said in
+// words and its structure is one a keyboard and a screen reader can use
+// (J02), that it shows every verifier status and a ledger out of reach, links
+// nowhere that is not there and claims no verified deployment (J03), that
+// nothing private is on it (J04), and that the old ways in are where they
+// were (J05). Stage 3H: the first screen says the buyer's problem with a
+// still from the lab's opening and offers the ways in in the order asked for
+// (H01), and the known limits follow the proof the page opens.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
@@ -14,15 +17,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { parseDeployment } from "../../packages/release/src/deployment.ts";
 import { SimLedger } from "../../packages/shop/src/sim.ts";
 import { GUIDE } from "../lib/docs-content.ts";
-import { checkOf, CI_RUN, ciRunUrl, DEPLOYMENT_CHECK, featured, firstProof, kindOf, linksOf, noProofLine, PATHS, proofPath, quickStart, recoveryFacts, releaseOf, VIDEO, WORDS, wordsOf, type DeploymentCheck } from "../lib/judge.ts";
+import { money } from "../lib/format.ts";
+import { checkOf, CI_RUN, ciRunUrl, DEPLOYMENT_CHECK, featured, firstProof, kindOf, limitOf, linksOf, noProofLine, openingOf, PATHS, proofPath, quickStart, recoveryFacts, releaseOf, tourOf, VIDEO, WORDS, wordsOf, type DeploymentCheck, type Featured } from "../lib/judge.ts";
 import { loadProofs, receiptOf, verifyProof, type LedgerEvidence, type OrderProof, type Proofs, type PublicReceipt, type Verdict } from "../lib/proof.ts";
-import { loadTrace, scenarioOf, viewOf } from "../lib/recovery.ts";
+import { loadTrace, scenarioOf, shelfOf, viewOf, type Replay } from "../lib/recovery.ts";
 import { currencyFrom } from "../lib/shop.ts";
 import { STRINGS } from "../lib/strings.ts";
 
 (globalThis as { React?: unknown }).React = React;
 type View = (props: Record<string, unknown>) => React.ReactNode;
-const { JudgePage, ProofStatus } = (await import(String("../components/judge.tsx"))) as { JudgePage: View; ProofStatus: View };
+const { JudgePage, JudgeView, ProofStatus } = (await import(String("../components/judge.tsx"))) as { JudgePage: View; JudgeView: View; ProofStatus: View };
 
 const en = (key: string) => STRINGS.en[key] as string;
 const clean = (markup: string) => markup.replaceAll("&#x27;", "'").replaceAll("&amp;", "&").replaceAll("&quot;", '"');
@@ -40,6 +44,20 @@ const published = (): Proofs => {
   assert.ok(loaded.ok);
   return loaded.proofs;
 };
+/** The lab's recordings as the lab and the judge page load them: the recorded testnet payment first. */
+const SHELF = shelfOf({ recorded: loadTrace(JSON.parse(readFileSync("web/lib/recovery-testnet.json", "utf8"))), fixture: loadTrace(JSON.parse(readFileSync("web/lib/recovery-trace.json", "utf8"))) });
+/** The page's data, made in the test from the same sources the page reads. */
+const BASE = {
+  found: featured(published(), SITE),
+  published: { ok: true, count: published().proofs.length, fixtures: published().proofs.filter((one) => one.basis === "fixture").length },
+  replays: SHELF.replays,
+  release: releaseOf(DEPLOYMENT),
+  check: checkOf(releaseOf(DEPLOYMENT), DEPLOYMENT_CHECK),
+  onTestnet: true,
+};
+const view = (data: Record<string, unknown>) => clean(renderToStaticMarkup(React.createElement(JudgeView, { data })));
+/** The first screen: the heading, the still from the lab's opening and the ways in, before the cards. */
+const topOf = (markup: string) => markup.slice(markup.indexOf('<div class="judge__top">'), markup.indexOf('<ol class="judge__paths"'));
 /** The pages the site is built with, as the addresses they are served at. */
 const ROUTES = ["/", ...readdirSync("web/app/(app)", { withFileTypes: true }).filter((entry) => entry.isDirectory() && existsSync(`web/app/(app)/${entry.name}/page.tsx`)).map((entry) => `/${entry.name}/`)];
 
@@ -54,21 +72,21 @@ test("J01 the published proof is one click from the judge page, by a link that n
   // The page features what the site reads: the list it ships with gives the same answer with and without the manifest.
   assert.deepEqual(featured(published()), found);
   assert.match(proofPath(first), /^\/proof\/\?id=[osl][0-9a-f]{24}$/);
-  // The page links straight to it, twice (the third way in, and the proof it has already checked), and to the simulated whole order.
-  assert.equal(hrefs(PAGE).filter((href) => href === proofPath(first)).length, 2);
+  // The page links straight to it three times (the first screen's way in, its card, and the proof it has already checked), and to the simulated whole order.
+  assert.equal(hrefs(PAGE).filter((href) => href === proofPath(first)).length, 3);
   assert.ok(hrefs(PAGE).includes(proofPath(found.simulated as OrderProof)));
   assert.ok(PAGE.includes(en("judge.path.proof.go")) && PAGE.includes(en("judge.live.open")) && PAGE.includes(en("judge.path.proof.simulated")));
-  // The three ways in, in the order asked for, each with its own button. The third is called what its proof is:
-  // with no order of the live shop published, a payment, never an order, and nothing on the page says completed.
+  // The three ways in, in the order asked for (H01): the recovery demo, the proof, the live checkout. The second is called
+  // what its proof is: with no order of the live shop published, a payment, never an order, and nothing on the page says completed.
   const paths = [...PAGE.matchAll(/<li class="card">.*?<h2>(.*?)<\/h2>/gs)].map(([, title]) => title);
   assert.equal(kindOf(first), found.order === null ? "ledger" : "order");
-  assert.deepEqual(paths, [en("judge.path.checkout"), en("judge.path.lab"), en(found.order === null ? "judge.path.payment" : "judge.path.proof")]);
+  assert.deepEqual(paths, [en("judge.path.lab"), en(found.order === null ? "judge.path.payment" : "judge.path.proof"), en("judge.path.checkout")]);
   if (found.order === null) {
     for (const key of ["judge.path.proof", "judge.live.title", "judge.path.proof.order"]) assert.ok(!PAGE.includes(en(key)), key);
     assert.ok(PAGE.includes(`<h2 id="judge-proof">${en("judge.live.title.payment")}</h2>`) && PAGE.includes(en("judge.path.proof.noOrder")));
     // Its tags name the ledger and not a merchant's record, which it does not have.
-    const third = PAGE.slice(PAGE.indexOf(en("judge.path.payment")), PAGE.indexOf("</li>", PAGE.indexOf(en("judge.path.payment"))));
-    assert.ok(third.includes(en("proof.src.ledger")) && !third.includes(en("proof.src.merchant")));
+    const card = PAGE.slice(PAGE.indexOf(`<h2>${en("judge.path.payment")}`), PAGE.indexOf("</li>", PAGE.indexOf(`<h2>${en("judge.path.payment")}`)));
+    assert.ok(card.includes(en("proof.src.ledger")) && !card.includes(en("proof.src.merchant")));
   }
   for (const href of [PATHS.xlm, PATHS.usdc, PATHS.lab]) assert.ok(hrefs(PAGE).includes(href), href);
   // The page is drawn at build time: it reads no address, so a direct visit and a refresh need nothing but the file.
@@ -194,22 +212,22 @@ test("J01 every kind of proof has its own words on the third way in, and with no
   assert.deepEqual([wordsOf(order), wordsOf(proof), wordsOf(simulated), wordsOf(null)], [WORDS.order, WORDS.ledger, WORDS.fixture, WORDS.none]);
   // An order names the ledger and the merchant's record; a payment the ledger alone; a simulation its fixture; no proof, nothing.
   assert.deepEqual(
-    Object.fromEntries(Object.entries(WORDS).map(([kind, words]) => [kind, [words.path, words.note, words.title, words.tags]])),
+    Object.fromEntries(Object.entries(WORDS).map(([kind, words]) => [kind, [words.path, words.note, words.title, words.tags, words.limit]])),
     {
-      order: ["judge.path.proof", "judge.path.proof.order", "judge.live.title", ["proof.src.ledger", "proof.src.merchant"]],
-      ledger: ["judge.path.payment", "judge.path.proof.noOrder", "judge.live.title.payment", ["proof.src.ledger"]],
-      fixture: ["judge.path.simulated", "judge.path.proof.simulatedOnly", "judge.live.title.simulated", ["proof.src.fixture"]],
-      none: ["proof.index", null, "judge.live.none", []],
+      order: ["judge.path.proof", "judge.path.proof.order", "judge.live.title", ["proof.src.ledger", "proof.src.merchant"], "judge.limits.3.order"],
+      ledger: ["judge.path.payment", "judge.path.proof.noOrder", "judge.live.title.payment", ["proof.src.ledger"], "judge.limits.3.ledger"],
+      fixture: ["judge.path.simulated", "judge.path.proof.simulatedOnly", "judge.live.title.simulated", ["proof.src.fixture"], "judge.limits.3.fixture"],
+      none: ["proof.index", null, "judge.live.none", [], null],
     },
   );
   // The words of a shipped order are its own: no other kind says "Verify an order", "Completed order" or that a shipped order is published.
   for (const [kind, words] of Object.entries(WORDS)) {
     if (kind === "order") continue;
-    for (const key of [words.path, words.note, words.title]) {
+    for (const key of [words.path, words.note, words.title, words.limit]) {
       for (const lang of ["en", "id"] as const) {
         const said = key === null ? "" : (STRINGS[lang][key] as string);
         assert.ok(key === null || said.length > 0, `${key} ${lang}`);
-        assert.doesNotMatch(said, /completed|selesai|Verify an order|Verifikasi sebuah pesanan|is a shipped order|sudah terkirim/i, `${kind} ${key} ${lang}`);
+        assert.doesNotMatch(said, /completed|selesai|Verify an order|Verifikasi (sebuah )?pesanan|is a shipped order|sudah terkirim|An order of the demo shop is published|Sebuah pesanan toko demo diterbitkan/i, `${kind} ${key} ${lang}`);
       }
     }
   }
@@ -226,10 +244,11 @@ test("J02 the page is one a keyboard and a screen reader can use, and every line
   // One heading for the page, and every part under a heading of its own that names it.
   assert.equal(PAGE.match(/<h1[ >]/g)?.length, 1);
   const labelled = [...PAGE.matchAll(/aria-labelledby="([\w-]+)"/g)].map(([, id]) => id);
-  assert.deepEqual(labelled, ["judge-proof", "judge-demo", "judge-dep", "judge-ci", "judge-dev", "judge-limits"]);
+  assert.deepEqual(labelled, ["judge-state", "judge-proof", "judge-demo", "judge-dep", "judge-ci", "judge-dev", "judge-limits"]);
   for (const id of labelled) assert.match(PAGE, new RegExp(`<h2 id="${id}">`));
-  // The three ways in are a numbered list with a name; what changes after loading is announced.
+  // The ways in are a numbered list with a name, on the first screen as a named navigation; what changes after loading is announced.
   assert.ok(PAGE.includes(`<ol class="judge__paths" aria-label="${en("judge.paths")}">`));
+  assert.ok(PAGE.includes(`<nav class="judge__tour" aria-label="${en("judge.tour")}"><ol>`));
   assert.match(PAGE, /<div aria-live="polite">/);
   // Every control is a link or a button, so each takes the keyboard by itself; none is a div with a handler.
   assert.doesNotMatch(readFileSync("web/components/judge.tsx", "utf8"), /<div[^>]*onClick|<span[^>]*onClick|tabIndex=\{-1\}/);
@@ -243,12 +262,11 @@ test("J02 the page is one a keyboard and a screen reader can use, and every line
   const used = new Set<string>();
   for (const [, key] of sources.matchAll(/"((?:judge|common|proof|lab|shop|pay)\.[\w.-]+)"/g)) used.add(key as string);
   for (const role of ["demo-shop", "example", "legacy"]) used.add(`judge.dep.role.${role}`);
-  for (const n of [1, 2, 3, 4, 5, 6]) used.add(`judge.limits.${n}`);
   used.add(`judge.ci.${CI_RUN.conclusion}`);
   for (const kind of ["fixture", "ledger", "order"]) used.add(`proof.kind.${kind}`);
   assert.ok(used.size > 80, `only ${used.size} keys were found`);
   // Names that are the same in both languages; everything else left the same was not translated.
-  const same = new Set(["judge.ci.commit"]);
+  const same = new Set(["judge.ci.commit", "judge.state.merchant", "judge.state.file"]);
   for (const key of used) {
     for (const lang of ["en", "id"] as const) assert.ok((STRINGS[lang][key] ?? "").length > 0, `${key} is missing in ${lang}`);
     if (key.startsWith("judge.") && !same.has(key)) assert.notEqual(STRINGS.en[key], STRINGS.id[key], `${key} is the same text in both languages`);
@@ -310,6 +328,10 @@ test("J03 the checked proof is shown in each of the four statuses and with the l
   const dark = status(made.UNAVAILABLE);
   assert.ok(dark.includes(en("judge.live.offline.fine")) && dark.includes("npm run demo:recovery") && dark.includes(`>${en("judge.live.again")}</button>`));
   assert.ok(!dark.includes(`>${en("proof.verdict.VERIFIED")}<`));
+  // The way to read again is this page's own button, and it can be pressed; no line sends the reader to the
+  // proof page's "Verify again", which is not on this page.
+  assert.match(dark, new RegExp(`<button type="button" class="btn btn--ghost" aria-disabled="false">${en("judge.live.again")}</button>`));
+  assert.ok(!dark.includes(en("proof.again")), "the judge page tells the reader to press a button it does not have");
   // Still reading: a line that says so, no verdict yet, and the way to the full proof already there.
   const waiting = status(null, true);
   assert.ok(waiting.includes(en("judge.live.reading")) && !waiting.includes("data-v=") && hrefs(waiting).includes(proofPath(proof)));
@@ -339,8 +361,8 @@ test("J03 the page names the release the manifest lists and the command that che
   assert.ok(DEPLOYMENT_CHECK === null || shown !== null, "the recorded check is of another manifest than this one");
   // The page draws it through that one gate, and has no other way to the word.
   const page = readFileSync("web/components/judge.tsx", "utf8");
-  assert.match(page, /const CHECK = RELEASE === null \? null : checkOf\(RELEASE, DEPLOYMENT_CHECK\);/);
-  assert.match(page, /\) : CHECK !== null \? \(\s*<Message\s+kind="good"\s+title=\{t\("judge\.dep\.checked"/);
+  assert.match(page, /check: RELEASE === null \? null : checkOf\(RELEASE, DEPLOYMENT_CHECK\),/);
+  assert.match(page, /\) : check !== null \? \(\s*<Message\s+kind="good"\s+title=\{t\("judge\.dep\.checked"/);
   assert.equal(page.split('"judge.dep.checked').length - 1, 2);
   assert.equal(page.split('kind="good"').length - 1, 1);
   if (shown === null) {
@@ -382,7 +404,10 @@ test("J03 the page names the release the manifest lists and the command that che
   assert.equal(checkOf(state([{ id: VAULT, kind: "unattested" }]), { ...record, contracts: [] }), null);
   assert.equal(checkOf(state([]), { ...record, contracts: [] }), null);
   // With no release in the manifest it says so, as a warning. That branch is in the page for a manifest that has none.
-  assert.match(readFileSync("web/components/judge.tsx", "utf8"), /RELEASE\.state === "none" \? \(\s*<Message kind="warn" title=\{t\("judge\.dep\.none"\)\}/);
+  assert.match(readFileSync("web/components/judge.tsx", "utf8"), /release\.state === "none" \? \(\s*<Message kind="warn" title=\{t\("judge\.dep\.none"\)\}/);
+  // What a browser checks of a deployment is said apart from the manifest and from the command's record (H05).
+  assert.ok(section.includes(en("judge.dep.layer.browser")) && section.includes(en("judge.dep.browser")));
+  assert.match(en("judge.dep.browser"), /does not check the release's signature/);
   // Nowhere does the page call a deployment verified, in either language: the only uses of the word say it is not, or how to get there.
   for (const lang of ["en", "id"] as const) {
     for (const key of Object.keys(STRINGS[lang]).filter((one) => one.startsWith("judge."))) {
@@ -473,13 +498,13 @@ test("J03 every link leads somewhere that is there, the video has no button whil
   assert.ok(PAGE.includes(en("judge.dev.note")));
   for (const command of commands) assert.ok(PAGE.includes(command), command);
 
-  // What the recording came to is read from the recording, at its last step.
-  const loaded = loadTrace(JSON.parse(readFileSync("web/lib/recovery-trace.json", "utf8")));
-  assert.ok(loaded.ok);
-  const facts = recoveryFacts(loaded.trace);
-  const outage = scenarioOf(loaded.trace, "outage");
-  const end = viewOf(loaded.trace, { scenario: "outage", at: outage.steps.length - 1, playing: false });
-  assert.deepEqual(facts, { failed: 2, restarts: 1, requests: end.counts.requests, repeats: 3, received: end.counts.received, rights: 1, scenarios: 7 });
+  // What the recording came to is read from the recording the lab opens with (the recorded testnet payment), at its last step.
+  const opened = SHELF.replays[0] as Replay;
+  assert.equal(opened.source, "recorded-testnet");
+  const facts = recoveryFacts(opened.trace);
+  const outage = scenarioOf(opened.trace, "outage");
+  const end = viewOf(opened.trace, { scenario: "outage", at: outage.steps.length - 1, playing: false });
+  assert.deepEqual(facts, { failed: 2, restarts: 1, requests: end.counts.requests, repeats: 3, received: end.counts.received, rights: 1, scenarios: opened.trace.scenarios.length });
   assert.ok(PAGE.includes("2 tries fail") && PAGE.includes("3 more times") && PAGE.includes("Rights to the file at the end: 1."));
 
   // The page and its model neither sign nor send, and bundle no wallet, no pay flow and no shop client.
@@ -518,8 +543,10 @@ test("J04 nothing private is on the judge page, and its links to proofs open no 
   const text = PAGE.replace(/title="[0-9a-f]{64}"/g, "").replace(/runs\/\d+/g, "");
   assert.doesNotMatch(text, /\b[0-9a-f]{32}\b/);
   assert.doesNotMatch(PAGE, /shop-api|\/download|order=|Waybill-Signature|v1=|webhookSecret|invoicerSecret|S[A-Z2-7]{55}/);
-  // The one mention of a signature is of the release's, which the page says it does not check. No signature is on the page.
-  assert.deepEqual(PAGE.match(/signature/gi), ["signature"]);
+  // Every mention of a signature is of the release's, in a sentence that says the page does not check it. No signature is on the page.
+  const said = [en("judge.dep.checked.fine").replace("{contracts}", String(BASE.check?.contracts.length ?? 0)), en("judge.dep.browser")].filter((line) => PAGE.includes(line));
+  assert.equal(said.length, 2);
+  assert.equal(PAGE.match(/signature/gi)?.length, said.map((line) => line.match(/signature/gi)?.length ?? 0).reduce((a, b) => a + b, 0));
   assert.doesNotMatch(PAGE, /\b[0-9a-f]{128}\b/);
   // A proof is linked by its public id, and that id is one the published list holds.
   const proofs = hrefs(PAGE).filter((href) => href.startsWith("/proof/?"));
@@ -546,7 +573,7 @@ test("J05 the old ways in are where they were: landing, checkout, dashboard, doc
   // The landing page keeps its own calls to action; the judge page is one more link in its footer.
   const landing = readFileSync("web/components/landing/landing.tsx", "utf8");
   for (const href of ['href="/shop/"', 'href="/dashboard/"', 'href="/docs/"', 'href="/recovery/"', 'href="/judge/"']) assert.ok(landing.includes(href), href);
-  assert.ok(landing.includes('t("hero.cta")'));
+  assert.ok(landing.includes('"hero.cta"'));
   // Quick XLM is the shop opened on XLM; the plain link is the shop as anyone gets it, on USDC. Neither orders or sends.
   assert.equal(currencyFrom(new URLSearchParams(PATHS.xlm.split("?")[1]).get("currency")), "XLM");
   assert.equal(currencyFrom(new URLSearchParams(PATHS.usdc.split("?")[1] ?? "").get("currency")), "USDC");
@@ -556,4 +583,169 @@ test("J05 the old ways in are where they were: landing, checkout, dashboard, doc
   for (const file of ["web/components/pay.tsx", "web/components/dashboard.tsx", "web/components/docs.tsx", "web/components/shop.tsx", "web/components/recovery.tsx"]) {
     assert.doesNotMatch(readFileSync(file, "utf8"), /judge/, file);
   }
+});
+
+// --- H01 (stage 3H) -------------------------------------------------------------------------
+
+test("H01 the page's data is what the repository holds: the view drawn from the test's own reading is the page", () => {
+  assert.equal(view(BASE), PAGE);
+});
+
+test("H01 the first screen says the buyer's problem, shows the lab's opening under the lab's own label, and offers the ways in in order", () => {
+  const found = featured(published(), SITE);
+  const first = firstProof(found) as OrderProof;
+  const top = topOf(PAGE);
+  // The problem, in the words the spec gives for it.
+  assert.ok(top.includes(`<h1>${en("judge.title")}</h1>`) && top.includes(en("judge.lede")));
+  assert.equal(en("judge.title"), "Paid on Stellar. Still waiting for the file?");
+  assert.equal(STRINGS.id["judge.title"], "Sudah bayar lewat Stellar, tapi file masih terkunci?");
+  // The still is the opening of the recording the lab opens with: a recorded testnet payment, under the label the lab gives it.
+  const opened = SHELF.replays[0] as Replay;
+  assert.equal(opened.source, "recorded-testnet");
+  const opening = openingOf(SHELF.replays);
+  assert.ok(opening !== null);
+  const outage = scenarioOf(opened.trace, "outage");
+  const open = viewOf(opened.trace, { scenario: "outage", at: outage.open, playing: false });
+  const end = viewOf(opened.trace, { scenario: "outage", at: outage.steps.length - 1, playing: false });
+  // Merchant paid, download locked: the vault has paid out, the shop holds no right, the file answers 402, the event is owed.
+  assert.deepEqual([open.phase, open.counts.rights, open.step.after.shop.download, open.step.after.ledger.status, open.step.after.sender.owed], ["undelivered", 0, 402, "Paid", true]);
+  assert.deepEqual([opening.net, opening.fee, opening.failed, opening.currency], [open.lastPayment?.net, open.lastPayment?.fee, open.counts.failed, outage.order.currency]);
+  // How the same recording ends: every number from its last step, and for this recording the spec's own figures.
+  assert.deepEqual([opening.received, opening.rights, opening.requests], [end.counts.received, end.counts.rights, end.counts.requests]);
+  assert.deepEqual([opening.received, opening.rights, opening.requests], [4, 1, 6]);
+  assert.ok(top.includes(`${en("lab.src.recorded")} · ${en("lab.src.merchantOutage")}`));
+  assert.ok(top.includes(`<h2 id="judge-state">${en("judge.state.title")}</h2>`));
+  assert.ok(top.includes(en("judge.state.paid.fine").replace("{net}", money(BigInt(opening.net))).replaceAll("{currency}", opening.currency).replace("{fee}", money(BigInt(opening.fee)))));
+  // The vault keeps nothing: the fee goes to the fee account, and both amounts carry their unit, in both languages.
+  for (const lang of ["en", "id"] as const) {
+    const said = STRINGS[lang]["judge.state.paid.fine"] as string;
+    assert.equal(said.split("{currency}").length - 1, 2, lang);
+    assert.doesNotMatch(said, /kept|menyimpan/i, lang);
+  }
+  assert.ok(top.includes(en("judge.state.store.fine").replace("{failed}", String(opening.failed))) && top.includes(en("judge.state.file.fine")));
+  assert.ok(top.includes(en("judge.state.result").replace("{received}", "4").replace("{rights}", "1")));
+  // A right to the file is not a download, and the screen says so beside the count.
+  assert.ok(top.includes(en("judge.state.rights")) && /several downloads/.test(en("judge.state.rights")) && /beberapa unduhan/.test(STRINGS.id["judge.state.rights"] as string));
+  // The ways in, in order: the first is the screen's one primary action, the playground comes after the three.
+  const tour = top.slice(top.indexOf('<nav class="judge__tour"'), top.indexOf("</nav>") + "</nav>".length);
+  // In the markup as on a phone: the ways in come before the still, so a screen reader meets them in the order they are seen.
+  assert.ok(top.indexOf('<nav class="judge__tour"') < top.indexOf('<section class="card judge__state"'));
+  assert.deepEqual(hrefs(tour), [PATHS.lab, proofPath(first), PATHS.xlm, PATHS.playground]);
+  assert.deepEqual(tourOf(first).map((way) => way.label), ["judge.path.lab", wordsOf(first).path, "judge.path.checkout", "judge.dev.playground"]);
+  const labels = [...tour.matchAll(/<a [^>]*>(.*?)(?:<svg|<\/a>)/gs)].map(([, label]) => label);
+  assert.deepEqual(labels, tourOf(first).map((way) => en(way.label)));
+  assert.equal(top.split("btn btn--blue").length - 1, 1);
+  assert.ok(tour.indexOf("btn btn--blue") < tour.indexOf("btn btn--ghost"));
+  // One primary action on the whole page, however tall the screen: the cards below use ghost buttons.
+  assert.equal(PAGE.split("btn btn--blue").length - 1, 1);
+  // Named as the spec names them, the second by what the published proof is.
+  assert.deepEqual([en("judge.path.lab"), en(wordsOf(first).path), en("judge.path.checkout")], ["Try the recovery demo", "Verify an order", "Try live checkout"]);
+  // Quick XLM and USDC stay, on the checkout's card.
+  assert.ok(hrefs(PAGE).includes(PATHS.xlm) && hrefs(PAGE).includes(PATHS.usdc));
+  // Status is said in words, never by colour alone: each side of the opening has a name and a sentence.
+  assert.equal([...top.matchAll(/<dt>/g)].length, 3);
+});
+
+test("H01 the still is drawn only from a recording that opens on a paid order with a locked file, under its own source's labels", () => {
+  // The simulated ledger alone: the same opening, under the fixture's labels and never the testnet one.
+  const fixtureOnly = SHELF.replays.filter((one) => one.source === "fixture");
+  const fromFixture = openingOf(fixtureOnly);
+  assert.ok(fromFixture !== null && fromFixture.source === "fixture");
+  const fixtureTop = topOf(view({ ...BASE, replays: fixtureOnly }));
+  assert.ok(fixtureTop.includes(en("lab.src.replay")) && fixtureTop.includes(en("lab.src.ledger")) && fixtureTop.includes(en("lab.src.outage")));
+  assert.ok(!fixtureTop.includes(en("lab.src.recorded")) && fixtureTop.includes(en("judge.state.title")));
+  // No recording: the lab's own words, and no state.
+  assert.equal(openingOf([]), null);
+  const none = topOf(view({ ...BASE, replays: [] }));
+  assert.ok(none.includes(en("lab.broken")) && !none.includes(en("judge.state.title")));
+  // A recording that opens before the payment, or on a released file: no state rather than one the recording does not hold.
+  const early = structuredClone(fixtureOnly[0] as Replay);
+  (early.trace.scenarios.find((one) => one.id === "outage") as { open: number }).open = 0;
+  assert.equal(openingOf([early]), null);
+  const drawn = topOf(view({ ...BASE, replays: [early] }));
+  assert.ok(drawn.includes(en("judge.state.none")) && !drawn.includes(en("judge.state.title")));
+  // Opened on the payment itself, before any try: still paid and locked, with no try failed yet.
+  const onPayment = structuredClone(fixtureOnly[0] as Replay);
+  (onPayment.trace.scenarios.find((one) => one.id === "outage") as { open: number }).open = 1;
+  assert.equal(openingOf([onPayment])?.failed, 0);
+  // Each condition of the state on its own, on a copy of the opening step: a file that answers, a shop that holds the event
+  // for review, an event no longer owed, an invoice not marked paid. Any one of them and the still is not drawn.
+  const changed = (edit: (after: Replay["trace"]["scenarios"][number]["steps"][number]["after"]) => void) => {
+    const copy = structuredClone(fixtureOnly[0] as Replay);
+    const outage = copy.trace.scenarios.find((one) => one.id === "outage") as Replay["trace"]["scenarios"][number];
+    edit((outage.steps[outage.open] as Replay["trace"]["scenarios"][number]["steps"][number]).after);
+    return openingOf([copy]);
+  };
+  assert.notEqual(changed(() => undefined), null);
+  assert.equal(changed((after) => void (after.shop.download = 200)), null);
+  assert.equal(changed((after) => Object.assign(after.shop, { state: "needs_review", review: "other-amount" })), null);
+  assert.equal(changed((after) => void (after.sender.owed = false)), null);
+  assert.equal(changed((after) => void (after.ledger.status = "Partial")), null);
+  const late = structuredClone(fixtureOnly[0] as Replay);
+  const lateOutage = late.trace.scenarios.find((one) => one.id === "outage") as { open: number; recovered: number };
+  lateOutage.open = lateOutage.recovered;
+  assert.equal(openingOf([late]), null);
+});
+
+test("H01 the known limit about published proofs says what the way in above it says, for every kind of proof and for none", () => {
+  const list = published().proofs;
+  const order = list.find((one) => kindOf(one) === "order") as OrderProof;
+  const ledger = list.find((one) => kindOf(one) === "ledger") as OrderProof;
+  const simulated = list.find((one) => kindOf(one) === "fixture") as OrderProof;
+  assert.ok(order !== undefined && ledger !== undefined && simulated !== undefined);
+  const elsewhere: OrderProof = { ...order, id: `o${"9".repeat(24)}`, network: "Public Global Stellar Network ; September 2015" };
+  const strange: OrderProof = { ...order, id: `o${"8".repeat(24)}`, vault: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC" };
+  const cases: [string, Proofs | null, string][] = [
+    ["a shipped order of the live shop", { schema: "waybill-order-proofs/1", proofs: list }, "judge.limits.3.order"],
+    ["an order on a vault the manifest does not name", { schema: "waybill-order-proofs/1", proofs: [strange, simulated] }, "judge.limits.3.order"],
+    ["a payment on the ledger alone", { schema: "waybill-order-proofs/1", proofs: [ledger, simulated] }, "judge.limits.3.ledger"],
+    ["a simulation alone", { schema: "waybill-order-proofs/1", proofs: [simulated] }, "judge.limits.3.fixture"],
+    ["an empty list", { schema: "waybill-order-proofs/1", proofs: [] }, "judge.live.none"],
+    ["proofs of another network only", { schema: "waybill-order-proofs/1", proofs: [elsewhere] }, "judge.live.elsewhere"],
+    ["proofs of another network beside a simulation", { schema: "waybill-order-proofs/1", proofs: [elsewhere, simulated] }, "judge.limits.3.elsewhere"],
+    ["a list that does not read", null, "proof.broken"],
+  ];
+  for (const [what, proofs, expected] of cases) {
+    const found: Featured = proofs === null ? { order: null, ledger: null, simulated: null } : featured(proofs, SITE);
+    const state = { ok: proofs !== null, count: proofs?.proofs.length ?? 0, fixtures: proofs?.proofs.filter((one) => one.basis === "fixture").length ?? 0 };
+    const first = firstProof(found);
+    assert.equal(limitOf(first, state), expected, what);
+    const page = view({ ...BASE, found, published: state });
+    const limits = page.slice(page.indexOf('aria-labelledby="judge-limits"'));
+    const items = [...limits.matchAll(/<li>(.*?)<\/li>/gs)].map(([, item]) => item);
+    assert.equal(items.length, 6, what);
+    assert.equal(items[2], en(expected), what);
+    // The top says the same: the way in is named by the same proof, and nothing contradicts the limit.
+    const tour = topOf(page).slice(topOf(page).indexOf('<nav class="judge__tour"'), topOf(page).indexOf("</nav>"));
+    assert.ok(tour.includes(en(wordsOf(first).path)), what);
+    const kind = first === null ? "none" : kindOf(first);
+    assert.equal(page.includes(en("judge.live.title")), kind === "order", what);
+    assert.equal(/No order of the demo shop/.test(items[2] as string), kind === "ledger", what);
+    // The line under the way in says the same as the limit: a simulation shown for want of this network's proofs is never
+    // "nothing read from a network is published".
+    if (expected === "judge.limits.3.elsewhere") assert.ok(page.includes(en("judge.limits.3.elsewhere")) && !page.includes(en("judge.path.proof.simulatedOnly")), what);
+    for (const lang of ["en", "id"] as const) {
+      const text = STRINGS[lang][expected] as string;
+      assert.ok(text.length > 0, `${what} ${lang}`);
+      assert.equal(/No order of the demo shop|Belum ada pesanan toko demo/.test(text), kind === "ledger", `${what} ${lang}: ${text}`);
+      assert.equal(/An order of the demo shop is published|Sebuah pesanan toko demo diterbitkan/.test(text), kind === "order", `${what} ${lang}: ${text}`);
+      assert.doesNotMatch(text, /\bOne order\b|\btayang\b/, `${what} ${lang}`);
+    }
+  }
+  // The limit an order gets says its merchant record is a dated snapshot, and that opening the proof reads the ledger, not the shop.
+  assert.match(en("judge.limits.3.order"), /snapshot/);
+  assert.match(STRINGS.id["judge.limits.3.order"] as string, /snapshot/);
+  // The old sentence that denied any order proof is gone in both languages.
+  assert.equal(STRINGS.en["judge.limits.3"], undefined);
+  assert.equal(STRINGS.id["judge.limits.3"], undefined);
+});
+
+test("H03 the CI run the judge page records is the one the README names, with the counts of that run, never a local count", () => {
+  const readme = readFileSync("README.md", "utf8").replace(/\s+/g, " ");
+  // The run, its commit and its two counts, in the README's words; the local count of npm test is a separate line.
+  assert.ok(readme.includes(`actions/runs/${CI_RUN.id}`) && readme.includes(`\`${CI_RUN.commit.slice(0, 7)}\``), "README names another run");
+  assert.ok(readme.includes(`${CI_RUN.tests.node} TypeScript tests and ${CI_RUN.tests.contract} contract tests`), "README gives other counts than the run");
+  // The record is behind the page, and the README says a local count is never shown as the CI's.
+  assert.ok(readme.includes("a local count is never shown as a CI count"));
+  assert.match(CI_RUN.commit, /^[0-9a-f]{40}$/);
 });

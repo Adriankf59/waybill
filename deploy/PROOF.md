@@ -94,12 +94,67 @@ The deployment's verdict stays `PARTIAL` here and in the browser: the
 release's signature is not checked by this command. `npm run
 verify:deployment -- --strict` checks it.
 
-The RPC serves events for about seven days. The command reads the RPC
-alone; the site also asks the service for its recording of the ledgers the
-RPC has dropped. Either way, a week after the payment the proof can no
-longer be `VERIFIED`: the command then exits 1, and the site says
-`PARTIAL` for the ledger and the shop's record, because both rest on the
-recording. Publish close to when the proof will be looked at.
+Besides the verdicts and the checks, it prints where each side was read
+from: the ledgers testnet's RPC was read over, whether the service's
+recording was needed, the ledgers nobody read, and when the shop's record
+was copied (a snapshot, never read again). The command reads the RPC
+alone: it clears `NEXT_PUBLIC_WAYBILL_API` before it loads the page's
+reads, so it never asks the service for its recording, and says so. The
+exit codes are as above.
+
+### When the RPC no longer serves the payment
+
+Testnet's RPC keeps a window of recent ledgers and drops the oldest as new
+ones close. The page and the command learn where it begins from the RPC's
+`getHealth` answer, `oldestLedger`, each time they read, and read events
+from ten ledgers after it, clear of the edge. On 21 Dec 2026 `getHealth`
+gave `ledgerRetentionWindow` 120960, about seven days at five seconds a
+ledger. That number is a record of one day, not a promise: the operator of
+the RPC can change it, and ledgers do not close at an exact pace. The code
+goes by `oldestLedger` alone.
+
+Once the invoice's opening is older than that, the site takes what the RPC
+no longer serves from the service's recording of the vault, and only that.
+What the page shows, layer by layer:
+
+| What is still served | Ledger | Merchant record | What the page says |
+|---|---|---|---|
+| Everything, from the opening on | `VERIFIED` | `VERIFIED` | Read from testnet, with the time; the shop's record is a dated snapshot |
+| The payment and the settlement, not the opening | `PARTIAL` | `VERIFIED` | The total rests on the recording; the ledger's card names the first ledger read and when the recording was last added to |
+| The settlement, not the opening or the payment | `PARTIAL` | `VERIFIED` | As above, and the payment's transfer rests on the recording too; the settlement, the payout, the fee and the shop's event were read from the RPC |
+| Nothing, and the recording reaches the RPC's first ledger | `PARTIAL` | `PARTIAL` | Every check that rests on an event from the recording says so; nothing differs |
+| Nothing, and the recording stops before the RPC begins | `PARTIAL` | `PARTIAL` | As above, and the ledgers nobody read are named; the total is not checked |
+| Nothing, and the recording cannot be had | `PARTIAL` | `PARTIAL` | The checks on the dropped events are not made, and the card says the recording could not be read or used: read again |
+| Nothing at all (the RPC does not answer) | `UNAVAILABLE` | `UNAVAILABLE` | The read failed: read again |
+
+The deployment stays `PARTIAL` throughout, for the release's signature,
+except when the RPC does not answer: then it is `UNAVAILABLE` too. When
+the recording was used but lacks an event a check needs (it starts after
+the opening, or holds no transfer for a payment), that check is not made
+and the card says the recording does not hold every event it needs; it
+never also says that no recording reaches back. A check that finds a
+difference is `MISMATCH` in every row: what is missing never hides what
+differs. The JSON receipt (`waybill-public-receipt/3`) carries the same in
+`reading` and in each check's reason. The command exits 1 from the second
+row on, because it reads the RPC alone.
+
+For the demo shop's first order (`/proof/?id=occ6d7d8d9a61b9d7333b169c`),
+which opened at ledger 6360047, was paid at 6360051 and settled at
+6360053, the window seen on 21 Dec gives these **estimates**, from a
+`getHealth` read at 09:28 UTC that day (latest ledger 6364345): the opening
+leaves the RPC about 2026-12-28 03:31 UTC (10:31 WIB), the payment and the
+settlement 20 and 30 seconds later, and the page stops reading each about 50
+seconds before that, for the ten-ledger margin. They are estimates, not
+times the network keeps. The proof's address does not change, and nothing
+in the published list needs to: before then the page shows the first row,
+afterwards a later one, depending on the service's recording.
+
+To see each row without waiting, `web/test/proof.test.ts` (R01–R08) checks
+that proof against the recording in `history/replay/` through an RPC that
+serves it from a chosen first ledger, with no network. To read where the
+real boundary is now, ask `getHealth` of the RPC (`TESTNET_RPC_URL` in
+`packages/sdk/src/chain.ts`) and note the time in UTC, `oldestLedger`,
+`latestLedger` and the window. Publish close to when the proof will be looked at.
 
 ## 3. Read what would be public
 

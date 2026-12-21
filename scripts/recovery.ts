@@ -11,7 +11,8 @@
  * invoice of testnet (`--invoice`, 1 unless given) read from a recording of
  * the vault the file is named after (or `--vault`), checked by
  * `packages/shop/src/recorded.ts` and held against the published proof of the
- * same invoice, if there is one. The shop, the sender, the outage and the
+ * same invoice, if there is one. That is a check of the copy against itself:
+ * it reads no network, and cannot tell a true copy from a consistent forgery. The shop, the sender, the outage and the
  * clock are still this machine's: RECORDED TESTNET PAYMENT, SIMULATED
  * MERCHANT OUTAGE. Nothing is sent to any network and no wallet is used.
  *
@@ -88,7 +89,7 @@ function tell(scenario: Scenario, recorded: RecordedPayment | null = null) {
     if (index === 0) return recorded === null ? "A customer orders, and pays the invoice in full" : "A new shop on this machine takes an order for the recorded invoice, and the recorded payment arrives";
     const first = scenario.steps.findIndex((one) => one.kind === "delivery");
     if (index === first) return "The sender tells the shop";
-    if (step.kind === "restart") return "Processes are restarted. They know only what is on disk";
+    if (step.kind === "restart") return "Shop and sender are restarted. They know only what is on disk";
     if (index === scenario.recovered + 1) return "The same request arrives again";
     return null;
   };
@@ -135,6 +136,8 @@ function source(recorded: RecordedPayment) {
       ? "  No published proof names this paid event."
       : `  The published proof ${recorded.proof} names the same paid event. Its merchant record is the real shop's; the shop below is not that shop.`,
   );
+  // What "checked" means here, said where the payment is told: the copy against itself, and no network.
+  console.log("  The recording was checked for consistency, not against the network: this run reads none. Each transaction above can be looked up in an explorer.");
 }
 
 /** The recording named on the command line, checked. Exits with the reason when it cannot stand for a payment. */

@@ -3,17 +3,19 @@
 // (`lib/proof.ts`): the same object the JSON export writes and the print
 // view prints, so the three cannot show different things.
 //
-// Each group of facts says where it was read from: Stellar testnet, a
-// recording of events the RPC no longer serves, the merchant's record, a
-// fixture, or the deployment manifest. A value that was not read is said to
-// be unavailable; none is filled in.
+// Each group of facts says where it was read from: Stellar testnet, the
+// service's recording of events the RPC no longer serves, the merchant's
+// record, a fixture, or the deployment manifest. A value that was not read is
+// said to be unavailable; none is filled in. Each layer says how old it is
+// (the ledger read again, the merchant's record a snapshot) and, when it is
+// not verified, why, from the receipt alone (`partialReasons`).
 import type { ReactNode } from "react";
 
 import { useLanguage, useT } from "../hooks/language.tsx";
 import { assetOf, chain, explorerContract, explorerTx } from "../lib/config.ts";
 import { money } from "../lib/format.ts";
 import type { StepKey } from "../lib/order.ts";
-import type { Check, Layer, PublicReceipt, ReceiptVerdict, Source } from "../lib/proof.ts";
+import { partialReasons, settlementNote, stampOf, type Check, type Layer, type PublicReceipt, type ReceiptVerdict, type Source } from "../lib/proof.ts";
 import { invoiceLabel, shorten, when } from "../lib/ui.ts";
 import { OrderTimeline, PanelHead } from "./order-views.tsx";
 import { Message, StatusChip } from "./ui.tsx";
@@ -40,19 +42,42 @@ const STATUS_CHIPS: Record<string, { kind: string; label: string }> = {
 /** The word for a verdict. A fixture that agrees is a match: "verified" is for what was read from a network. */
 export const verdictWord = (verdict: ReceiptVerdict, basis: PublicReceipt["basis"]) => (verdict === "VERIFIED" && basis === "fixture" ? "MATCH" : verdict);
 
-/** The three layers' verdicts, each as a word and what the word means. The colour repeats the word; it does not carry it. */
+/**
+ * The three layers' verdicts, each as a word and what the word means. The colour repeats the word; it does
+ * not carry it. Each says how old its evidence is, and a layer that is not verified says why. A difference
+ * is said by the check that found it, below.
+ */
 export function Verdicts({ receipt }: { receipt: PublicReceipt }) {
   const t = useT();
+  const { lang } = useLanguage();
+  const time = (iso: string) => when(lang, Date.parse(iso), true);
   return (
     <dl className="proof__verdicts">
       {LAYERS.map((layer) => {
         const word = verdictWord(receipt.verdicts[layer], receipt.basis);
+        const stamp = stampOf(receipt, layer);
+        const reasons = word === "PARTIAL" || word === "UNAVAILABLE" ? partialReasons(receipt, layer) : [];
         return (
           <div className="card" key={layer} data-layer={layer}>
-            <dt>{t(`proof.layer.${layer}`)}</dt>
+            <dt>
+              {t(`proof.layer.${layer}`)}
+              {stamp === null ? null : (
+                <>
+                  {" "}
+                  <span className="lab__tag lab__tag--source" data-stamp={stamp.kind}>
+                    {t(stamp.kind === "snapshot" ? "proof.snapshot" : "proof.reread", { time: time(stamp.at) })}
+                  </span>
+                </>
+              )}
+            </dt>
             <dd>
               <b data-v={word}>{t(`proof.verdict.${word}`)}</b>
               <small>{t(`proof.verdict.${word}.fine`)}</small>
+              {reasons.map((reason) => (
+                <small className="proof__why" data-reason={reason.key} key={`${reason.key} ${JSON.stringify(reason.values)}`}>
+                  {t(reason.key, { ...reason.values, at: reason.at === null ? "" : time(reason.at) })}
+                </small>
+              ))}
             </dd>
           </div>
         );
@@ -103,6 +128,8 @@ export function ReceiptView({ receipt }: { receipt: PublicReceipt }) {
   const chip = ledger.invoice === null ? null : STATUS_CHIPS[ledger.invoice.status];
   const asked = merchant?.asked ?? ledger.invoice?.asked ?? null;
   const of = (layer: Layer) => receipt.checks.filter((check) => check.layer === layer);
+  // Under the settlement: that it came from the recording, or why a paid invoice's could not be shown.
+  const note = settlementNote(receipt);
 
   const notes: Partial<Record<StepKey, ReactNode>> = {
     opened: asked === null ? "" : t("lab.step.openedSub", { amount: money(BigInt(asked)), asset: code }),
@@ -190,6 +217,8 @@ export function ReceiptView({ receipt }: { receipt: PublicReceipt }) {
               ) : null}
             </dl>
             {ledger.payments.length === 0 ? <p className="invoice__fine">{t("proof.payments.none")}</p> : null}
+            {/* Said once: when the settlement came from the recording too, its note below says it for both. */}
+            {ledger.payments.some((payment) => payment.source === "recorded") && note !== "proof.recorded" ? <p className="invoice__fine">{t("proof.recorded")}</p> : null}
             {ledger.invoice !== null && BigInt(ledger.invoice.received) > BigInt(ledger.invoice.asked) ? (
               <p className="invoice__fine">{t("proof.over", { over: amount((BigInt(ledger.invoice.received) - BigInt(ledger.invoice.asked)).toString()) })}</p>
             ) : null}
@@ -232,8 +261,7 @@ export function ReceiptView({ receipt }: { receipt: PublicReceipt }) {
                 <dd>{ledger.settlement === null ? <None t={t} /> : time(ledger.settlement.paidAt)}</dd>
               </div>
             </dl>
-            {ledger.settlement === null && ledger.invoice !== null ? <p className="invoice__fine">{t(ledger.invoice.status === "paid" ? "proof.settlement.old" : "proof.settlement.none")}</p> : null}
-            {ledger.settlement?.source === "recorded" ? <p className="invoice__fine">{t("proof.recorded")}</p> : null}
+            {note === null ? null : <p className="invoice__fine">{t(note)}</p>}
           </Section>
         </section>
 

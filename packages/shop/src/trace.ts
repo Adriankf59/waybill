@@ -114,6 +114,7 @@ export interface Delivery extends Moment {
   request: number;
   /** The sender's first try, a later try of the sender's, or the same request arriving again after it was taken. */
   try: "initial" | "retry" | "repeat";
+  /** Who sent it. `network` is whoever is not the sender: in every recording so far the lab itself, sending a taken request again. */
   by: "sender" | "network";
   /** What the lab did to this request: answered 503 at the door, or let the shop's answer get lost. */
   fault: "outage" | "lost-answer" | null;
@@ -129,7 +130,7 @@ export type Step =
   | (Moment & { kind: "order" })
   | Payment
   | Delivery
-  /** Processes stopped and started again. They know only what is on disk. */
+  /** The shop's server and the sender stopped and started again, as new ones inside the lab's one process. They know only what is on disk. */
   | (Moment & { kind: "restart"; who: ("shop" | "sender")[] })
   /** The shop's server started anew, to read its state back from disk. */
   | (Moment & { kind: "reload" })

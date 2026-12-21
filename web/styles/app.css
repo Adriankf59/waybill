@@ -2886,6 +2886,89 @@ td.desc.is-missing {
 .judge__video {
   margin-top: 18px;
 }
+/* The first screen: the problem, a still from the lab's opening beside it, and the
+   ways in, in order, under it. One column on a phone, the ways in before the still,
+   as in the markup. */
+.judge__top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  grid-template-areas:
+    "head state"
+    "tour state";
+  column-gap: 40px;
+  row-gap: 28px;
+  align-items: start;
+  margin-bottom: 40px;
+}
+.judge .judge__head {
+  grid-area: head;
+  margin-bottom: 0;
+}
+.judge__state {
+  grid-area: state;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 24px;
+}
+.judge__state h2 {
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+}
+/* Who holds what at the opening step, one side per row, each said in words. */
+.judge__status {
+  border-top: 1px solid var(--line);
+}
+.judge__status > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.judge__status dt {
+  padding-top: 2px;
+  font: 400 12px/1.5 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--soft);
+}
+.judge__status dd {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.judge__result {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--body);
+}
+.judge__result b {
+  display: block;
+  margin-top: 4px;
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.judge__tour {
+  grid-area: tour;
+}
+.judge__tour ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+.judge__tour .link {
+  margin-left: 6px;
+  font-size: 14px;
+}
+.judge__browser b {
+  font-weight: 500;
+  color: var(--ink);
+}
 .judge__paths {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2975,6 +3058,46 @@ td.desc.is-missing {
   overflow-wrap: anywhere;
 }
 @media (max-width: 980px) {
+  .judge {
+    padding-top: 28px;
+  }
+  .judge__top {
+    grid-template-columns: minmax(0, 1fr);
+    /* On a phone the ways in come straight after the headline, so the one primary action is on the first screen. */
+    grid-template-areas:
+      "head"
+      "tour"
+      "state";
+    row-gap: 16px;
+    margin-bottom: 24px;
+  }
+  .judge__state {
+    gap: 10px;
+    padding: 18px;
+  }
+  /* The first way in across the width, the next two side by side, the playground under them. */
+  .judge__tour ol {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px;
+  }
+  .judge__tour li:first-child,
+  .judge__tour li:last-child {
+    grid-column: 1 / -1;
+  }
+  .judge__tour .btn {
+    width: 100%;
+    height: auto;
+    min-height: 48px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+    justify-content: space-between;
+    white-space: normal;
+    text-align: left;
+  }
+  .judge__tour .link {
+    margin-left: 0;
+  }
   .judge__paths {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;

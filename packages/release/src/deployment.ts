@@ -463,8 +463,11 @@ export function readSigners(output: unknown): Signer[] {
 
 // --- the evidence and the verdict ---------------------------------------------
 
-/** Something that was read, or why it could not be. */
-export type Reading<T> = { read: true; value: T } | { read: false; why: string };
+/**
+ * Something that was read, or why it could not be and, when the reader can
+ * put that right (install a tool, sign it in), how.
+ */
+export type Reading<T> = { read: true; value: T } | { read: false; why: string; fix?: string };
 
 /** The bytes that were checked. */
 export interface Artifact {
@@ -507,6 +510,8 @@ export interface Layer {
   subject: string;
   status: Status;
   detail: string;
+  /** For a layer BLOCKED by something the reader can put right: what to do. */
+  fix?: string;
 }
 
 export interface Report {
@@ -532,8 +537,8 @@ const UNREAD = { read: false, why: "not looked up" } as const;
  */
 export function judge(deployment: Deployment, evidence: Evidence): Report {
   const layers: Layer[] = [];
-  const add = (layer: LayerName, subject: string, status: Status, detail: string): boolean => {
-    layers.push({ layer, subject, status, detail });
+  const add = (layer: LayerName, subject: string, status: Status, detail: string, fix?: string): boolean => {
+    layers.push(fix === undefined ? { layer, subject, status, detail } : { layer, subject, status, detail, fix });
     return status === "PASS";
   };
   const { repository } = deployment;
@@ -555,8 +560,8 @@ export function judge(deployment: Deployment, evidence: Evidence): Report {
   for (const build of releases) {
     const found = evidence.builds[build.sha256];
     let ok = true;
-    const mark = (layer: LayerName, status: Status, detail: string) => {
-      if (!add(layer, build.tag, status, detail)) ok = false;
+    const mark = (layer: LayerName, status: Status, detail: string, fix?: string) => {
+      if (!add(layer, build.tag, status, detail, fix)) ok = false;
     };
 
     const artifact = found?.artifact ?? UNREAD;
@@ -594,9 +599,9 @@ export function judge(deployment: Deployment, evidence: Evidence): Report {
       } else mark("attestation", "PASS", `GitHub holds build provenance for these bytes, from ${build.workflow}`);
     }
 
-    const signature = found?.signature ?? UNREAD;
+    const signature: BuildEvidence["signature"] = found?.signature ?? UNREAD;
     let signer: Signer | null = null;
-    if (!signature.read) mark("signature", "BLOCKED", signature.why);
+    if (!signature.read) mark("signature", "BLOCKED", signature.why, signature.fix);
     else if ("refused" in signature.value) mark("signature", "FAIL", `gh attestation verify refused it: ${signature.value.refused}`);
     else {
       signer =
@@ -705,6 +710,12 @@ export function reportLines(deployment: Deployment, report: Report, manifest: st
   } else {
     lines.push(`Result: NOT VERIFIED. ${plural(blocked, "layer", "layers")} could not be checked.`);
   }
+  // A layer BLOCKED for a reason the reader can put right (no gh, an old one,
+  // no way to Sigstore) says how, once however many releases it blocked.
+  const fixes = report.layers.flatMap((layer) =>
+    layer.status === "BLOCKED" && layer.fix !== undefined ? [`How to check the ${layer.layer} layer: ${layer.fix}`] : [],
+  );
+  lines.push(...new Set(fixes));
   if (report.unattested.length > 0) {
     lines.push(
       `Not covered: ${plural(report.unattested.length, "contract runs", "contracts run")} a build no workflow made. Nothing above says where that code came from.`,

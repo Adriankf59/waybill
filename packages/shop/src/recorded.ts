@@ -15,6 +15,13 @@
  * twice. When a published proof names the same invoice, the recording has
  * to agree with the event the shop acknowledged there.
  *
+ * The check is of the copy against itself, and of its paid event against a
+ * published proof. It reads no network, so it cannot tell a true copy from a
+ * forgery that is consistent: nothing offline says where the transfer's or
+ * the opening's transaction hash came from. What names the copy this
+ * repository replays is its SHA-256, pinned in `test/replay.test.ts`; what
+ * proves it is testnet itself.
+ *
  * What passes becomes `RecordedLedger`: the vault as the delivery engine and
  * the shop meet it in the lab, revealing the recorded events in their order.
  * It decides nothing. Whether the invoice is paid is what the vault's own

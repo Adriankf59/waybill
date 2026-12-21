@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { ExecFileException } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
-import { Networks } from "@stellar/stellar-sdk";
+import { Networks, xdr } from "@stellar/stellar-sdk";
 
 import { PUBLISHED_WASM_HASH } from "../../sdk/src/index.ts";
 import { manifestCommand, verifyCommand } from "../src/commands.ts";
@@ -24,8 +27,11 @@ import {
   type Evidence,
   type Layer,
   type LayerName,
+  type Reading,
+  type ReleaseBuild,
   type Status,
 } from "../src/deployment.ts";
+import { gather, GH_FLAGS, ghCapability, ghVerdict, githubCli, runResultOf, signersOf, type Runner, type RunResult } from "../src/evidence.ts";
 
 const FIXTURE = "packages/release/test/fixture.json";
 const MANIFEST = "deployments/testnet.json";
@@ -303,6 +309,10 @@ test("a signature gh refuses, or one by another signer, fails; without gh it is 
   refused.evidence.signatures[hash] = { refused: 'Error: verifying with issuer "sigstore.dev"' };
   assert.deepEqual(statusOf(report(refused).layers, "signature"), ["FAIL"]);
   assert.equal((await command(refused, "--strict")).code, 1);
+  // A refusal fails without --strict as well, and is called a mismatch.
+  const loose = await command(refused);
+  assert.equal(loose.code, 1);
+  assert.match(loose.text, /Result: FIXTURE MISMATCH\. 1 layer differs from the fixture's manifest\./);
 
   for (const change of [
     (signer: Loose) => (signer.repository = "someone-else/example-contract"),
@@ -431,13 +441,13 @@ test("the command reads the manifest's network through what it is given, and nee
   };
   const code = await verifyCommand([], (line) => lines.push(line), { gather, env: {} });
   assert.deepEqual(asked, ["https://soroban-testnet.stellar.org"]);
-  const releases = deployment.builds.filter((build) => build.kind === "release").length;
-  if (releases === 0) {
-    // Until a release is recorded: nothing fails, and nothing is verified.
-    assert.equal(code, 0);
-    assert.match(lines.join("\n"), /Result: NOT VERIFIED/);
-    assert.equal(await verifyCommand(["--strict"], () => {}, { gather, env: {} }), 1);
-  }
+  // Evidence of the ledger alone. This held only while the manifest listed no
+  // release; with one, its five layers are not read either, so in both cases
+  // nothing fails and nothing is verified.
+  assert.equal(code, 0);
+  assert.match(lines.join("\n"), /Result: NOT VERIFIED/);
+  assert.doesNotMatch(lines.join("\n"), /MISMATCH|VERIFIED on/);
+  assert.equal(await verifyCommand(["--strict"], () => {}, { gather, env: {} }), 1);
 
   const folder = mkdtempSync(join(tmpdir(), "waybill-release-test-"));
   try {
@@ -589,6 +599,542 @@ test("a signer is read from the certificate gh prints, never from the statement"
   assert.deepEqual(readSigners(printed(partial)), []);
   assert.deepEqual(readSigners([]), []);
   assert.throws(() => readSigners({ error: "x" }), /did not print a list/);
+});
+
+// --- H04: what gh can do, and what its answer means ---------------------------------
+//
+// No program is started and nothing reaches a network: gh is a runner that
+// gives the answers below, and the command reads evidence it is handed.
+
+/** How a run of gh ended; anything not given is an exit of 0 with nothing printed. */
+const ran = (over: Partial<RunResult> = {}): RunResult => ({ code: 0, stdout: "", stderr: "", spawnError: null, killed: false, ...over });
+
+// As gh 2.87.0 printed them here on 21 Dec 2026; the help trimmed to its usage and flags.
+const VERSION = "gh version 2.87.0 (2026-02-18)\nhttps://github.com/cli/cli/releases/tag/v2.87.0\n";
+const HELP = `USAGE
+  gh attestation verify [<file-path> | oci://<image-uri>] [--owner | --repo] [flags]
+
+FLAGS
+  -b, --bundle string                Path to bundle on disk, either a single bundle in a JSON file or a JSON lines file with multiple bundles
+      --bundle-from-oci              When verifying an OCI image, fetch the attestation bundle from the OCI registry instead of from GitHub
+      --cert-identity string         Enforce that the certificate's SubjectAlternativeName matches the provided value exactly
+  -i, --cert-identity-regex string   Enforce that the certificate's SubjectAlternativeName matches the provided regex
+      --cert-oidc-issuer string      Enforce that the issuer of the OIDC token matches the provided value (default "https://token.actions.githubusercontent.com")
+      --custom-trusted-root string   Path to a trusted_root.jsonl file; likely for offline verification
+      --deny-self-hosted-runners     Fail verification for attestations generated on self-hosted runners
+  -d, --digest-alg string            The algorithm used to compute a digest of the artifact: {sha256|sha512} (default "sha256")
+      --format string                Output format: {json}
+      --hostname string              Configure host to use
+  -q, --jq expression                Filter JSON output using a jq expression
+  -L, --limit int                    Maximum number of attestations to fetch (default 30)
+      --no-public-good               Do not verify attestations signed with Sigstore public good instance
+  -o, --owner string                 GitHub organization to scope attestation lookup by
+      --predicate-type string        Enforce that verified attestations' predicate type matches the provided value (default "https://slsa.dev/provenance/v1")
+  -R, --repo string                  Repository name in the format <owner>/<repo>
+      --signer-digest string         Enforce that the digest associated with the signer workflow matches the provided value
+      --signer-repo string           Enforce that the workflow that signed the attestation's repository matches the provided value (<owner>/<repo>)
+      --signer-workflow string       Enforce that the workflow that signed the attestation matches the provided value ([host/]<owner>/<repo>/<path>/<to>/<workflow>)
+      --source-digest string         Enforce that the digest associated with the source repository matches the provided value
+      --source-ref string            Enforce that the git ref associated with the source repository matches the provided value
+  -t, --template string              Format JSON output using a Go template; see "gh help formatting"
+
+INHERITED FLAGS
+  --help   Show help for command
+`;
+/** That help without the line of one flag. */
+const helpWithout = (flag: string) =>
+  HELP.split("\n")
+    .filter((line) => !new RegExp(`^\\s+(?:-\\w, )?${flag}\\s`).test(line))
+    .join("\n");
+// What gh 2.87.0 printed here for a flag it does not know, and with no way out to the network.
+const NO_SIGNER_WORKFLOW = "unknown flag: --signer-workflow\n\nUsage:  gh attestation verify [<file-path> | oci://<image-uri>] [--owner | --repo] [flags]\n";
+const OFFLINE = "error creating Sigstore verifier: no valid Sigstore verifiers could be initialized\n";
+
+// gh 2.46.0 has no `attestation` command. Its answer is written in the
+// format gh 2.87.0 gives for a command it does not know; the exact text of
+// 2.46.0 was not seen here.
+const OLD_VERSION = "gh version 2.46.0\nhttps://github.com/cli/cli/releases/tag/v2.46.0\n";
+const NO_ATTESTATION = 'unknown command "attestation" for "gh"\n\nUsage:  gh <command> <subcommand> [flags]\n\nAvailable commands:\n  alias\n  api\n  auth\n';
+
+// Written for these tests in the shape of gh's messages; not printed by a real gh here.
+const SIGN_IN = "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n";
+const NO_TRUST_ROOT =
+  'Error: failed to fetch trusted root: Get "https://tuf-repo-cdn.sigstore.dev/10.root.json": dial tcp: lookup tuf-repo-cdn.sigstore.dev: no such host\n';
+const REJECTED =
+  'Loaded digest sha256:cbe2fe6fe070 for file://invoice_vault.wasm\nLoaded 1 attestation from bundles.jsonl\nError: verifying with issuer "sigstore.dev": failed to verify signature\n';
+const OTHER_REPOSITORY_REFUSED =
+  'Error: verifying with issuer "sigstore.dev": failed to verify certificate identity: no matching CertificateIdentity found, last error: expected SourceRepositoryURI to be "https://github.com/example-owner/example-contract", got "https://github.com/someone-else/example-contract"\n';
+const UNFORESEEN = "the attestation is not acceptable today\n";
+const UNAUTHORIZED = "HTTP 401: Bad credentials (https://api.github.com/repos/example-owner/example-contract/attestations)\nTry authenticating with:  gh auth login\n";
+const NEWER_BUNDLE = "Error: failed to load bundle: unsupported bundle media type application/vnd.dev.sigstore.bundle.v0.9+json\n";
+// Refusals whose words hold a verb of UNREACHED inside another word, or name GH_TOKEN.
+const PAYLOAD_REFUSED = 'Error: verifying with issuer "sigstore.dev": failed to verify payload signature against trusted root\n';
+const TARGET_REFUSED = 'Error: verifying with issuer "sigstore.dev": target is not covered by the trusted root\n';
+const ALREADY_REFUSED = 'Error: verifying with issuer "sigstore.dev": the certificate was already revoked in the trusted root\n';
+const GH_TOKEN_REFUSED = 'Error: verifying with issuer "sigstore.dev": the workflow that signed it was given GH_TOKEN, which the policy does not allow\n';
+
+/** What `gh attestation verify --format json` prints for one attestation signed in `repository`. */
+function printedBy(repository: string, runner = "github-hosted"): string {
+  const certificate = {
+    buildSignerURI: `https://github.com/${repository}/.github/workflows/release.yml@refs/tags/v0.0.1`,
+    runnerEnvironment: runner,
+    sourceRepositoryURI: `https://github.com/${repository}`,
+    sourceRepositoryDigest: "0123456789abcdef0123456789abcdef01234567",
+    sourceRepositoryRef: "refs/tags/v0.0.1",
+  };
+  return JSON.stringify([{ attestation: {}, verificationResult: { signature: { certificate } } }]);
+}
+const SIGNED = printedBy("example-owner/example-contract");
+
+const MISSING = ran({ code: null, spawnError: "ENOENT" });
+
+interface Answers {
+  version?: RunResult;
+  help?: RunResult;
+  verify?: RunResult | ((args: string[]) => RunResult);
+}
+
+/** A gh made of answers, by default gh 2.87.0 accepting the fixture's release. It records every call. */
+function fakeGh(answers: Answers = {}): { calls: string[][]; run: Runner } {
+  const calls: string[][] = [];
+  const run: Runner = async (command, args) => {
+    calls.push([command, ...args]);
+    if (args[0] === "--version") return answers.version ?? ran({ stdout: VERSION });
+    if (args.includes("--help")) return answers.help ?? ran({ stdout: HELP });
+    const verify = answers.verify ?? ran({ stdout: SIGNED });
+    return typeof verify === "function" ? verify(args) : verify;
+  };
+  return { calls, run };
+}
+
+const GH: Record<"missing" | "old" | "noSignerWorkflow", Answers> = {
+  missing: { version: MISSING, help: MISSING, verify: MISSING },
+  old: { version: ran({ stdout: OLD_VERSION }), help: ran({ code: 1, stderr: NO_ATTESTATION }), verify: ran({ code: 1, stderr: NO_ATTESTATION }) },
+  noSignerWorkflow: { help: ran({ stdout: helpWithout("--signer-workflow") }), verify: ran({ code: 1, stderr: NO_SIGNER_WORKFLOW }) },
+};
+
+/** Why a reading was not read; fails the test when it was. */
+function why(reading: Reading<unknown>): string {
+  assert.equal(reading.read, false, "expected a reading that was not read");
+  return reading.read ? "" : reading.why;
+}
+const fixOf = (reading: Reading<unknown>): string => (reading.read ? "" : (reading.fix ?? ""));
+
+test("H04 gh is asked what it can do: missing, unable to start, or without the command or a flag is BLOCKED, with what to do", () => {
+  assert.deepEqual(ghCapability(ran({ stdout: VERSION }), ran({ stdout: HELP })), { read: true, value: { version: "2.87.0" } });
+
+  const missing = ghCapability(MISSING, null);
+  assert.equal(why(missing), "the GitHub CLI (gh) is not installed, so no signature was checked");
+  assert.equal(fixOf(missing), "Install the GitHub CLI from https://cli.github.com (2.87.0 is known to work) and run this again.");
+
+  // A .cmd wrapper, which Node will not start without a shell.
+  const wrapper = ghCapability(ran({ code: null, spawnError: "EINVAL" }), null);
+  assert.match(why(wrapper), /could not be started \(EINVAL\)/);
+  assert.match(fixOf(wrapper), /not a \.cmd or \.bat wrapper/);
+
+  const old = ghCapability(GH.old.version!, GH.old.help!);
+  assert.equal(why(old), "gh 2.46.0 has no `gh attestation verify`, so no signature was checked");
+  assert.match(fixOf(old), /^Upgrade the GitHub CLI from https:\/\/cli\.github\.com \(2\.87\.0 is known to work\)/);
+
+  for (const flag of GH_FLAGS) {
+    const without = ghCapability(ran({ stdout: VERSION }), ran({ stdout: helpWithout(flag) }));
+    assert.equal(why(without), `gh 2.87.0 does not list ${flag} for \`gh attestation verify\`, so no signature was checked`);
+    assert.match(fixOf(without), /^Upgrade/);
+  }
+  // Help that is not this command's, such as gh's own, lists none of them.
+  const root = ghCapability(ran({ stdout: VERSION }), ran({ stdout: "Work with GitHub from the command line.\n\nUSAGE\n  gh <command> <subcommand> [flags]\n" }));
+  assert.match(why(root), /does not list --repo, --bundle, --signer-workflow, --deny-self-hosted-runners, --format for/);
+
+  // No version printed: the reason says so instead of guessing one.
+  assert.match(why(ghCapability(ran({ code: 1 }), ran({ code: 1, stderr: NO_ATTESTATION }))), /^this gh has no `gh attestation verify`/);
+  // Any other failure of the help is quoted, not guessed at.
+  const other = ghCapability(ran({ stdout: VERSION }), ran({ code: 1, stderr: "failed to read configuration: access denied\n" }));
+  assert.equal(why(other), "gh 2.87.0 did not answer `gh attestation verify --help` (failed to read configuration: access denied)");
+  assert.match(fixOf(other), /--repo, --bundle, --signer-workflow, --deny-self-hosted-runners, --format/);
+  assert.match(why(ghCapability(ran({ stdout: VERSION }), ran({ code: null, killed: true }))), /was stopped before it finished \(it is given 120 s\)/);
+});
+
+test("H04 a run of gh attestation verify is BLOCKED when it never got to the evidence, and FAIL only when gh refused it", async (t) => {
+  const blocked: [string, RunResult, RegExp, RegExp][] = [
+    ["gh missing", MISSING, /not installed/, /^Install/],
+    ["a .cmd wrapper", ran({ code: null, spawnError: "EINVAL" }), /could not be started \(EINVAL\)/, /\.cmd/],
+    ["the time limit", ran({ code: null, killed: true }), /stopped before it finished \(it is given 120 s\)/, /^Run this again/],
+    ["too much output", ran({ code: null, spawnError: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", killed: true }), /printed more than 64 MiB/, /^Run the same gh command by hand/],
+    ["no attestation command", ran({ code: 1, stderr: NO_ATTESTATION }), /did not take the call \(unknown command "attestation" for "gh"\)/, /^Upgrade/],
+    ["no --signer-workflow", ran({ code: 1, stderr: NO_SIGNER_WORKFLOW }), /did not take the call \(unknown flag: --signer-workflow\)/, /^Upgrade/],
+    ["a sign-in", ran({ code: 4, stderr: SIGN_IN }), /asked to be signed in \(To get started/, /gh auth login/],
+    // Each sign-in signal on its own: gh's exit code 4, and gh's own request.
+    ["exit 4 with nothing said", ran({ code: 4 }), /asked to be signed in \(gh ended with 4\)/, /gh auth login/],
+    ["gh's request to sign in, with exit 1", ran({ code: 1, stderr: SIGN_IN }), /asked to be signed in \(To get started/, /gh auth login/],
+    ["a 401 and gh's hint to sign in", ran({ code: 1, stderr: UNAUTHORIZED }), /asked to be signed in \(HTTP 401: Bad credentials/, /gh auth login/],
+    ["a bundle in a format gh cannot read", ran({ code: 1, stderr: NEWER_BUNDLE }), /could not read the attestation bundle it was handed \(Error: failed to load bundle/, /^Upgrade the GitHub CLI/],
+    ["no network, as gh 2.87.0 says it", ran({ code: 1, stderr: OFFLINE }), /could not fetch what it checks against \(error creating Sigstore verifier/, /reach GitHub and Sigstore/],
+    ["no trusted root", ran({ code: 1, stderr: NO_TRUST_ROOT }), /could not fetch what it checks against \(Error: failed to fetch trusted root/, /Sigstore/],
+    ["cancelled", ran({ code: 2 }), /was cancelled before it finished/, /^Run this again/],
+    // Ended from outside (on Windows with 1) or crashed: no word of a refusal.
+    ["exit 1 with nothing said", ran({ code: 1 }), /^gh 2\.87\.0 ended with 1 and said nothing$/, /^Run this again/],
+    ["exit 1 with blank lines only", ran({ code: 1, stderr: "\r\n  \n" }), /ended with 1 and said nothing$/, /^Run this again/],
+    ["a crash", ran({ code: 3221225477 }), /ended with 3221225477 and said nothing$/, /^Run this again/],
+    // Ended from outside after only saying what it loaded: still no word of a refusal.
+    ["ended after its progress lines", ran({ code: 1, stderr: "Loaded digest sha256:ab for file:///tmp/x.wasm\nLoaded 1 attestation from bundle\n" }), /ended with 1 and said nothing$/, /^Run this again/],
+    // Every way gh says it could not read the bundle, and its sign-in request without the command named.
+    ["a bundle gh cannot unmarshal", ran({ code: 1, stderr: "Error: failed to unmarshal bundle from JSON\n" }), /could not read the attestation bundle/, /^Upgrade the GitHub CLI/],
+    ["an unsupported media type", ran({ code: 1, stderr: "Error: validation error: unsupported media type\n" }), /could not read the attestation bundle/, /^Upgrade the GitHub CLI/],
+    ["bundles that could not be loaded", ran({ code: 1, stderr: "Error: bundles could not be loaded\n" }), /could not read the attestation bundle/, /^Upgrade the GitHub CLI/],
+    ["gh's sign-in request alone", ran({ code: 1, stderr: "To get started with GitHub CLI, please sign in first.\n" }), /asked to be signed in/, /gh auth login/],
+    ["exit 0, not JSON", ran({ stdout: "Verification succeeded!\n" }), /printed a result this checker cannot read \(not JSON\)/, /gh 2\.87\.0 prints it/],
+    ["exit 0, not a list", ran({ stdout: '{"verified":true}' }), /cannot read \(not a list\)/, /gh 2\.87\.0 prints it/],
+    ["exit 0, an empty list", ran({ stdout: "[]" }), /cannot read \(an empty list\)/, /gh 2\.87\.0 prints it/],
+    [
+      "exit 0, a certificate without the fields",
+      ran({ stdout: JSON.stringify([{ verificationResult: { signature: { certificate: { subjectAlternativeName: "x" } } } }]) }),
+      /cannot read \(no certificate with every field it reads\)/,
+      /gh 2\.87\.0 prints it/,
+    ],
+  ];
+  for (const [what, run, said, fix] of blocked) {
+    await t.test(`BLOCKED: ${what}`, () => {
+      const reading = ghVerdict(run, "2.87.0");
+      assert.match(why(reading), said);
+      assert.match(fixOf(reading), fix);
+    });
+  }
+  // Too much output is not about gh's version, so its hint names none.
+  assert.doesNotMatch(fixOf(ghVerdict(ran({ code: null, spawnError: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }), "2.87.0")), /2\.87\.0|version|--format/);
+
+  // gh refused the evidence: FAIL, in gh's own words, whatever they are.
+  const refused: [string, RunResult, string][] = [
+    ["a signature Sigstore rejects", ran({ code: 1, stderr: REJECTED }), 'Error: verifying with issuer "sigstore.dev": failed to verify signature'],
+    ["another repository's certificate", ran({ code: 1, stderr: OTHER_REPOSITORY_REFUSED }), OTHER_REPOSITORY_REFUSED.trim().slice(0, 160)],
+    ["words nobody foresaw", ran({ code: 1, stderr: UNFORESEEN }), UNFORESEEN.trim()],
+    ["another exit code", ran({ code: 3, stderr: "Error: policy failed\n" }), "Error: policy failed"],
+    // "load" in "payload", "get" in "target", "read" in "already": not a failure to fetch.
+    ["a payload signature against the trusted root", ran({ code: 1, stderr: PAYLOAD_REFUSED }), PAYLOAD_REFUSED.trim()],
+    ["a target the trusted root does not cover", ran({ code: 1, stderr: TARGET_REFUSED }), TARGET_REFUSED.trim()],
+    ["a certificate already revoked in the trusted root", ran({ code: 1, stderr: ALREADY_REFUSED }), ALREADY_REFUSED.trim()],
+    // GH_TOKEN named inside a refusal is not gh asking to be signed in.
+    ["a refusal that names GH_TOKEN", ran({ code: 1, stderr: GH_TOKEN_REFUSED }), GH_TOKEN_REFUSED.trim()],
+  ];
+  for (const [what, run, said] of refused) {
+    await t.test(`refused: ${what}`, () => assert.deepEqual(ghVerdict(run, "2.87.0"), { read: true, value: { refused: said } }));
+  }
+
+  // Exit 0 with another repository's certificate is read as it is; `judge` fails it.
+  assert.deepEqual(ghVerdict(ran({ stdout: printedBy("someone-else/example-contract") }), "2.87.0"), {
+    read: true,
+    value: {
+      signers: [
+        {
+          repository: "someone-else/example-contract",
+          workflow: ".github/workflows/release.yml",
+          ref: "refs/tags/v0.0.1",
+          commit: "0123456789abcdef0123456789abcdef01234567",
+          runner: "github-hosted",
+        },
+      ],
+    },
+  });
+  assert.equal(ghVerdict(ran({ stdout: SIGNED }), "2.87.0").read, true);
+  assert.match(why(ghVerdict(ran({ code: 4, stderr: SIGN_IN }), null)), /^this gh asked to be signed in/);
+});
+
+test("H04 signersOf asks gh what it can do once, before the one call it makes, and leaves no file behind", async () => {
+  const wasm = Buffer.from("the bytes on the network");
+  const bundles = [{ one: 1 }, { two: 2 }];
+  const repository = "example-owner/example-contract";
+  const workflow = ".github/workflows/release.yml";
+  const seen: { file: string; bundle: string; wasm: Buffer; bundles: string }[] = [];
+  const gh = fakeGh({
+    verify: (args) => {
+      const file = args[2] ?? "";
+      const bundle = args[args.indexOf("--bundle") + 1] ?? "";
+      seen.push({ file, bundle, wasm: readFileSync(file), bundles: readFileSync(bundle, "utf8") });
+      return ran({ stdout: SIGNED });
+    },
+  });
+  const cli = githubCli("gh-under-test", gh.run);
+  assert.equal((await signersOf(wasm, "invoice_vault.wasm", bundles, repository, workflow, cli)).read, true);
+  const { file, bundle } = seen[0]!;
+  assert.deepEqual(gh.calls, [
+    ["gh-under-test", "--version"],
+    ["gh-under-test", "attestation", "verify", "--help"],
+    [
+      "gh-under-test",
+      "attestation",
+      "verify",
+      file,
+      "--repo",
+      repository,
+      "--bundle",
+      bundle,
+      "--signer-workflow",
+      `${repository}/${workflow}`,
+      "--deny-self-hosted-runners",
+      "--format",
+      "json",
+    ],
+  ]);
+  assert.equal(basename(file), "invoice_vault.wasm");
+  assert.equal(dirname(bundle), dirname(file));
+  assert.ok(basename(dirname(file)).startsWith("waybill-verify-"));
+  assert.deepEqual(seen[0]!.wasm, wasm);
+  assert.equal(seen[0]!.bundles, '{"one":1}\n{"two":2}\n');
+  assert.equal(existsSync(dirname(file)), false, "the temporary folder is left behind");
+
+  // A second release in the same gather: gh is not asked again what it can do.
+  await signersOf(wasm, "invoice_vault.wasm", bundles, repository, workflow, cli);
+  assert.deepEqual(
+    gh.calls.map((call) => call.slice(1, 3).join(" ")),
+    ["--version", "attestation verify", "attestation verify", "attestation verify"],
+  );
+  assert.equal(gh.calls.filter((call) => call.includes("--help")).length, 1);
+
+  // A gh that cannot make the call is never asked to.
+  for (const [what, answers, asked] of [
+    ["missing", GH.missing, 1],
+    ["2.46.0", GH.old, 2],
+    ["no --signer-workflow", GH.noSignerWorkflow, 2],
+  ] as const) {
+    const unable = fakeGh(answers);
+    assert.equal((await signersOf(wasm, "invoice_vault.wasm", bundles, repository, workflow, githubCli("gh", unable.run))).read, false, what);
+    assert.equal(unable.calls.length, asked, what);
+    assert.ok(unable.calls.every((call) => !call.includes("--format")), `${what}: verify was called`);
+  }
+
+  // A runner that throws: no answer from gh, and the folder is still removed.
+  let folder = "";
+  const throwing = fakeGh({
+    verify: (args) => {
+      folder = dirname(args[2] ?? "");
+      throw new Error("spawn went wrong");
+    },
+  });
+  const thrown = await signersOf(wasm, "invoice_vault.wasm", bundles, repository, workflow, githubCli("gh", throwing.run));
+  assert.equal(why(thrown), "the signature was not checked (spawn went wrong)");
+  assert.ok(folder !== "" && !existsSync(folder));
+});
+
+test("H04 what execFile hands back is read apart: a number is an exit code, a word is a gh that did not run to its end, and no code is never 1", () => {
+  // Shaped as Node makes them, with null where its types say undefined; no program is started.
+  const failed = (fields: Record<string, unknown>): ExecFileException =>
+    Object.assign(new Error("Command failed: gh attestation verify"), { cmd: "gh attestation verify" }, fields) as ExecFileException;
+  const none = { code: null, stdout: "", stderr: "", spawnError: null, killed: false };
+
+  assert.deepEqual(runResultOf(null, "[]", ""), { ...none, code: 0, stdout: "[]" });
+  assert.deepEqual(runResultOf(failed({ code: 1, killed: false, signal: null }), "", REJECTED), { ...none, code: 1, stderr: REJECTED });
+  assert.deepEqual(runResultOf(failed({ code: 4, killed: false, signal: null }), "", SIGN_IN), { ...none, code: 4, stderr: SIGN_IN });
+  // gh is not on the PATH: Node's own error, whose code is a word.
+  assert.deepEqual(runResultOf(failed({ code: "ENOENT", errno: -4058, syscall: "spawn gh" }), "", ""), { ...none, spawnError: "ENOENT" });
+  // More output than the limit: Node stops reading and keeps what it read.
+  assert.deepEqual(runResultOf(failed({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }), "[{", ""), { ...none, stdout: "[{", spawnError: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
+  // The time limit: Node killed it, so there is a signal and no exit code.
+  assert.deepEqual(runResultOf(failed({ code: null, killed: true, signal: "SIGTERM" }), "", ""), { ...none, killed: true });
+  // A signal from something else is not an end of its own either.
+  assert.deepEqual(runResultOf(failed({ code: null, killed: false, signal: "SIGKILL" }), "", ""), { ...none, killed: true });
+  // No code and no signal: no exit code at all, not a made-up 1.
+  assert.deepEqual(runResultOf(failed({ code: null, killed: false, signal: null }), "", ""), none);
+  assert.deepEqual(runResultOf(failed({}), "", ""), none);
+
+  // What ghVerdict makes of each: only an exit code with words is a refusal.
+  const verdictOf = (error: ExecFileException | null, stderr = "") => ghVerdict(runResultOf(error, "", stderr), "2.87.0");
+  assert.deepEqual(verdictOf(failed({ code: 1 }), REJECTED), { read: true, value: { refused: 'Error: verifying with issuer "sigstore.dev": failed to verify signature' } });
+  assert.match(why(verdictOf(failed({ code: "ENOENT" }))), /not installed/);
+  assert.match(why(verdictOf(failed({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }))), /printed more than 64 MiB/);
+  assert.match(why(verdictOf(failed({ code: null, killed: true, signal: "SIGTERM" }))), /stopped before it finished/);
+  assert.match(why(verdictOf(failed({ code: null, signal: null }))), /ended without an exit code/);
+});
+
+test("H04 gather runs gh through the Sources it is given, and asks it what it can do once for every release", async () => {
+  // The RPC and GitHub's API are a server on this machine; gh is a runner. Nothing leaves the machine.
+  const file = fixture();
+  const fixed = parseFixture(file).deployment;
+  const first = fixed.builds.find((build): build is ReleaseBuild => build.kind === "release")!;
+  const otherWasm = wasmWith({ ...TOOLS, source_repo: `github:${fixed.repository}` });
+  const second: ReleaseBuild = { ...first, sha256: sha256Hex(otherWasm), tag: "v0.0.2" };
+  const deployment = { ...fixed, builds: [...fixed.builds, second] };
+  const code: Record<string, Buffer> = { [first.sha256]: Buffer.from(file.evidence.wasm[first.sha256], "base64"), [second.sha256]: otherWasm };
+
+  const asked: string[] = [];
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      const send = (value: unknown) => response.writeHead(200, { "content-type": "application/json", connection: "close" }).end(JSON.stringify(value));
+      const attestations = /^\/repos\/[^/]+\/[^/]+\/attestations\/sha256:([0-9a-f]{64})$/.exec(request.url ?? "");
+      if (request.method === "GET" && attestations !== null) {
+        asked.push(`attestations ${attestations[1]}`);
+        send({ attestations: [{ bundle: { mediaType: "made up for this test" } }] });
+        return;
+      }
+      const call = JSON.parse(body) as { id: unknown; method: string; params?: { keys?: string[] } };
+      asked.push(call.method);
+      const answer = (result: unknown) => send({ jsonrpc: "2.0", id: call.id, result });
+      if (call.method === "getNetwork") answer({ passphrase: deployment.network.passphrase, protocolVersion: 23 });
+      else if (call.method === "getLedgerEntries") {
+        // Code for the two releases; no contract instance, so the contracts read as not there.
+        const entries = (call.params?.keys ?? []).flatMap((key) => {
+          const wanted = xdr.LedgerKey.fromXdr(key, "base64");
+          if (wanted.type !== "contractCode") return [];
+          const bytes = code[Buffer.from(wanted.contractCode.hash.value).toString("hex")];
+          if (bytes === undefined) return [];
+          const entry = new xdr.ContractCodeEntry({ ext: xdr.ContractCodeEntryExt.v0(), hash: wanted.contractCode.hash, code: bytes });
+          return [{ key, xdr: xdr.LedgerEntryData.contractCode(entry).toXdr("base64"), lastModifiedLedgerSeq: 1 }];
+        });
+        answer({ entries, latestLedger: 2 });
+      } else send({ jsonrpc: "2.0", id: call.id, error: { code: -32601, message: "not answered in this test" } });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const gh = fakeGh();
+    const evidence = await gather(deployment, { rpcUrl: url, githubApi: url, gh: "gh-under-test", run: gh.run });
+
+    // Both releases were read from the server, and both signatures checked by the runner given.
+    assert.ok(asked.includes(`attestations ${first.sha256}`) && asked.includes(`attestations ${second.sha256}`));
+    for (const build of [first, second]) {
+      const signature = evidence.builds[build.sha256]?.signature;
+      assert.ok(signature?.read && "signers" in signature.value, `${build.tag}: ${JSON.stringify(signature)}`);
+    }
+    // One probe for the gather, then one call per release, all to the command given.
+    assert.deepEqual(
+      gh.calls.map((call) => call.slice(0, 3).join(" ")),
+      ["gh-under-test --version", "gh-under-test attestation verify", "gh-under-test attestation verify", "gh-under-test attestation verify"],
+    );
+    assert.equal(gh.calls.filter((call) => call.includes("--help")).length, 1);
+    assert.equal(gh.calls.filter((call) => call.includes("--format")).length, 2);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+});
+
+type Runs = Record<"plain" | "--strict" | "--json" | "--json --strict", { code: number; text: string }>;
+
+/**
+ * `verify:deployment` on the fixture's manifest as if read live, with the
+ * signature layer read by `signersOf` from `answers`: every flag combination.
+ */
+async function verifyWith(answers: Answers, change: (evidence: Evidence) => void = () => {}): Promise<Runs> {
+  const file = fixture();
+  const hash = released(file);
+  const { deployment, evidence } = parseFixture(file);
+  const wasm = Buffer.from(file.evidence.wasm[hash], "base64");
+  const folder = mkdtempSync(join(tmpdir(), "waybill-release-test-"));
+  try {
+    const manifest = join(folder, "manifest.json");
+    writeFileSync(manifest, JSON.stringify(file.deployment));
+    const gather = async (): Promise<Evidence> => {
+      const gh = githubCli("gh", fakeGh(answers).run);
+      const signature = await signersOf(wasm, "invoice_vault.wasm", [{ placeholder: true }], deployment.repository, ".github/workflows/release.yml", gh);
+      const live: Evidence = { ...evidence, source: "live", builds: { [hash]: { ...evidence.builds[hash]!, signature } } };
+      change(live);
+      return live;
+    };
+    const runs: Partial<Runs> = {};
+    for (const flags of [[], ["--strict"], ["--json"], ["--json", "--strict"]]) {
+      const lines: string[] = [];
+      const code = await verifyCommand(["--manifest", manifest, "--rpc", "http://127.0.0.1:1", ...flags], (line) => lines.push(line), { gather, env: {} });
+      runs[(flags.join(" ") || "plain") as keyof Runs] = { code, text: lines.join("\n") };
+    }
+    return runs as Runs;
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+const codesOf = (runs: Runs) => [runs.plain.code, runs["--strict"].code, runs["--json"].code, runs["--json --strict"].code];
+const signatureLayer = (runs: Runs): Layer => (JSON.parse(runs["--json"].text).layers as Layer[]).find((layer) => layer.layer === "signature")!;
+
+test("H04 end to end: a gh that is missing or cannot make the call is BLOCKED, NOT VERIFIED and never MISMATCH; --strict ends with 1", async (t) => {
+  const cases: [string, Answers, RegExp, RegExp][] = [
+    ["missing", GH.missing, /not installed/, /^Install the GitHub CLI from https:\/\/cli\.github\.com \(2\.87\.0 is known to work\)/],
+    ["2.46.0, no attestation command", GH.old, /gh 2\.46\.0 has no `gh attestation verify`/, /^Upgrade the GitHub CLI/],
+    ["no --signer-workflow", GH.noSignerWorkflow, /gh 2\.87\.0 does not list --signer-workflow/, /^Upgrade the GitHub CLI/],
+    ["a sign-in", { verify: ran({ code: 4, stderr: SIGN_IN }) }, /asked to be signed in/, /gh auth login/],
+    ["no network", { verify: ran({ code: 1, stderr: OFFLINE }) }, /could not fetch what it checks against/, /reach GitHub and Sigstore/],
+    ["the time limit", { verify: ran({ code: null, killed: true }) }, /stopped before it finished/, /^Run this again/],
+    ["an answer it cannot read", { verify: ran({ stdout: "Verification succeeded!" }) }, /cannot read \(not JSON\)/, /gh 2\.87\.0 prints it/],
+    ["ended with 1 and said nothing", { verify: ran({ code: 1 }) }, /gh 2\.87\.0 ended with 1 and said nothing/, /^Run this again/],
+    ["a bundle in a format gh cannot read", { verify: ran({ code: 1, stderr: NEWER_BUNDLE }) }, /could not read the attestation bundle it was handed/, /^Upgrade the GitHub CLI/],
+  ];
+  for (const [what, answers, said, fix] of cases) {
+    await t.test(what, async () => {
+      const runs = await verifyWith(answers);
+      const text = runs.plain.text;
+      assert.doesNotMatch(text, /MISMATCH|VERIFIED on/);
+      assert.match(text, /Result: NOT VERIFIED\. 1 layer could not be checked\./);
+      assert.deepEqual(codesOf(runs), [0, 1, 0, 1]);
+      assert.match(text, /BLOCKED\s+signature/);
+      assert.match(text, said);
+      assert.match(text, /^How to check the signature layer: /m);
+      assert.match(text.split("How to check the signature layer: ")[1] ?? "", fix);
+      assert.match(runs["--strict"].text, /--strict: this is not a complete match/);
+      const json = JSON.parse(runs["--json --strict"].text);
+      assert.equal(json.failed, false);
+      assert.equal(json.complete, false);
+      assert.equal(signatureLayer(runs).status, "BLOCKED");
+      assert.match(signatureLayer(runs).fix ?? "", fix);
+    });
+  }
+});
+
+test("H04 end to end: evidence gh refuses, or signed by another repository, is a FAIL and a MISMATCH, exit 1 with every flag", async (t) => {
+  const cases: [string, Answers, RegExp][] = [
+    ["a signature Sigstore rejects", { verify: ran({ code: 1, stderr: REJECTED }) }, /FAIL\s+signature\s+v0\.0\.1\s+gh attestation verify refused it: Error: verifying with issuer "sigstore\.dev"/],
+    ["another repository, refused by gh", { verify: ran({ code: 1, stderr: OTHER_REPOSITORY_REFUSED }) }, /refused it: Error: .*no matching CertificateIdentity/],
+    ["words nobody foresaw", { verify: ran({ code: 1, stderr: UNFORESEEN }) }, /refused it: the attestation is not acceptable today/],
+    ["a payload signature against the trusted root", { verify: ran({ code: 1, stderr: PAYLOAD_REFUSED }) }, /refused it: Error: .*failed to verify payload signature against trusted root/],
+    ["a refusal that names GH_TOKEN", { verify: ran({ code: 1, stderr: GH_TOKEN_REFUSED }) }, /refused it: Error: .*given GH_TOKEN/],
+    ["another repository, accepted by gh", { verify: ran({ stdout: printedBy("someone-else/example-contract") }) }, /FAIL\s+signature\s+v0\.0\.1\s+signed, but not by/],
+    ["a self-hosted runner, accepted by gh", { verify: ran({ stdout: printedBy("example-owner/example-contract", "self-hosted") }) }, /FAIL\s+signature\s+v0\.0\.1\s+signed, but not by/],
+  ];
+  for (const [what, answers, said] of cases) {
+    await t.test(what, async () => {
+      const runs = await verifyWith(answers);
+      assert.deepEqual(codesOf(runs), [1, 1, 1, 1]);
+      assert.match(runs.plain.text, /Result: MISMATCH\. 1 layer differs from the manifest\./);
+      assert.match(runs.plain.text, said);
+      assert.doesNotMatch(runs.plain.text, /How to check|NOT VERIFIED/);
+      assert.equal(JSON.parse(runs["--json"].text).failed, true);
+      assert.equal(signatureLayer(runs).status, "FAIL");
+    });
+  }
+});
+
+test("H04 end to end: a refusal stays a MISMATCH when another layer could not be read, and a blocked gh hides no other FAIL", async () => {
+  // gh is missing, and GitHub's statement names another repository.
+  const hidden = await verifyWith(GH.missing, (evidence) => {
+    for (const build of Object.values(evidence.builds)) {
+      if (build.statements.read) {
+        build.statements = { read: true, value: build.statements.value.map((statement) => ({ ...statement, repository: "someone-else/example-contract" })) };
+      }
+    }
+  });
+  assert.deepEqual(codesOf(hidden), [1, 1, 1, 1]);
+  assert.match(hidden.plain.text, /BLOCKED\s+signature/);
+  assert.match(hidden.plain.text, /FAIL\s+attestation/);
+  assert.match(hidden.plain.text, /Result: MISMATCH\. 1 layer differs from the manifest\./);
+  assert.match(hidden.plain.text, /How to check the signature layer: Install the GitHub CLI/);
+
+  // gh refused, and the RPC did not return the shop's contract.
+  const shop = fixture().deployment.contracts[0].id as string;
+  const partial = await verifyWith({ verify: ran({ code: 1, stderr: REJECTED }) }, (evidence) => {
+    evidence.executables[shop] = { read: false, why: "the RPC did not return the contract (made up for this test)" };
+  });
+  assert.deepEqual(codesOf(partial), [1, 1, 1, 1]);
+  assert.match(partial.plain.text, /BLOCKED\s+ledger/);
+  assert.match(partial.plain.text, /FAIL\s+signature/);
+  assert.match(partial.plain.text, /Result: MISMATCH\. 1 layer differs from the manifest\./);
+});
+
+test("H04 end to end: a gh that can make the call and accepts the release's signature ends VERIFIED, with no hint", async () => {
+  const runs = await verifyWith({});
+  assert.deepEqual(codesOf(runs), [0, 0, 0, 0]);
+  assert.match(runs.plain.text, /PASS\s+signature\s+v0\.0\.1\s+signed by \.github\/workflows\/release\.yml of example-owner\/example-contract on a GitHub-hosted runner/);
+  assert.match(runs.plain.text, /PASS\s+source\s+v0\.0\.1\s+commit 0123456789ab at v0\.0\.1, as the certificate says/);
+  assert.match(runs.plain.text, /Result: VERIFIED on fixture\. 1 contract runs v0\.0\.1/);
+  assert.doesNotMatch(runs.plain.text, /How to check|MISMATCH|NOT VERIFIED/);
+  assert.equal(signatureLayer(runs).fix, undefined);
 });
 
 // --- the Wasm and the build manifest ---------------------------------------------------

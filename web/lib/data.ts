@@ -583,6 +583,39 @@ export async function loadPaidRecord(
 
 /* ----------------------------------------------------- one invoice's events */
 
+/**
+ * What came of the service's recording, for a read of one invoice's events:
+ *
+ * - `not-needed`: the RPC reached back to the invoice's creation, so none was asked for.
+ * - `used`: one of this vault and network was read, and something about the invoice was taken from it.
+ * - `no-cover`: one was read, and it holds nothing about the invoice older than the RPC serves.
+ * - `unavailable`: one was needed and none could be used: the service gave none, could not be
+ *   reached, failed, or gave one of another vault or network, or one whose events do not decode.
+ * - `none`: one was needed and the caller offers no way to ask for it.
+ */
+export type ArchiveState = "not-needed" | "used" | "no-cover" | "unavailable" | "none";
+
+/**
+ * Where a read of one invoice's events came from, so a check can say which
+ * of its parts rest on the recording and why the rest could not be made.
+ */
+export interface EventsReading {
+  /** The ledgers the RPC was read over: from the first it still served, plus a margin, to the latest when the read began. */
+  rpc: LedgerRange;
+  archive: ArchiveState;
+  /** The recording's ranges and when it was last added to, when one was read; empty and null otherwise. */
+  ranges: LedgerRange[];
+  recordedAt: string | null;
+  /** Taken from the recording: the ids of the invoice's own events, and the ledgers whose transfers were read there. */
+  archived: { events: string[]; ledgers: number[] };
+  /**
+   * Stretches from the invoice's creation up to the RPC's first ledger that
+   * neither the recording nor the RPC covers. An event in one would not be
+   * seen. Known only when the recording holds the creation.
+   */
+  gaps: LedgerRange[];
+}
+
 /** What was read about one invoice: the vault's events that name it, and the transfers its settlements point at. */
 export interface InvoiceEvents {
   /** The vault's events about the invoice, oldest first. */
@@ -595,6 +628,40 @@ export interface InvoiceEvents {
   complete: boolean;
   /** Some of this is older than the RPC serves and comes from a recording. Whoever shows it says so. */
   recorded: boolean;
+  /**
+   * Which part came from where. Absent from a read made without it (a
+   * fixture, an older caller): then `recorded` speaks for the whole read.
+   */
+  reading?: EventsReading;
+}
+
+/** The stretches of `from`…`to` that none of `ranges` covers. */
+export function unreadIn(ranges: LedgerRange[], from: number, to: number): LedgerRange[] {
+  const gaps: LedgerRange[] = [];
+  let next = from;
+  for (const [start, end] of mergeRanges(ranges)) {
+    if (end < next) continue;
+    if (start > to) break;
+    if (start > next) gaps.push([next, start - 1]);
+    next = Math.max(next, end + 1);
+  }
+  if (next <= to) gaps.push([next, to]);
+  return gaps;
+}
+
+/**
+ * The recording `recording` gives, decoded, when it is one of this vault and
+ * network; null otherwise. A loader that fails, or a recording whose events
+ * do not decode, counts as none: what the RPC served is kept either way.
+ */
+async function recordingOf(vault: Vault, recording: () => Promise<Recording | null>): Promise<{ kept: Recording; events: ReturnType<typeof recordedEvents> } | null> {
+  try {
+    const asked = await recording();
+    if (asked === null || asked.vault !== vault.id || asked.networkPassphrase !== vault.chain.networkPassphrase) return null;
+    return { kept: asked, events: recordedEvents(asked) };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -602,7 +669,7 @@ export interface InvoiceEvents {
  * Everything the RPC still serves comes from it. When that does not reach
  * back to the invoice's creation, `recording` is asked for one of the same
  * vault and network, and only what is older than the RPC serves is taken
- * from it.
+ * from it. `reading` says which events and ledgers those were.
  */
 export async function loadInvoiceEvents(vault: Vault, invoiceId: bigint, recording?: () => Promise<Recording | null>): Promise<InvoiceEvents> {
   const server = vault.chain.server;
@@ -613,20 +680,34 @@ export async function loadInvoiceEvents(vault: Vault, invoiceId: bigint, recordi
   let recorded = false;
   let complete = created(own);
   let kept: ReturnType<typeof recordedEvents> | null = null;
+  const reading: EventsReading = {
+    rpc: [live.startLedger, live.latestLedger],
+    archive: complete ? "not-needed" : recording === undefined ? "none" : "unavailable",
+    ranges: [],
+    recordedAt: null,
+    archived: { events: [], ledgers: [] },
+    gaps: [],
+  };
   if (!complete && recording !== undefined) {
-    const asked = await recording();
-    if (asked !== null && asked.vault === vault.id && asked.networkPassphrase === vault.chain.networkPassphrase) {
-      kept = recordedEvents(asked);
+    const asked = await recordingOf(vault, recording);
+    if (asked !== null) {
+      kept = asked.events;
+      reading.archive = "no-cover";
+      reading.ranges = asked.kept.ranges.map(([from, to]): LedgerRange => [from, to]);
+      reading.recordedAt = asked.kept.recordedAt;
       const older = kept.own.filter((event) => event.topics[1] === invoiceId && event.ledger < live.startLedger);
       if (older.length > 0) {
         own = mergeEvents(live.events, older);
         recorded = true;
+        reading.archived.events = older.map((event) => event.id);
         // Every event about the invoice is here only if what was recorded and what the RPC serves
         // run on without a gap from its creation to now. A stretch nobody recorded may hold some.
         const creation = older.find((event) => event.topics[0] === "invoice_created")?.ledger;
         complete =
           creation !== undefined &&
-          mergeRanges([...asked.ranges, [live.startLedger, live.latestLedger]]).some(([from, to]) => from <= creation && to >= live.latestLedger);
+          mergeRanges([...asked.kept.ranges, [live.startLedger, live.latestLedger]]).some(([from, to]) => from <= creation && to >= live.latestLedger);
+        // Where it does not, say which ledgers nobody read, so a check left open can name them.
+        if (creation !== undefined) reading.gaps = unreadIn(asked.kept.ranges, creation, live.startLedger - 1);
       }
     }
   }
@@ -654,8 +735,10 @@ export async function loadInvoiceEvents(vault: Vault, invoiceId: bigint, recordi
       if (found.length > 0) {
         ledgers.push([ledger, ledger]);
         recorded = true;
+        reading.archived.ledgers.push(ledger);
       }
     }
   }
-  return { own, transfers, ledgers, complete, recorded };
+  if (recorded) reading.archive = "used";
+  return { own, transfers, ledgers, complete, recorded, reading };
 }

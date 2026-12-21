@@ -97,7 +97,7 @@ test("A02 before recovery the order has no right to its file; after two 503s and
   assert.equal(second.at, 5000);
   assert.deepEqual(second.after.sender, { owed: true, failing: true, failures: 2, nextTryAt: 15000 });
 
-  // Between the second and the third try both processes start anew, and still know.
+  // Between the second and the third try shop and sender both start anew, and still know.
   const restart = outage.steps[outage.steps.indexOf(second) + 1] as Step;
   assert.equal(restart.kind, "restart");
   assert.deepEqual(restart.kind === "restart" ? restart.who : [], ["shop", "sender"]);

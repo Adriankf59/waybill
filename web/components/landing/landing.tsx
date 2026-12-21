@@ -5,9 +5,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { useLanguage } from "../../hooks/language.tsx";
+import type { Home } from "../../lib/judge.ts";
 import { SITE_STRINGS } from "../../lib/site-strings.ts";
 import type { Language } from "../../lib/strings.ts";
-import { translate } from "../../lib/ui.ts";
+import { translate, type Vars } from "../../lib/ui.ts";
 import { useLatestLedger, usePointer, useReducedMotion, useScrollScene, useSmoothScroll } from "./motion.ts";
 import {
   addressOf,
@@ -30,7 +31,7 @@ import {
   type Row,
 } from "./pieces.tsx";
 
-type T = (key: string) => string;
+type T = (key: string, vars?: Vars) => string;
 
 const CURTAIN_MS = 620;
 const STEPS = [0, 1, 2, 3] as const;
@@ -72,9 +73,21 @@ const Chips = ({ a, b, dark = false }: { a: ReactNode; b: ReactNode; dark?: bool
   </p>
 );
 
-export function Landing() {
+/** What the landing page calls a way in, in its own copy: the proof's by what the proof is, the checkout as its own call to action. */
+function wayLabel(key: Home["tour"][number]["key"], home: Home): string {
+  if (key === "proof") return `hero.go.${home.proof?.kind ?? "none"}`;
+  if (key === "checkout") return "hero.cta";
+  return `hero.go.${key}`;
+}
+
+/**
+ * The landing page. `home` is what its first screen says about the recovery
+ * replay and the published proof, worked out when the site is built from the
+ * same sources as the judge page (`homeOf` in `lib/judge.ts`).
+ */
+export function Landing({ home }: { home: Home }) {
   const { lang, setLang } = useLanguage();
-  const t: T = useCallback((key: string) => translate(SITE_STRINGS, lang, key), [lang]);
+  const t: T = useCallback((key: string, vars?: Vars) => translate(SITE_STRINGS, lang, key, vars), [lang]);
   const [reduce, reduceRef] = useReducedMotion();
 
   /* -------------------------------------------------------------- language */
@@ -314,17 +327,32 @@ export function Landing() {
                 <span>{t("hero.l2")}</span>
               </span>
             </h1>
-            <div className="hero__actions">
-              {/* The quickest way to see it: one order, from checkout to download. */}
-              <a className="btn btn--blue magnetic" href="/shop/">
-                <Arrow />
-                <span>{t("hero.cta")}</span>
-              </a>
-              <a className="btn btn--ghost magnetic" href="#flow">
-                <Arrow />
-                <span>{t("hero.more")}</span>
-              </a>
-            </div>
+            <p className="hero__lede">{t("hero.lede")}</p>
+            {/* A still from the recovery replay's opening, under the label of its source. Nothing when the replay holds no such state. */}
+            {home.opening === null || home.source === null ? null : (
+              <p className="hero__state">
+                <span className="hero__src mono">{t(`hero.src.${home.source}`)}</span>
+                <span className="hero__sr">. </span>
+                <b>{t("hero.state")}</b>
+                <span className="hero__sr">. </span>
+                <span>{t("hero.state.after", { received: home.opening.received, rights: home.opening.rights })}</span>
+                <span className="hero__note">{t("hero.state.rights")}</span>
+              </p>
+            )}
+            {/* The judge page's ways in, in its order and to its places (`homeOf`): replay the outage, check a proof, buy something, then the playground. */}
+            <nav className="hero__actions" aria-label={t("hero.go")}>
+              <ol>
+                {home.tour.map((way, index) => (
+                  <li key={way.key}>
+                    <a className={index === 0 ? "btn btn--blue magnetic" : way.key === "playground" ? "hero__link" : "btn btn--ghost magnetic"} href={way.href}>
+                      {way.key === "playground" ? null : <Arrow />}
+                      <span>{t(wayLabel(way.key, home))}</span>
+                      {way.key === "playground" ? <Right /> : null}
+                    </a>
+                  </li>
+                ))}
+              </ol>
+            </nav>
           </div>
 
           <div className="hero__foot">

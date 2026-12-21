@@ -398,9 +398,9 @@ export function Lab({ replays, missing, start }: { replays: Replay[]; missing: M
           <section className="card panel" aria-labelledby="lab-about">
             <PanelHead id="lab-about" title={t("lab.aboutTitle")} />
             <ul className="lab__notes">
-              {/* The second note says what the ledger part is: fixtures, or a recorded testnet payment. */}
+              {/* The second note says what the ledger part is: fixtures, or a recorded testnet payment. Around that payment the third says who sent the repeats too. */}
               {[1, 2, 3, 4, 5].map((n) => (
-                <li key={n}>{n === 2 && recorded !== null ? t("lab.about.recorded") : t(`lab.about.${n}`)}</li>
+                <li key={n}>{recorded !== null && n === 2 ? t("lab.about.recorded") : recorded !== null && n === 3 ? t("lab.about.recorded.door") : t(`lab.about.${n}`)}</li>
               ))}
             </ul>
             <Command sources={[source]} />
@@ -551,7 +551,8 @@ function LogLine({ step, previous, now, view, ledgerWord }: { step: Step; previo
       {step.kind === "delivery" ? (
         <p className="lab__tags">
           <b>{t("lab.log.request", { n: step.request })}</b>
-          <span className="lab__tag">{t(`lab.try.${step.try}`)}</span>
+          {/* Around a recorded payment a repeat is the lab's own: the sender did not send it, and no network brought it. */}
+          <span className="lab__tag">{t(step.try === "repeat" && view.scenario.reopened !== undefined ? "lab.try.repeat.lab" : `lab.try.${step.try}`)}</span>
           <span className={`lab__tag ${failed ? "lab__tag--bad" : "lab__tag--good"}`}>{step.seen === null ? t("lab.log.noAnswer") : step.seen}</span>
           {step.fault === "outage" ? <span className="lab__tag lab__tag--warn">{t("lab.src.outage")}</span> : null}
           {step.fault === "lost-answer" ? <span className="lab__tag lab__tag--warn">{t("lab.src.lost")}</span> : null}

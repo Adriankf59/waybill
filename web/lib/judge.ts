@@ -7,7 +7,7 @@
 // is a signature's to say, and no browser checks one.
 import type { Build, Deployment } from "../../packages/release/src/deployment.ts";
 import type { OrderProof, Proofs } from "./proof.ts";
-import { scenarioOf, viewOf, type Trace } from "./recovery.ts";
+import { scenarioOf, scenariosOf, viewOf, type Replay, type SourceKind, type Trace } from "./recovery.ts";
 
 /** The demo video's address. Null until there is one that opens: the page then draws no button for it. */
 export const VIDEO: string | null = null;
@@ -77,33 +77,136 @@ export function featured(proofs: Proofs, site?: Site): Featured {
 /** The proof the third way in opens: a shipped order before a payment alone, and both before what was simulated. */
 export const firstProof = (found: Featured): OrderProof | null => found.order ?? found.ledger ?? found.simulated;
 
-/** The keys of what the third way in and the checked proof are called. */
+/** The keys of what the way in to a proof and the checked proof are called. */
 export interface Words {
   path: string;
   fine: string;
   note: string | null;
   title: string;
   tags: string[];
+  /** The known limit about published proofs, which says the same as the way in above it. Null: the page has no proof to name, and says why (`noProofLine`). */
+  limit: string | null;
 }
 
 /**
- * What the third way in and the checked proof are called, by what the proof
- * is. "Verify an order" and "Completed order proof" only for a shipped order
- * of the shop's, read from a network; a payment on the ledger alone is
+ * What the way in to a proof and the checked proof are called, by what the
+ * proof is. "Verify an order" and "Completed order proof" only for a shipped
+ * order of the shop's, read from a network; a payment on the ledger alone is
  * called a payment, a simulation a simulation, and with no proof to open the
- * way in is the list of published proofs.
+ * way in is the list of published proofs. The limit at the foot of the page
+ * is chosen by the same proof, so the top and the bottom cannot disagree.
  */
 export const WORDS: Record<ProofKind | "none", Words> = {
-  order: { path: "judge.path.proof", fine: "judge.path.proof.fine", note: "judge.path.proof.order", title: "judge.live.title", tags: ["proof.src.ledger", "proof.src.merchant"] },
-  ledger: { path: "judge.path.payment", fine: "judge.path.proof.fine", note: "judge.path.proof.noOrder", title: "judge.live.title.payment", tags: ["proof.src.ledger"] },
-  fixture: { path: "judge.path.simulated", fine: "proof.simulated", note: "judge.path.proof.simulatedOnly", title: "judge.live.title.simulated", tags: ["proof.src.fixture"] },
-  none: { path: "proof.index", fine: "proof.index.lede", note: null, title: "judge.live.none", tags: [] },
+  order: { path: "judge.path.proof", fine: "judge.path.proof.fine", note: "judge.path.proof.order", title: "judge.live.title", tags: ["proof.src.ledger", "proof.src.merchant"], limit: "judge.limits.3.order" },
+  ledger: { path: "judge.path.payment", fine: "judge.path.proof.fine", note: "judge.path.proof.noOrder", title: "judge.live.title.payment", tags: ["proof.src.ledger"], limit: "judge.limits.3.ledger" },
+  fixture: { path: "judge.path.simulated", fine: "proof.simulated", note: "judge.path.proof.simulatedOnly", title: "judge.live.title.simulated", tags: ["proof.src.fixture"], limit: "judge.limits.3.fixture" },
+  none: { path: "proof.index", fine: "proof.index.lede", note: null, title: "judge.live.none", tags: [], limit: null },
 };
 
 export const wordsOf = (proof: OrderProof | null): Words => WORDS[proof === null ? "none" : kindOf(proof)];
 
+/** Whether the published list could be read, how many proofs it holds, and how many of those are simulations. */
+export interface Published {
+  ok: boolean;
+  count: number;
+  fixtures: number;
+}
+
 /** What the page says where the checked proof would be, when there is none to check. */
 export const noProofLine = (published: { ok: boolean; count: number }) => (!published.ok ? "proof.broken" : published.count === 0 ? "judge.live.none" : "judge.live.elsewhere");
+
+/**
+ * A simulation shown because every proof read from a network is of another
+ * network than the one the site reads. "Nothing read from a network is
+ * published" would then be untrue, so the page says what is the case.
+ */
+const simulationFor = (proof: OrderProof | null, published: Published) => proof !== null && kindOf(proof) === "fixture" && published.count > published.fixtures;
+
+/** The third known limit, about what is published: from the proof the page opens, or with none, why there is none. */
+export const limitOf = (proof: OrderProof | null, published: Published): string =>
+  simulationFor(proof, published) ? "judge.limits.3.elsewhere" : (wordsOf(proof).limit ?? noProofLine(published));
+
+/** The line under the way in to a proof: the proof's own words, with the same exception as `limitOf`. */
+export const noteOf = (proof: OrderProof | null, published: Published): string | null => (simulationFor(proof, published) ? "judge.limits.3.elsewhere" : wordsOf(proof).note);
+
+/**
+ * The ways in, in the order a judge is asked to take them: replay the
+ * outage, check a published proof, buy something; then, for a developer,
+ * the playground. The second is called what its proof is (`WORDS`), and
+ * with no proof it is the list of published proofs.
+ */
+export function tourOf(proof: OrderProof | null): { key: "lab" | "proof" | "checkout" | "playground"; href: string; label: string }[] {
+  return [
+    { key: "lab", href: PATHS.lab, label: "judge.path.lab" },
+    { key: "proof", href: proof === null ? PATHS.proofs : proofPath(proof), label: wordsOf(proof).path },
+    { key: "checkout", href: PATHS.xlm, label: "judge.path.checkout" },
+    { key: "playground", href: PATHS.playground, label: "judge.dev.playground" },
+  ];
+}
+
+/**
+ * The first thing the page shows: the recovery lab's opening, read from the
+ * recording the lab opens with, and what the same recording comes to. The
+ * vault has paid the merchant and the file is still locked, because no
+ * notification has reached the shop's server yet.
+ *
+ * Null unless the recording opens on exactly that: an outage scenario whose
+ * opening step has the payment settled, no right to the file, the file
+ * answering 402 and the event still owed. The page then shows no state
+ * rather than one the recording does not hold.
+ */
+export interface Opening {
+  /** Where the ledger part comes from: a real testnet payment taken from a recording, or the lab's fixtures. */
+  source: SourceKind;
+  currency: "XLM" | "USDC";
+  /** What the vault paid the merchant and kept, in the asset's smallest unit. */
+  net: string;
+  fee: string;
+  /** Tries that had not got through by the opening step. */
+  failed: number;
+  /** By the recording's last step: notifications the shop's server took (the sender's and the lab's repeats), requests at its door, and rights to the file. */
+  received: number;
+  requests: number;
+  rights: 0 | 1;
+}
+
+export function openingOf(replays: readonly Replay[]): Opening | null {
+  const first = replays[0];
+  if (first === undefined || !scenariosOf(first.trace).includes("outage")) return null;
+  const outage = scenarioOf(first.trace, "outage");
+  const open = viewOf(first.trace, { scenario: "outage", at: outage.open, playing: false });
+  const end = viewOf(first.trace, { scenario: "outage", at: outage.steps.length - 1, playing: false });
+  const shop = open.step.after;
+  const paid = open.lastPayment;
+  if (open.phase !== "undelivered" && open.phase !== "paid") return null;
+  if (paid === null || paid.net === null || paid.fee === null || shop.ledger.status !== "Paid" || shop.shop.rights !== 0 || shop.shop.download !== 402 || !shop.sender.owed) return null;
+  return { source: first.source, currency: outage.order.currency, net: paid.net, fee: paid.fee, failed: open.counts.failed, received: end.counts.received, requests: end.counts.requests, rights: end.counts.rights };
+}
+
+/**
+ * What the landing page's first screen needs from the same sources as the
+ * judge page, worked out when the site is built: the lab's opening and its
+ * source, and the proof the second way in opens with what it is. Only these
+ * few fields reach the browser; the recordings and the list stay behind.
+ */
+export interface Home {
+  opening: Opening | null;
+  /** The source of the recording the lab opens with, for its label. Null when no recording loaded. */
+  source: SourceKind | null;
+  proof: { href: string; kind: ProofKind } | null;
+  /** The judge page's ways in (`tourOf`), in its order and to its places; the landing page names them in its own copy. */
+  tour: { key: "lab" | "proof" | "checkout" | "playground"; href: string }[];
+}
+
+export function homeOf(found: Featured, replays: readonly Replay[]): Home {
+  const proof = firstProof(found);
+  return {
+    opening: openingOf(replays),
+    source: replays[0]?.source ?? null,
+    proof: proof === null ? null : { href: proofPath(proof), kind: kindOf(proof) },
+    tour: tourOf(proof).map(({ key, href }) => ({ key, href })),
+  };
+}
 
 /**
  * Where the project stands on releases, as the manifest says.
@@ -219,12 +322,12 @@ export function linksOf(repository: string) {
  *   gh run view <id> --log | grep -E "ℹ tests|test result"
  */
 export const CI_RUN = {
-  id: "50658016343",
-  commit: "29c7ec450dee8fc49e89e931561fa6332e5d9ed0",
+  id: "50737301952",
+  commit: "fc3075b43b1b6bb6f196a40511e0e0455a7b4ee5",
   conclusion: "success",
-  at: "2026-12-20T17:39:46Z",
-  /** What that run's two jobs did, read from its log. */
-  tests: { node: 233, contract: 35 },
+  at: "2026-12-21T05:42:41Z",
+  /** What that run's two jobs did, read from its log: "ℹ tests 250 / ℹ pass 250" and "test result: ok. 35 passed". */
+  tests: { node: 250, contract: 35 },
 } as const;
 
 export const ciRunUrl = (repository: string) => `https://github.com/${repository}/actions/runs/${CI_RUN.id}`;

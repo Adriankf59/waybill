@@ -715,3 +715,71 @@ test("G04 G05 the page as rendered: the recorded payment's label, links to testn
   assert.match(html, /aria-pressed="true"[^>]*>Recorded testnet payment</);
   assert.match(html, /aria-pressed="false"[^>]*>Simulated ledger</);
 });
+
+// --- review of stage 3G: what the page says of its own evidence ------------------------------
+
+test("G05 the recorded payment's panel says what the check of its recording is, and is not: the copy against itself, not a read of the network", async () => {
+  const { text } = await drawn({ source: "recorded-testnet", lab: begin(recordedTrace(), "outage") });
+  assert.ok(text.includes("the copy was checked against itself"), text);
+  assert.ok(text.includes("That check reads no network, and neither does this page."));
+  assert.ok(text.includes("checked for consistency before this replay was made, not against the network"));
+  assert.ok(!text.includes("and checked before this replay was made"), "the sentence that did not say against what");
+  // Beside the linked proof: what was compared with it, and where the ledger is read.
+  assert.ok(text.includes("The recording's paid event was held against that proof's before this replay was made"));
+  for (const lang of ["en", "id"] as const) {
+    const said = (key: string) => STRINGS[lang][key] ?? "";
+    assert.match(said("lab.recorded.fine"), lang === "en" ? /checked against itself.*reads no network/ : /diperiksa terhadap dirinya sendiri.*tidak membaca jaringan/);
+    assert.match(said("lab.about.recorded"), lang === "en" ? /checked for consistency[^.]*, not against the network/ : /diperiksa konsistensinya[^.]*, bukan dicocokkan dengan jaringan/);
+    assert.match(said("lab.recorded.proofFine"), lang === "en" ? /held against that proof's/ : /dicocokkan dengan event lunas pada bukti itu/);
+    // A recording is never called verified: that word is for what was read from a network.
+    for (const key of ["lab.recorded.title", "lab.recorded.fine", "lab.about.recorded", "lab.recorded.proofFine", "lab.recorded.split"]) assert.doesNotMatch(said(key), /verif/i, `${key} in ${lang}`);
+  }
+  // With no proof linked, nothing is said of a comparison with one.
+  const alone = recordedRaw();
+  alone.source.proof = null;
+  const unlinked = await drawn({ source: "recorded-testnet", lab: begin(recordedTrace(), "outage") }, [], shelfOf({ recorded: loadTrace(alone), fixture: loadTrace(raw()) }).replays);
+  assert.ok(unlinked.text.includes("the copy was checked against itself"));
+  assert.ok(!unlinked.text.includes("held against that proof's"));
+  assert.ok(!unlinked.text.includes("Published proof of this payment"));
+});
+
+test("G03 around the recorded payment every repeat is said to be sent by the lab, on its line and in the notes; the fixtures keep their word", async () => {
+  const tagsOf = (html: string) => [...html.matchAll(/<span class="lab__tag">([^<]+)<\/span>/g)].map(([, tag]) => tag);
+  const count = (tags: (string | undefined)[], word: string) => tags.filter((tag) => tag === word).length;
+  const recording = recordedTrace();
+  const end = await drawn({ source: "recorded-testnet", lab: { scenario: "outage", at: scenarioOf(recording, "outage").steps.length - 1, playing: false } });
+  // Three repeats under the lab's name, apart from the sender's first try and its two retries.
+  const tags = tagsOf(end.html);
+  assert.deepEqual([count(tags, "First try"), count(tags, "Retry"), count(tags, "Repeat, sent by the lab"), count(tags, "Repeat")], [1, 2, 3, 0]);
+  assert.ok(end.text.includes(STRINGS.en["lab.about.recorded.door"] as string));
+  assert.ok(!end.text.includes(STRINGS.en["lab.about.3"] as string));
+  for (const lang of ["en", "id"] as const) {
+    assert.match(STRINGS[lang]["lab.about.recorded.door"] ?? "", lang === "en" ? /sent once more by the lab: not by the sender, and not by any network/ : /dikirim sekali lagi oleh lab: bukan oleh pengirim, dan bukan oleh jaringan mana pun/);
+    assert.match(STRINGS[lang]["lab.try.repeat.lab"] ?? "", lang === "en" ? /^Repeat, sent by the lab$/ : /^Pengulangan, dikirim lab$/);
+  }
+  // The duplicate scenario's repeats are the lab's as well; its retry is the sender's.
+  const duplicate = await drawn({ source: "recorded-testnet", lab: { scenario: "duplicate", at: scenarioOf(recording, "duplicate").steps.length - 1, playing: false } });
+  assert.deepEqual([count(tagsOf(duplicate.html), "Retry"), count(tagsOf(duplicate.html), "Repeat, sent by the lab"), count(tagsOf(duplicate.html), "Repeat")], [1, 3, 0]);
+  // Over the simulated ledger the story is a network that repeats itself, and it keeps its own words.
+  const fixture = trace();
+  const simulated = await drawn({ source: "fixture", lab: { scenario: "outage", at: scenarioOf(fixture, "outage").steps.length - 1, playing: false } });
+  assert.deepEqual([count(tagsOf(simulated.html), "Repeat"), count(tagsOf(simulated.html), "Repeat, sent by the lab")], [3, 0]);
+  assert.ok(simulated.text.includes(STRINGS.en["lab.about.3"] as string));
+  assert.ok(!simulated.text.includes("sent once more by the lab"));
+});
+
+test("G02 the lab and the judge's card say what the recording restarted: the shop and the sender, never processes", () => {
+  // In the recording a restart is a new server and a new engine inside the lab's one process. Processes of their own are
+  // what packages/shop/test/restart.test.ts starts; no sentence here may claim them for the recording.
+  for (const lang of ["en", "id"] as const) {
+    const about = Object.entries(STRINGS[lang]).filter(([key]) => key.startsWith("lab.") || key.startsWith("judge.path.lab"));
+    assert.ok(about.length > 100);
+    for (const [key, text] of about) assert.doesNotMatch(text, /\bprocess(es)?\b|\bproses\b/i, `${key} in ${lang}`);
+  }
+  assert.match(STRINGS.en["lab.phase.undelivered.restart"] ?? "", /Shop and sender have both been stopped and started again since/);
+  assert.match(STRINGS.id["lab.phase.undelivered.restart"] ?? "", /Toko dan pengirim sama-sama sudah dimatikan lalu dinyalakan lagi sejak itu/);
+  assert.match(STRINGS.en["judge.path.lab.facts"] ?? "", /shop and sender are both restarted/);
+  assert.match(STRINGS.id["judge.path.lab.facts"] ?? "", /toko dan pengirim sama-sama dinyalakan ulang/);
+  // The command line tells the same recording, in the same words.
+  assert.doesNotMatch(readFileSync("scripts/recovery.ts", "utf8"), /"Processes are restarted/);
+});

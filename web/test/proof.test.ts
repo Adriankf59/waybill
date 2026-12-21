@@ -2,7 +2,9 @@
 // and its payment (P01), how far each layer's check got and what Verify
 // again does (P02), what happens when the proof, the ledger or the RPC is
 // not what was expected (P03), and that the screen, the print and the JSON
-// export hold the same allowlisted facts and nothing private (P04).
+// export hold the same allowlisted facts and nothing private (P04), and,
+// from stage 3H, what the published order proof says once testnet's RPC has
+// dropped its ledgers (R01–R08).
 //
 // The ledger in these tests is the simulated vault the shop's own tests use
 // (`packages/shop/src/sim.ts`): it emits the events a vault would, by the
@@ -18,12 +20,16 @@ import { Networks, xdr } from "@stellar/stellar-sdk";
 import { Buffer } from "buffer";
 
 import { parseDeployment } from "../../packages/release/src/deployment.ts";
-import { parseRecording, type Invoice, type RawEvent, type Recording, type RecordedEvent, type Vault } from "../../packages/sdk/src/index.ts";
+import { parseRecording, parseTransfer, recordedEvents, type Invoice, type RawEvent, type Recording, type RecordedEvent, type Vault } from "../../packages/sdk/src/index.ts";
 import { SimLedger } from "../../packages/shop/src/sim.ts";
-import { loadInvoiceEvents } from "../lib/data.ts";
+import { loadInvoiceEvents, unreadIn } from "../lib/data.ts";
 import { money } from "../lib/format.ts";
 import {
   findProof,
+  partialReasons,
+  restsOnRecording,
+  settlementNote,
+  stampOf,
   fixtureEvidence,
   gather,
   holdsOf,
@@ -44,10 +50,11 @@ import {
   type Report,
 } from "../lib/proof.ts";
 import { STRINGS } from "../lib/strings.ts";
+import { when } from "../lib/ui.ts";
 
 (globalThis as { React?: unknown }).React = React;
 type View = (props: Record<string, unknown>) => React.ReactNode;
-const { ReceiptView, verdictWord } = (await import(String("../components/proof-receipt.tsx"))) as { ReceiptView: View; verdictWord: (verdict: string, basis: string) => string };
+const { ReceiptView, Verdicts, verdictWord } = (await import(String("../components/proof-receipt.tsx"))) as { ReceiptView: View; Verdicts: View; verdictWord: (verdict: string, basis: string) => string };
 
 const en = (key: string) => STRINGS.en[key] as string;
 const NETWORK = "Test SDF Network ; September 2015";
@@ -655,7 +662,9 @@ test("F03 one invoice's events: a recording counts only as far as it reaches, a 
   const cut = await loadInvoiceEvents(servedFrom(early, () => after, after + 100), 1n, async () => early);
   assert.deepEqual([cut.complete, cut.recorded, cut.own.map((event) => event.topics[0])], [false, true, ["invoice_created"]]);
   const cutReport = verifyProof(proofOf(), evidence(cut), DEPLOYMENT, NOW);
-  assert.deepEqual([cutReport.verdicts.ledger, check(cutReport, "total").status, check(cutReport, "total").why, check(cutReport, "transfers").why], ["PARTIAL", "unavailable", "no-events", "no-events"]);
+  // Stage 3H: the read now says why, and the reason is the gap, not "no recording covers them" (one does, up to the gap).
+  assert.deepEqual([cutReport.verdicts.ledger, check(cutReport, "total").status, check(cutReport, "total").why, check(cutReport, "transfers").why], ["PARTIAL", "unavailable", "archive-gap", "archive-gap"]);
+  assert.deepEqual(cut.reading?.gaps, [[6_250_286, after + 9]]);
   // A recording of another vault or another network is not used at all.
   assert.deepEqual(
     [await loadInvoiceEvents(servedFrom(shipped, () => after, after + 100), 1n, async () => ({ ...joined, vault: "CCCJ3XA6AOOBRZY6DAZAFAOF3G4RTD5PKXIDSK7HOJTWQXMWSAGL62NU" })), await loadInvoiceEvents(servedFrom(shipped, () => after, after + 100), 1n, async () => ({ ...joined, networkPassphrase: Networks.PUBLIC }))].map((one) => [one.recorded, one.complete, one.own.length]),
@@ -704,7 +713,7 @@ test("F03 before a proof is published: any difference holds it back, so does a l
 
 /** Every key a receipt may have, at each place in it. A key that is not listed for its place is one the receipt does not name. */
 const RECEIPT_KEYS: Record<string, string[]> = {
-  "": ["schema", "id", "basis", "network", "vault", "invoice", "asset", "checkedAt", "ledger", "merchant", "deployment", "verdicts", "timeline", "checks", "coverage"],
+  "": ["schema", "id", "basis", "network", "vault", "invoice", "asset", "checkedAt", "ledger", "merchant", "deployment", "verdicts", "timeline", "checks", "coverage", "reading"],
   ledger: ["invoice", "payments", "settlement", "feeBps"],
   "ledger.invoice": ["status", "asked", "received", "refunded", "paidOut", "source"],
   "ledger.payments[]": ["amount", "ledger", "tx", "source"],
@@ -716,6 +725,8 @@ const RECEIPT_KEYS: Record<string, string[]> = {
   "timeline[]": ["key", "mark"],
   "checks[]": ["layer", "key", "status", "source", "why", "expected", "found"],
   coverage: ["checks", "agree", "differ", "unchecked"],
+  reading: ["rpc", "archive", "gaps", "fromArchive", "merchantSnapshotAt"],
+  "reading.archive": ["state", "ranges", "recordedAt"],
 };
 
 /** Walks a receipt as it was written to its file and checks the keys of every object in it against the place it is in. */
@@ -750,7 +761,7 @@ test("P04 the receipt is made field by field: nothing private reaches the JSON, 
   // The file is the receipt and only the receipt: every key, at every depth, is one the receipt names in that place.
   receiptShape(JSON.parse(file));
   assert.deepEqual(JSON.parse(file), made);
-  assert.deepEqual([made.schema, made.id, made.coverage], ["waybill-public-receipt/2", loud.id, { checks: 15, agree: 14, differ: 0, unchecked: 1 }]);
+  assert.deepEqual([made.schema, made.id, made.coverage], ["waybill-public-receipt/3", loud.id, { checks: 15, agree: 14, differ: 0, unchecked: 1 }]);
   // The order's five steps are in the file, and the page draws those and no others.
   assert.deepEqual(made.timeline?.map((one) => `${one.key}:${one.mark}`), ["opened:done", "payment:done", "settled:done", "webhook:done", "shipped:done"]);
   assert.deepEqual([...page.matchAll(/<li data-p="(\w+)">/g)].map(([, mark]) => mark), made.timeline?.map((one) => one.mark));
@@ -871,7 +882,8 @@ test("P04 what the address asks for is never drawn back: a hostile or unknown id
 });
 
 test("P04 every line of the proof page is written in English and in Indonesian, and none is left over", () => {
-  const sources = ["web/components/proof.tsx", "web/components/proof-receipt.tsx"].map((file) => readFileSync(file, "utf8")).join("\n");
+  // The page's lines, and those the model picks for it (a layer's reasons, the note under a settlement).
+  const sources = ["web/components/proof.tsx", "web/components/proof-receipt.tsx", "web/lib/proof.ts"].map((file) => readFileSync(file, "utf8")).join("\n");
   const used = new Set<string>();
   for (const [, key] of sources.matchAll(/"((?:proof|common|lab|shop|status|order|views|pay)\.[\w.-]+)"/g)) used.add(key as string);
   for (const layer of ["ledger", "merchant", "deployment"]) used.add(`proof.layer.${layer}`);
@@ -880,7 +892,7 @@ test("P04 every line of the proof page is written in English and in Indonesian, 
   for (const status of ["pass", "mismatch", "unavailable"]) used.add(`proof.status.${status}`);
   const keys = ["network", "invoice", "asset", "transfers", "total", "paid", "payout", "fee", "order-amount", "event", "event-amounts", "entitlement", "dep-network", "dep-code", "dep-release"];
   for (const key of keys) used.add(`proof.check.${key}`);
-  const whys = ["unread", "other-network", "no-invoice", "not-paid", "no-events", "no-event", "fixture", "not-listed", "unattested", "release-unchecked"];
+  const whys = ["unread", "other-network", "no-invoice", "not-paid", "no-events", "no-event", "fixture", "not-listed", "unattested", "release-unchecked", "before-rpc", "archive-unavailable", "archive-gap", "archive-short", "recorded"];
   for (const why of whys) used.add(`proof.why.${why}`);
   // Every check and every reason the verifier can give has its line.
   const model = readFileSync("web/lib/proof.ts", "utf8");
@@ -904,4 +916,390 @@ test("P04 every line of the proof page is written in English and in Indonesian, 
   }
   // The header's link to the page.
   assert.match(readFileSync("web/components/ui.tsx", "utf8"), /href="\/proof\/" aria-current=\{here\("proof"\)\}/);
+});
+
+// --- R01–R08 (stage 3H): the published order proof once testnet's RPC has dropped its ledgers -------
+//
+// The real proof of the demo shop's first order, checked against the recording its vault was copied
+// from (`history/replay/`, named by its SHA-256 in replay.test.ts) through an RPC that serves that
+// recording from a chosen first ledger. No network: the boundary is whatever getHealth is made to say.
+// The invoice's state is the one the proof names (asked, received and paid out in full); the fee rate
+// is the vault's 50 basis points; the code is the manifest's build for the vault.
+
+const LIVE_ID = "occ6d7d8d9a61b9d7333b169c";
+/**
+ * What testnet's RPC said of itself on 21 Dec 2026, 09:28 UTC (getHealth, read once by hand). The
+ * window is a reference for where the boundary falls, not a promise: the code reads `oldestLedger`.
+ */
+const SEEN = { oldestLedger: 6_243_386, latestLedger: 6_364_345, ledgerRetentionWindow: 120_960 };
+/** The ledgers of the order's events: opened, paid by a transfer, settled and marked paid in one transaction. */
+const OPENED = 6_360_047;
+const PAID_IN = 6_360_051;
+const SETTLED = 6_360_053;
+/** `fetchEvents` reads from ten ledgers after the RPC's oldest, clear of the edge. */
+const MARGIN = 10;
+
+function liveCase() {
+  const loaded = loadProofs(JSON.parse(readFileSync("web/lib/proofs.json", "utf8")));
+  assert.ok(loaded.ok);
+  // The old address keeps opening the same proof: the id is looked up exactly, and nothing about the RPC takes part.
+  const proof = findProof(loaded.proofs, proofIdFrom(LIVE_ID));
+  assert.ok(proof !== null && proof.merchant !== null && proof.merchant.event !== null);
+  const replay = parseRecording(JSON.parse(readFileSync("history/replay/CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5.json", "utf8")));
+  assert.ok(replay !== null && replay.vault === proof.vault && replay.networkPassphrase === proof.network);
+  const event = proof.merchant.event;
+  const invoice: Invoice = { asset: proof.asset, amount: BigInt(event.asked), received: BigInt(event.asked), refunded: 0n, paidOut: BigInt(event.net) + BigInt(event.fee), expiresAt: 0n, metaHash: Buffer.alloc(32), status: "Paid" };
+  const build = DEPLOYMENT.contracts.find((one) => one.id === proof.vault)?.build ?? null;
+  // The payer is in the recording's transfer. No receipt, page or line may hold it.
+  const payer = recordedEvents(replay).transfers.map(parseTransfer).find((one) => one !== null)?.from as string;
+  assert.match(payer, /^G[A-Z2-7]{55}$/);
+  return { proof, replay, invoice, build, payer };
+}
+type Live = ReturnType<typeof liveCase>;
+
+/**
+ * testnet's RPC as `servedFrom` plays it, from `oldest` on, with getHealth answering as the real one
+ * does. By default the latest ledger is where the window seen on 21 Dec puts it; offline, getHealth fails.
+ */
+function retained(recording: Recording, oldest: number, latest = oldest + SEEN.ledgerRetentionWindow - 1, offline = false): Vault {
+  const vault = servedFrom(recording, () => oldest, latest);
+  (vault.chain.server as unknown as { getHealth: () => Promise<unknown> }).getHealth = async () => {
+    if (offline) throw new Error("fetch failed");
+    return { status: "healthy", oldestLedger: oldest, latestLedger: latest, ledgerRetentionWindow: SEEN.ledgerRetentionWindow };
+  };
+  return vault;
+}
+
+const CHECKED_AT = "2026-12-28T04:00:00.000Z";
+
+/** The page's check of the live proof, with its events read through `vault` and `archive`. */
+async function checkLive(live: Live, vault: Vault, archive?: () => Promise<Recording | null>, more: { proof?: OrderProof; invoice?: Partial<Invoice> } = {}) {
+  const proof = more.proof ?? live.proof;
+  const evidence = await gather({
+    network: async () => NETWORK,
+    invoice: async () => ({ ...live.invoice, ...more.invoice }),
+    events: () => loadInvoiceEvents(vault, BigInt(proof.invoice), archive),
+    feeBps: async () => 50,
+    executable: async () => live.build,
+  });
+  const report = verifyProof(proof, evidence, DEPLOYMENT, Date.parse(CHECKED_AT));
+  return { evidence, report, made: receiptOf(proof, report, CHECKED_AT) };
+}
+
+/** Every check of a receipt as "status source why", by key. */
+const linesOf = (made: PublicReceipt) => Object.fromEntries(made.checks.map((one) => [one.key, `${one.status} ${one.source} ${one.why}`]));
+/** The live proof read whole from testnet: the shape every case below is told apart from. */
+const WHOLE: Record<string, string> = {
+  network: "pass ledger null",
+  invoice: "pass ledger null",
+  asset: "pass ledger null",
+  transfers: "pass ledger null",
+  total: "pass ledger null",
+  paid: "pass ledger null",
+  payout: "pass ledger null",
+  fee: "pass ledger null",
+  "order-amount": "pass merchant null",
+  event: "pass merchant null",
+  "event-amounts": "pass merchant null",
+  entitlement: "pass merchant null",
+  "dep-network": "pass ledger null",
+  "dep-code": "pass ledger null",
+  "dep-release": "unavailable manifest release-unchecked",
+};
+const reasonsOf = (made: PublicReceipt, layer: "ledger" | "merchant" | "deployment") => partialReasons(made, layer).map((one) => [one.key, one.values, one.at]);
+const cards = (made: PublicReceipt) => renderToStaticMarkup(React.createElement(Verdicts, { receipt: made })).replaceAll("&#x27;", "'").replaceAll("&amp;", "&");
+const fill = (key: string, values: Record<string, string | number>) => Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), en(key));
+const at = (iso: string) => when("en", Date.parse(iso), true);
+/** Holds what a receipt must never carry, wherever it is shown. */
+function privateFree(live: Live, made: PublicReceipt) {
+  const file = receiptText(made);
+  receiptShape(JSON.parse(file));
+  // The deployment's panel speaks of a release's signature as a word; no signature's value is anywhere.
+  for (const text of [file, drawn(made)]) for (const secret of [live.payer, "shop-api", "/download", "v1=", "order_id", "orderId", "webhookBody"]) assert.ok(!text.includes(secret), secret);
+}
+
+test("R01 the RPC as seen on 21 Dec: the ledger read again and the shop's record held apart as a dated snapshot; the release needs the CLI", async () => {
+  const live = liveCase();
+  // getHealth's window agrees with its first and latest ledger that day: 120960 ledgers, both ends counted.
+  assert.equal(SEEN.latestLedger - SEEN.oldestLedger + 1, SEEN.ledgerRetentionWindow);
+  const { made } = await checkLive(live, retained(live.replay, SEEN.oldestLedger, SEEN.latestLedger), async () => live.replay);
+  assert.deepEqual(made.verdicts, { ledger: "VERIFIED", merchant: "VERIFIED", deployment: "PARTIAL" });
+  assert.deepEqual(linesOf(made), WHOLE);
+  // The read reached back to the invoice's opening, so the recording was not asked for.
+  assert.deepEqual(made.reading, { rpc: [SEEN.oldestLedger + MARGIN, SEEN.latestLedger], archive: { state: "not-needed", ranges: [], recordedAt: null }, gaps: [], fromArchive: [], merchantSnapshotAt: "2026-12-21T05:30:58Z" });
+  assert.deepEqual([holdsOf(made), restsOnRecording(made), settlementNote(made)], [[], false, null]);
+  // The ledger is read again; the merchant's record is a snapshot of the day the proof was made.
+  assert.deepEqual([stampOf(made, "ledger"), stampOf(made, "merchant"), stampOf(made, "deployment")], [{ kind: "reread", at: CHECKED_AT }, { kind: "snapshot", at: "2026-12-21T05:30:58Z" }, null]);
+  const shown = cards(made);
+  assert.ok(shown.includes(fill("proof.reread", { time: at(CHECKED_AT) })) && shown.includes(fill("proof.snapshot", { time: at("2026-12-21T05:30:58Z") })));
+  // The deployment says why it is partial: who built the code is the CLI's to check.
+  assert.deepEqual(reasonsOf(made, "deployment"), [["proof.why.release-unchecked", {}, null]]);
+  assert.deepEqual([reasonsOf(made, "ledger"), reasonsOf(made, "merchant")], [[], []]);
+  // The card keeps the word and its meaning side by side, as the judge page reads them, and adds its reason after.
+  assert.ok(shown.includes(`<b data-v="PARTIAL">${en("proof.verdict.PARTIAL")}</b><small>${en("proof.verdict.PARTIAL.fine")}</small><small class="proof__why" data-reason="proof.why.release-unchecked">`));
+  privateFree(live, made);
+});
+
+test("R02 the opening is older than the RPC serves and the payment is still read: only the opening comes from the recording, and the shop's record stays verified", async () => {
+  const live = liveCase();
+  const oldest = OPENED - MARGIN + 3; // the first ledger read is 6360050: past the opening, before the payment
+  const { made } = await checkLive(live, retained(live.replay, oldest), async () => live.replay);
+  // The payment, the settlement, the payout, the fee and the shop's event were all served by the RPC and say so.
+  // Only the total rests on the recording: it needs every event back to the opening.
+  assert.deepEqual(linesOf(made), { ...WHOLE, total: "pass recorded recorded" });
+  assert.deepEqual(made.verdicts, { ledger: "PARTIAL", merchant: "VERIFIED", deployment: "PARTIAL" });
+  assert.deepEqual([made.ledger.payments.map((one) => one.source), made.ledger.settlement?.source], [["ledger"], "ledger"]);
+  // Which part came from where: the RPC from 6360050 on, the opening's ledger from the recording, joined without a gap.
+  assert.deepEqual(made.reading, { rpc: [oldest + MARGIN, oldest + SEEN.ledgerRetentionWindow - 1], archive: { state: "used", ranges: [[OPENED, 6_361_081]], recordedAt: live.replay.recordedAt }, gaps: [], fromArchive: [OPENED], merchantSnapshotAt: "2026-12-21T05:30:58Z" });
+  assert.deepEqual(reasonsOf(made, "ledger"), [["proof.partial.archive", { from: oldest + MARGIN }, live.replay.recordedAt]]);
+  assert.deepEqual(holdsOf(made), ["ledger-unchecked"]);
+  // The notes are true of each event: nothing under the payment or the settlement says it came from a recording.
+  const page = drawn(made);
+  assert.equal(settlementNote(made), null);
+  assert.ok(!page.includes(en("proof.recorded")));
+  assert.ok(page.includes(fill("proof.partial.archive", { from: oldest + MARGIN, at: at(live.replay.recordedAt) })));
+  assert.ok(restsOnRecording(made));
+
+  // The same boundary with no recording at hand: the total is unchecked, and the reason says what is missing.
+  // Here getHealth still says it keeps 120960 ledgers while its first to latest ledger span 50001: a
+  // boundary worked out from that number would fall 70959 ledgers earlier and reach the opening. The read goes
+  // by `oldestLedger`, ten ledgers clear of it, and by nothing else.
+  const latest = oldest + 50_000;
+  assert.notEqual(latest - SEEN.ledgerRetentionWindow + 1, oldest);
+  const alone = (await checkLive(live, retained(live.replay, oldest, latest))).made;
+  assert.deepEqual(alone.reading.rpc, [oldest + MARGIN, latest]);
+  assert.deepEqual(linesOf(alone), { ...WHOLE, total: "unavailable null before-rpc" });
+  assert.deepEqual([alone.verdicts.ledger, alone.verdicts.merchant, alone.reading.archive?.state], ["PARTIAL", "VERIFIED", "none"]);
+  assert.deepEqual(reasonsOf(alone, "ledger"), [["proof.partial.beforeRpc", { from: oldest + MARGIN }, null]]);
+
+  // The payment's ledger dropped as well, the settlement still served: the transfer comes from the recording, the paid event does not.
+  const later = (await checkLive(live, retained(live.replay, PAID_IN - MARGIN + 1), async () => live.replay)).made;
+  assert.deepEqual(linesOf(later), { ...WHOLE, transfers: "pass recorded recorded", total: "pass recorded recorded" });
+  assert.deepEqual([later.verdicts.merchant, later.ledger.payments.map((one) => one.source), later.ledger.settlement?.source, later.reading.fromArchive], ["VERIFIED", ["recorded"], "ledger", [OPENED, PAID_IN]]);
+  // Said once, under the payment: the settlement was read from the RPC and has no note.
+  assert.deepEqual([drawn(later).split(en("proof.recorded")).length - 1, settlementNote(later)], [1, null]);
+  for (const one of [made, alone, later]) privateFree(live, one);
+});
+
+test("R03 every event only in the recording: joined to the RPC it agrees and is partial throughout; with the frozen copy and a later RPC it has a gap (the reference of fc3075b)", async () => {
+  const live = liveCase();
+  // The RPC begins after the settlement, and the recording reaches on to where it begins.
+  const oldest = 6_361_000;
+  const { made } = await checkLive(live, retained(live.replay, oldest), async () => live.replay);
+  const recorded = "pass recorded recorded";
+  const onRecording = { ...WHOLE, transfers: recorded, total: recorded, payout: recorded, fee: recorded, event: recorded, "event-amounts": recorded, entitlement: recorded };
+  assert.deepEqual(linesOf(made), onRecording);
+  assert.deepEqual(made.verdicts, { ledger: "PARTIAL", merchant: "PARTIAL", deployment: "PARTIAL" });
+  assert.deepEqual([made.reading.fromArchive, made.reading.gaps, holdsOf(made)], [[OPENED, PAID_IN, SETTLED], [], ["ledger-unchecked", "merchant-unchecked"]]);
+  assert.deepEqual(reasonsOf(made, "merchant"), [["proof.partial.merchant", {}, null]]);
+  assert.equal(settlementNote(made), "proof.recorded");
+  // The payment and the settlement both come from the recording: the page says so once, under the settlement.
+  assert.equal(drawn(made).split(en("proof.recorded")).length - 1, 1);
+  // Each card says why: the ledger names the first ledger read and the recording's date, the merchant what it was held against.
+  const shown = cards(made);
+  assert.ok(shown.includes(fill("proof.partial.archive", { from: oldest + MARGIN, at: at(live.replay.recordedAt) })) && shown.includes(en("proof.partial.merchant")));
+
+  // After 28 Dec, with the copy that stopped at 6361081: everything it holds still agrees, and the stretch nobody read is named.
+  const far = 6_481_100;
+  const gapped = (await checkLive(live, retained(live.replay, far), async () => live.replay)).made;
+  assert.deepEqual(linesOf(gapped), { ...onRecording, total: "unavailable null archive-gap" });
+  assert.deepEqual(gapped.verdicts, { ledger: "PARTIAL", merchant: "PARTIAL", deployment: "PARTIAL" });
+  // The counts fc3075b's reference gives for this case: 13 agree, 2 unchecked, none differ, of 15.
+  assert.deepEqual(gapped.coverage, { checks: 15, agree: 13, differ: 0, unchecked: 2 });
+  assert.deepEqual(gapped.reading.gaps, [[6_361_082, far + MARGIN - 1]]);
+  assert.deepEqual(reasonsOf(gapped, "ledger"), [
+    ["proof.partial.archive", { from: far + MARGIN }, live.replay.recordedAt],
+    ["proof.partial.gap", { from: 6_361_082, to: far + MARGIN - 1 }, null],
+  ]);
+  assert.ok(cards(gapped).includes(fill("proof.partial.gap", { from: 6_361_082, to: far + MARGIN - 1 })));
+  // A recording that runs on to the RPC's start closes the gap, and the total agrees again, on the recording.
+  const joined = (await checkLive(live, retained(live.replay, far), async () => ({ ...live.replay, ranges: [[OPENED, far + MARGIN - 1]] }))).made;
+  assert.deepEqual([linesOf(joined).total, joined.reading.gaps], [recorded, []]);
+  for (const one of [made, gapped, joined]) privateFree(live, one);
+  // How the stretches nobody read are found: every part of the span that no range covers, ends included.
+  assert.deepEqual(unreadIn([[1, 5], [10, 12]], 3, 15), [[6, 9], [13, 15]]);
+  assert.deepEqual([unreadIn([], 1, 3), unreadIn([[0, 100]], 3, 15), unreadIn([[1, 5]], 6, 5), unreadIn([[4, 4]], 3, 5)], [[[1, 3]], [], [], [[3, 3], [5, 5]]]);
+});
+
+test("R04 the RPC offline: every layer says it could not be read and offers to read again; the proof shown is still the one asked for", async () => {
+  const live = liveCase();
+  const failing = async (): Promise<never> => {
+    throw new Error("fetch failed");
+  };
+  const evidence = await gather({
+    network: failing,
+    invoice: failing,
+    events: () => loadInvoiceEvents(retained(live.replay, SEEN.oldestLedger, SEEN.latestLedger, true), 1n, async () => live.replay),
+    feeBps: failing,
+    executable: failing,
+  });
+  assert.deepEqual(evidence.events, { read: false, why: "fetch failed" });
+  const made = receiptOf(live.proof, verifyProof(live.proof, evidence, DEPLOYMENT, Date.parse(CHECKED_AT)), CHECKED_AT);
+  assert.deepEqual(made.verdicts, { ledger: "UNAVAILABLE", merchant: "UNAVAILABLE", deployment: "UNAVAILABLE" });
+  assert.deepEqual([made.id, made.vault, made.invoice], [LIVE_ID, live.proof.vault, live.proof.invoice]);
+  assert.deepEqual([made.reading.rpc, made.reading.archive, made.reading.merchantSnapshotAt], [null, null, "2026-12-21T05:30:58Z"]);
+  // Nothing was read again, so the ledger carries no date; the merchant's record is still the snapshot it was.
+  assert.deepEqual([stampOf(made, "ledger"), stampOf(made, "merchant")?.kind], [null, "snapshot"]);
+  // The cards are drawn on the judge page too, whose button is "Read again": their reason names no button.
+  for (const layer of ["ledger", "merchant"] as const) assert.deepEqual(reasonsOf(made, layer), [["proof.partial.unread", {}, null]]);
+  assert.deepEqual(reasonsOf(made, "deployment")[0], ["proof.partial.unread", {}, null]);
+  const shown = cards(made);
+  assert.equal(shown.split(en("proof.partial.unread")).length - 1, 3);
+  for (const lang of ["en", "id"] as const) assert.ok(!(STRINGS[lang]["proof.partial.unread"] as string).includes(STRINGS[lang]["proof.again"] as string), lang);
+  assert.ok(!shown.includes(en("proof.again")) && !shown.includes(en("proof.why.unread")));
+  // The proof page's own lines for each check still point at its Verify again button, which is right there.
+  const page = drawn(made);
+  assert.match(en("proof.why.unread"), /Verify again/);
+  assert.ok(page.includes(`<small class="proof__why">${en("proof.why.unread")}</small>`));
+  assert.ok(!shown.includes('data-stamp="reread"') && shown.includes('data-stamp="snapshot"'));
+  privateFree(live, made);
+});
+
+test("R05 the recording cannot be had, or its loader fails: what the RPC served is kept, and each check left open says the recording is what is missing", async () => {
+  const live = liveCase();
+  // Every event older than the RPC serves, and the service gives nothing: unchecked, and why.
+  const gone = (await checkLive(live, retained(live.replay, 6_361_000), async () => null)).made;
+  const down = "unavailable null archive-unavailable";
+  assert.deepEqual(linesOf(gone), { ...WHOLE, transfers: down, total: down, payout: down, fee: down, event: down, "event-amounts": down, entitlement: "unavailable merchant archive-unavailable" });
+  assert.deepEqual([gone.verdicts.ledger, gone.verdicts.merchant, gone.reading.archive?.state, gone.ledger.settlement], ["PARTIAL", "PARTIAL", "unavailable", null]);
+  assert.deepEqual(reasonsOf(gone, "ledger"), [["proof.partial.archiveDown", { from: 6_361_010 }, null]]);
+  assert.equal(settlementNote(gone), "proof.settlement.down");
+  assert.ok(drawn(gone).includes(en("proof.settlement.down")) && cards(gone).includes(fill("proof.partial.archiveDown", { from: 6_361_010 })));
+
+  // A loader that throws, or gives a recording whose events do not decode, is a recording that could not be had.
+  // The payment and the settlement the RPC served are kept and checked; only the total waits for the opening.
+  const broken: Recording = { ...live.replay, own: live.replay.own.map((one) => ({ ...one, value: "AAAA" })) };
+  for (const archive of [
+    async () => {
+      throw new Error("the service is down");
+    },
+    async () => broken,
+  ]) {
+    const { evidence, made } = await checkLive(live, retained(live.replay, OPENED - MARGIN + 3), archive);
+    assert.ok(evidence.events.read, "the RPC's part was thrown away with the recording");
+    assert.deepEqual(linesOf(made), { ...WHOLE, total: "unavailable null archive-unavailable" });
+    assert.deepEqual([made.verdicts.ledger, made.verdicts.merchant, made.reading.archive, made.ledger.payments.map((one) => one.source)], ["PARTIAL", "VERIFIED", { state: "unavailable", ranges: [], recordedAt: null }, ["ledger"]]);
+    privateFree(live, made);
+  }
+  // A recording of another vault is not used, and the reason is the same: no other order's events stand in.
+  const other = (await checkLive(live, retained(live.replay, 6_361_000), async () => ({ ...live.replay, vault: VAULT }))).made;
+  assert.deepEqual([other.reading.archive?.state, other.reading.fromArchive, linesOf(other).payout], ["unavailable", [], down]);
+});
+
+test("R06 a confirmed difference stays a mismatch while the rest is partial: a payout the vault does not hold across a gap, a shop's event the recording does not show", async () => {
+  const live = liveCase();
+  // Across the gap: the vault now says it paid out one unit more than the recorded paid event released.
+  const off = (await checkLive(live, retained(live.replay, 6_481_100), async () => live.replay, { invoice: { paidOut: live.invoice.paidOut + 1n } })).made;
+  assert.deepEqual([off.verdicts.ledger, linesOf(off).payout, linesOf(off).total], ["MISMATCH", "mismatch recorded null", "unavailable null archive-gap"]);
+  assert.deepEqual([off.checks.find((one) => one.key === "payout")?.expected, off.checks.find((one) => one.key === "payout")?.found], ["20000001", "20000000"]);
+  assert.ok(holdsOf(off).includes("ledger-differs"));
+  // The card shows the mismatch and its meaning, and lists no partial reasons over it: the check that differs says what it is.
+  const shown = cards(off);
+  assert.ok(shown.includes(`<b data-v="MISMATCH">${en("proof.verdict.MISMATCH")}</b><small>${en("proof.verdict.MISMATCH.fine")}</small></dd>`));
+
+  // On the recording: the shop's record names another transaction than the recorded paid event.
+  const event = live.proof.merchant?.event as NonNullable<MerchantRecord["event"]>;
+  const lied = { ...live.proof, merchant: { ...(live.proof.merchant as MerchantRecord), event: { ...event, tx: "ef".repeat(32) } } };
+  const made = (await checkLive(live, retained(live.replay, 6_361_000), async () => live.replay, { proof: lied })).made;
+  assert.deepEqual([made.verdicts.ledger, made.verdicts.merchant, linesOf(made).event, linesOf(made).entitlement], ["PARTIAL", "MISMATCH", "mismatch recorded null", "mismatch merchant null"]);
+  assert.deepEqual(holdsOf(made), ["merchant-differs", "ledger-unchecked"]);
+});
+
+test("R07 every new line is in English and Indonesian with the same blanks, and the page's lede says when part of it is the recording's", () => {
+  const added = [
+    "proof.live.recorded",
+    "proof.snapshot",
+    "proof.reread",
+    "proof.settlement.gap",
+    "proof.settlement.down",
+    "proof.why.before-rpc",
+    "proof.why.archive-unavailable",
+    "proof.why.archive-gap",
+    "proof.why.recorded",
+    "proof.partial.archive",
+    "proof.partial.recorded",
+    "proof.partial.merchant",
+    "proof.partial.gap",
+    "proof.partial.beforeRpc",
+    "proof.partial.archiveDown",
+    "proof.partial.archiveShort",
+    "proof.partial.unread",
+    "proof.why.archive-short",
+    "proof.settlement.short",
+  ];
+  const blanks = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map(([, name]) => name).sort();
+  for (const key of added) {
+    const [english, indonesian] = [STRINGS.en[key] as string, STRINGS.id[key] as string];
+    assert.ok(english?.length > 0 && indonesian?.length > 0 && english !== indonesian, key);
+    assert.deepEqual(blanks(indonesian), blanks(english), key);
+  }
+  // The ledger card's chip is drawn a few lines above the judge page's "Read again" button: it must not read as that button.
+  for (const lang of ["en", "id"] as const) {
+    const chip = (STRINGS[lang]["proof.reread"] as string).replace("{time}", "").toLowerCase();
+    assert.ok(!chip.includes((STRINGS[lang]["judge.live.again"] as string).toLowerCase()), `${lang}: the chip reads like the judge page's button`);
+  }
+  // The label of a check that rests on the recording is the service's, not the recovery lab's replay.
+  assert.deepEqual([STRINGS.en["proof.src.recorded"], STRINGS.id["proof.src.recorded"]], ["Service recording", "Rekaman layanan"]);
+  assert.doesNotMatch(`${STRINGS.en["proof.src.recorded"]} ${STRINGS.id["proof.src.recorded"]}`, /replay|putar ulang/i);
+  // No line promises when the RPC will drop anything: dates and durations stay in the operator's guide.
+  for (const lang of ["en", "id"] as const) for (const key of added) assert.doesNotMatch(STRINGS[lang][key] as string, /\b(day|days|week|hari|minggu|Dec|Des|2026)\b/i, key);
+  const shell = readFileSync("web/components/proof.tsx", "utf8");
+  assert.match(shell, /const recorded = receipt !== null && restsOnRecording\(receipt\);/);
+  assert.match(shell, /recorded \? "proof\.live\.recorded" : "proof\.live"/);
+  // The page's sources name the service's recording beside testnet, once a receipt rests on it.
+  assert.match(shell, /\{recorded \? <span className="lab__tag">\{t\("proof\.src\.recorded"\)\}<\/span> : null\}/);
+  // `npm run proof:publish -- --check` reads the RPC alone: the address of the service is cleared before the module that
+  // reads it (`web/lib/config.ts`, through `proof-read.ts`) is loaded, and nothing the command imports up front loads it.
+  const script = readFileSync("scripts/proof.ts", "utf8");
+  const cleared = script.indexOf("delete process.env.NEXT_PUBLIC_WAYBILL_API;");
+  const loaded = script.indexOf('await import(String("../web/lib/proof-read.ts"))');
+  assert.ok(cleared > 0 && loaded > cleared, "the service's address is cleared after the page's reads are loaded");
+  for (const early of reachable("scripts/proof.ts")) assert.ok(!["web/lib/config.ts", "web/lib/proof-read.ts"].includes(early), `the command loads ${early} before it clears the address`);
+});
+
+test("R08 the recording was used and still lacks an event a check needs: the card says so, and nothing on the page says no recording reaches back", async () => {
+  const live = liveCase();
+  const recorded = "pass recorded recorded";
+  const short = "unavailable null archive-short";
+  /** A page that rests on the recording never also says that no recording reaches back to the events. */
+  const consistent = (made: PublicReceipt) => {
+    assert.equal(made.reading.archive?.state, "used");
+    const page = drawn(made);
+    for (const key of ["proof.why.before-rpc", "proof.partial.beforeRpc", "proof.settlement.old"]) assert.ok(!page.includes(en(key)), key);
+    assert.ok(!page.includes("no recording reaches back"));
+  };
+
+  // The opening and the payment dropped, the settlement still served; the recording holds the opening but not the transfer.
+  const oldest = PAID_IN - MARGIN + 1; // the first ledger read is 6360052
+  const noTransfer = (await checkLive(live, retained(live.replay, oldest), async () => ({ ...live.replay, transfers: [] }))).made;
+  assert.deepEqual(linesOf(noTransfer), { ...WHOLE, transfers: short, total: recorded });
+  assert.deepEqual([noTransfer.verdicts.ledger, noTransfer.verdicts.merchant, noTransfer.reading.fromArchive, noTransfer.reading.gaps], ["PARTIAL", "VERIFIED", [OPENED], []]);
+  assert.deepEqual(reasonsOf(noTransfer, "ledger"), [
+    ["proof.partial.archiveShort", {}, null],
+    ["proof.partial.archive", { from: oldest + MARGIN }, live.replay.recordedAt],
+  ]);
+  assert.ok(cards(noTransfer).includes(en("proof.partial.archiveShort")) && drawn(noTransfer).includes(en("proof.why.archive-short")));
+  consistent(noTransfer);
+
+  // The recording starts after the opening, and the RPC serves nothing of the invoice: everything else agrees on the recording.
+  const late: Recording = { ...live.replay, ranges: [[OPENED + 3, 6_361_081]], own: live.replay.own.filter((one) => one.ledger >= OPENED + 3) };
+  const opened = (await checkLive(live, retained(live.replay, 6_361_000), async () => late)).made;
+  assert.deepEqual(linesOf(opened), { ...WHOLE, transfers: recorded, total: short, payout: recorded, fee: recorded, event: recorded, "event-amounts": recorded, entitlement: recorded });
+  assert.deepEqual([opened.verdicts.ledger, opened.verdicts.merchant, opened.reading.fromArchive, opened.reading.gaps, settlementNote(opened)], ["PARTIAL", "PARTIAL", [PAID_IN, SETTLED], [], "proof.recorded"]);
+  assert.deepEqual(reasonsOf(opened, "ledger"), [
+    ["proof.partial.archive", { from: 6_361_010 }, live.replay.recordedAt],
+    ["proof.partial.archiveShort", {}, null],
+  ]);
+  consistent(opened);
+
+  // A recording that runs on to the RPC and still lacks the paid event: no settlement is shown, and its note says the recording does not hold it.
+  const paid = recordedEvents(live.replay).own.find((one) => one.topics[0] === "invoice_paid" && one.topics[1] === BigInt(live.proof.invoice));
+  assert.ok(paid !== undefined);
+  const unpaid: Recording = { ...live.replay, own: live.replay.own.filter((one) => one.id !== paid.id) };
+  const lacking = (await checkLive(live, retained(live.replay, 6_361_000), async () => unpaid)).made;
+  assert.deepEqual(linesOf(lacking), { ...WHOLE, transfers: recorded, total: recorded, payout: short, fee: short, event: short, "event-amounts": short, entitlement: "unavailable merchant archive-short" });
+  assert.deepEqual([lacking.ledger.settlement, settlementNote(lacking), reasonsOf(lacking, "merchant")], [null, "proof.settlement.short", [["proof.partial.archiveShort", {}, null]]]);
+  assert.ok(drawn(lacking).includes(en("proof.settlement.short")));
+  consistent(lacking);
+  for (const one of [noTransfer, opened, lacking]) privateFree(live, one);
 });

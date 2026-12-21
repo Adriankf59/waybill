@@ -77,8 +77,10 @@ stellar contract info meta --wasm invoice_vault.wasm   # shows source_repo
 ```
 
 `gh attestation verify` checks the signature and who signed. Run this way it
-needs `gh auth login`; `npm run verify:deployment` hands `gh` the bundle
-itself and needs no sign-in.
+needs `gh auth login`. `npm run verify:deployment` hands `gh` the bundle it
+read from GitHub's public API, so gh does not fetch it; if gh asks to be
+signed in all the same, the signature layer is BLOCKED and the report says
+so (see [the GitHub CLI](#the-github-cli) below).
 
 ## 4. Upload it to testnet (you)
 
@@ -182,11 +184,11 @@ npm run verify:deployment               # reads testnet and GitHub
 npm run verify:deployment -- --strict   # ends with an error unless every layer passes
 ```
 
-No key, no sign-in. The signature layer needs the
-[GitHub CLI](https://cli.github.com) installed; without it that layer is
-BLOCKED and `--strict` fails. Another RPC is named with `--rpc <url>`,
-another manifest with `--manifest <file>`, and `--json` prints the result
-for a program.
+No key. The signature layer needs the
+[GitHub CLI](https://cli.github.com); [below](#the-github-cli) is what it
+must be able to do. Another RPC is named with `--rpc <url>`, another
+manifest with `--manifest <file>`, and `--json` prints the result for a
+program.
 
 With no network at all, the same checker can be tried on made-up evidence:
 
@@ -219,6 +221,31 @@ be checked.
 
 A contract on a build marked `unattested` gets its `ledger` line and
 nothing more. The report counts it as not covered.
+
+### The GitHub CLI
+
+The signature layer runs `gh attestation verify` with `--repo`, `--bundle`,
+`--signer-workflow`, `--deny-self-hosted-runners` and `--format json`.
+gh ends with 1 for a command or flag it does not know, a network it cannot
+reach and a signature it rejects alike, so before it hands gh any evidence
+the command runs `gh --version` and `gh attestation verify --help`, and
+goes on only if the help lists all five flags. gh 2.87.0 is the version
+this has ended `VERIFIED on testnet` with (21 Dec 2026); no minimum version
+has been worked out, and an older gh such as 2.46.0, which has no
+`attestation` command, is reported as such.
+
+| What gh did | `signature` | Result | Exit, plain / `--strict` |
+|---|---|---|---|
+| Not installed, could not be started, has no `attestation verify`, or does not list one of the five flags | BLOCKED | NOT VERIFIED | 0 / 1 |
+| Asked to be signed in, could not read the bundle it was handed, could not reach GitHub or Sigstore, was stopped after 120 seconds, ended with an error code and printed no reason, or printed a result the checker cannot read | BLOCKED | NOT VERIFIED | 0 / 1 |
+| Refused the evidence and said why, in whatever words | FAIL | MISMATCH | 1 / 1 |
+| Accepted a signature by another repository, workflow or runner | FAIL | MISMATCH | 1 / 1 |
+| Accepted the release workflow's signature, made on a GitHub-hosted runner | PASS | VERIFIED when every other layer passes | 0 / 0 |
+
+A BLOCKED signature layer is followed in the report by a line that starts
+`How to check the signature layer:` and says what to install, upgrade or
+fix; with `--json` the same text is the layer's `fix`. Any FAIL makes the
+result MISMATCH, whatever other layers could not be read.
 
 ## Going back
 

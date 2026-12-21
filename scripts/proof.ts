@@ -25,10 +25,12 @@
  *
  *   npm run proof:publish -- --check <proof id> [--out <list>]
  *       The check the proof page makes, from the command line: reads the
- *       proof's ledger side from Stellar testnet, read-only (a simulated
- *       proof reads its fixture and no network), prints the three verdicts
- *       and every check, and exits 0 only when nothing holds the proof back
- *       from being published (`holdsOf`). Writes nothing.
+ *       proof's ledger side from Stellar testnet's RPC, read-only (a
+ *       simulated proof reads its fixture and no network), prints the three
+ *       verdicts, where each side was read and every check, and exits 0 only
+ *       when nothing holds the proof back from being published (`holdsOf`).
+ *       It reads the RPC alone, never the service's recording, so a proof
+ *       whose events the RPC has dropped exits 1. Writes nothing.
  *
  *   npm run proof:publish -- --take <proof id> --from <list> [--out <list>]
  *       One proof out of another list, such as a candidate prepared where
@@ -138,6 +140,31 @@ const HOLDS = {
   "merchant-unchecked": "the shop's record could not be held against the vault's own paid event",
 } as const;
 
+const ARCHIVE = {
+  "not-needed": "not needed: the RPC reaches back to the invoice's creation",
+  used: "used for the ledgers the RPC no longer serves",
+  "no-cover": "read, and it holds nothing about this invoice older than the RPC serves",
+  unavailable: "needed, and not read: this command reads the RPC alone",
+  none: "needed, and none was offered",
+} as const;
+
+/** Where a receipt says each side was read from, as lines for the terminal: ledger numbers and times only. */
+function readingLines(receipt: PublicReceipt): string[] {
+  const { rpc, archive, gaps, fromArchive, merchantSnapshotAt } = receipt.reading;
+  const lines: string[] = [];
+  if (receipt.basis === "fixture") lines.push("Ledger: the proof's own fixture; no network was read.");
+  else if (rpc === null) lines.push(`Ledger: the invoice's events could not be read from testnet's RPC at ${receipt.checkedAt}.`);
+  else lines.push(`Ledger: read again from testnet's RPC at ${receipt.checkedAt}, ledgers ${rpc[0]}–${rpc[1]}.`);
+  if (archive !== null) {
+    const held = archive.ranges.length === 0 ? "" : ` (it holds ledgers ${archive.ranges.map(([from, to]) => `${from}–${to}`).join(", ")}, last added ${archive.recordedAt ?? "at an unknown time"})`;
+    lines.push(`Recording: ${ARCHIVE[archive.state]}${held}.`);
+  }
+  if (fromArchive.length > 0) lines.push(`From the recording: the events of ledgers ${fromArchive.join(", ")}.`);
+  for (const [from, to] of gaps) lines.push(`Read by nobody: ledgers ${from}–${to}.`);
+  if (merchantSnapshotAt !== null) lines.push(`Merchant record: a snapshot made ${merchantSnapshotAt}, not read again.`);
+  return lines;
+}
+
 const file = values.out;
 const site = resolve(file) === resolve(SITE);
 const published = existsSync(file) ? listIn(file) : emptyProofs();
@@ -149,11 +176,18 @@ if (values.check !== undefined) {
   // The page's own reads and check, the same function the proof page calls. They only read; nothing is
   // sent or signed. Its module bundles the site's list and manifest as JSON, which the command's own
   // type check does not load, so it is imported by name at run time.
+  // The page also asks the service for its recording of what the RPC no longer serves, at the address
+  // in NEXT_PUBLIC_WAYBILL_API or else its own origin. A command has no origin, so with that unset the
+  // request fails before it leaves and no recording is used. It is cleared here, before the module that
+  // reads it is loaded, so a value left in the shell cannot make this check rest on a recording.
+  delete process.env.NEXT_PUBLIC_WAYBILL_API;
   const { checkProof } = (await import(String("../web/lib/proof-read.ts"))) as { checkProof: (proof: OrderProof) => Promise<PublicReceipt> };
   const receipt = await checkProof(proof);
   const where = proof.basis === "fixture" ? "its own fixture, no network" : proof.network;
   console.log(`Proof ${proof.id}: invoice ${proof.invoice} of ${proof.vault}, checked against ${where} at ${receipt.checkedAt}.`);
   for (const layer of ["ledger", "merchant", "deployment"] as const) console.log(`  ${layer.padEnd(11)} ${receipt.verdicts[layer]}`);
+  for (const line of readingLines(receipt)) console.log(`  ${line}`);
+  if (proof.basis !== "fixture") console.log("  This command reads testnet's RPC alone. The site also asks the service for its recording of the ledgers the RPC has dropped.");
   for (const check of receipt.checks) {
     const differs = check.expected === null && check.found === null ? "" : `: claimed ${check.expected ?? "nothing"}, read ${check.found ?? "nothing"}`;
     console.log(`    ${check.layer.padEnd(11)} ${check.key.padEnd(14)} ${check.status.padEnd(12)}${check.source ?? ""}${check.why === null ? "" : ` (${check.why})`}${differs}`);

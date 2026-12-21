@@ -17,9 +17,9 @@ import { Buffer } from "buffer";
 
 import { audit } from "../../packages/reconciler/src/verify.ts";
 import { judge, type Deployment, type Reading } from "../../packages/release/src/deployment.ts";
-import { comparePositions, ledgerOf, parseSettlement, positionKey, type Invoice, type RawEvent, type Settlement, type Transfer } from "../../packages/sdk/src/index.ts";
+import { comparePositions, ledgerOf, parseSettlement, positionKey, type Invoice, type LedgerRange, type RawEvent, type Settlement, type Transfer } from "../../packages/sdk/src/index.ts";
 import { FIXTURE_NETWORK, parseProofs, PROOF_ID, type Basis, type MerchantRecord, type OrderProof, type Proofs } from "../../packages/shop/src/proof.ts";
-import { paidRecord, toView, type InvoiceEvents, type ViewStatus } from "./data.ts";
+import { paidRecord, toView, type ArchiveState, type InvoiceEvents, type ViewStatus } from "./data.ts";
 import { modelOf, type Mark, type OrderModel, type StepKey } from "./order.ts";
 
 export type { Basis, MerchantRecord, OrderProof, Proofs };
@@ -177,7 +177,16 @@ export type CheckKey =
   | "dep-code"
   | "dep-release";
 
-/** Why a check could not be made, or what kind of difference it found. */
+/** Why a check could not be made, what kind of difference it found, or, of a pass, that it rests on the recording.
+ *
+ * Four say where events went that a check needed: older than testnet's RPC
+ * serves with no recording that reaches them (`before-rpc`), a recording that
+ * could not be had (`archive-unavailable`), ledgers between the recording and
+ * the RPC that nobody read (`archive-gap`), or a recording that was read and
+ * used and still does not hold them (`archive-short`). `no-events` is said
+ * when the read does not tell which. `recorded` is given to a pass that rests
+ * on the service's recording, so the receipt says why its layer is partial.
+ */
 export type Why =
   | "unread"
   | "other-network"
@@ -189,6 +198,11 @@ export type Why =
   | "not-listed"
   | "unattested"
   | "release-unchecked"
+  | "before-rpc"
+  | "archive-unavailable"
+  | "archive-gap"
+  | "archive-short"
+  | "recorded"
   | null;
 
 export interface Check {
@@ -218,6 +232,39 @@ export interface Facts {
   feeBps: number | null;
   /** The code the vault runs, and what the manifest says of it. */
   code: { runs: string | null; build: string | null; kind: "release" | "unattested" | null; tag: string | null; role: string | null };
+  reading: ReadingFacts;
+}
+
+/**
+ * Where the invoice's events were read from. Empty when they were not read,
+ * when the proof is a fixture, and when the read does not say (then only the
+ * checks' sources tell).
+ */
+export interface ReadingFacts {
+  /** The ledgers testnet's RPC was read over. */
+  rpc: LedgerRange | null;
+  /** What came of the service's recording, the ranges it holds and when it was last added to. */
+  archive: { state: ArchiveState; ranges: LedgerRange[]; recordedAt: string | null } | null;
+  /** Ledgers from the invoice's creation to the RPC's first that nobody read. */
+  gaps: LedgerRange[];
+  /** Ledgers whose events came from the recording, oldest first. */
+  fromArchive: number[];
+}
+
+const NO_READING: ReadingFacts = { rpc: null, archive: null, gaps: [], fromArchive: [] };
+
+/** What the receipt says of where the events came from: ledger numbers, a state and a time, nothing else of the read. */
+function readingOf(events: InvoiceEvents | null): ReadingFacts {
+  const reading = events?.reading;
+  if (events === null || reading === undefined) return NO_READING;
+  const archived = new Set(reading.archived.events);
+  const ledgers = new Set([...events.own.filter((event) => archived.has(event.id)).map((event) => event.ledger), ...reading.archived.ledgers]);
+  return {
+    rpc: [reading.rpc[0], reading.rpc[1]],
+    archive: { state: reading.archive, ranges: reading.ranges.map(([from, to]): LedgerRange => [from, to]), recordedAt: reading.recordedAt },
+    gaps: reading.gaps.map(([from, to]): LedgerRange => [from, to]),
+    fromArchive: [...ledgers].sort((a, b) => a - b),
+  };
 }
 
 export interface Report {
@@ -237,7 +284,9 @@ const text = (value: bigint | number | string | null | undefined) => (value === 
 export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deployment: Deployment | null, now = Date.now()): Report {
   const checks: Check[] = [];
   const add = (layer: Layer, key: CheckKey, status: CheckStatus, source: Source | null, more: Partial<Pick<Check, "why" | "expected" | "found">> = {}) => {
-    checks.push({ layer, key, status, source, why: more.why ?? null, expected: more.expected ?? null, found: more.found ?? null });
+    // A pass that rests on the recording says so, so the receipt tells why its layer is no more than partial.
+    const why = more.why ?? (status === "pass" && source === "recorded" ? "recorded" : null);
+    checks.push({ layer, key, status, source, why, expected: more.expected ?? null, found: more.found ?? null });
     return status === "pass";
   };
   const fixture = evidence.basis === "fixture";
@@ -256,7 +305,21 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
   const away: Why = evidence.network.read ? "other-network" : "unread";
   const invoice = onNetwork && evidence.invoice.read ? evidence.invoice.value : null;
   const events = onNetwork && evidence.events.read ? evidence.events.value : null;
-  const eventSource: Source = fixture ? "fixture" : events?.recorded ? "recorded" : "ledger";
+  // A check rests on the recording only if the events it reads, or the transfers they point at, came from
+  // it. A read that does not say which (a fixture, an older caller) is taken whole: recorded if any of it was.
+  const reading = events?.reading;
+  const archivedEvents = new Set(reading?.archived.events ?? []);
+  const archivedLedgers = new Set(reading?.archived.ledgers ?? []);
+  const sourceOf = (ids: string[], ledgers: number[] = []): Source =>
+    fixture
+      ? "fixture"
+      : reading === undefined
+        ? events?.recorded
+          ? "recorded"
+          : "ledger"
+        : ids.some((one) => archivedEvents.has(one)) || ledgers.some((one) => archivedLedgers.has(one))
+          ? "recorded"
+          : "ledger";
 
   if (!onNetwork) add("ledger", "invoice", "unavailable", null, { why: away });
   else if (!evidence.invoice.read) add("ledger", "invoice", "unavailable", null, { why: "unread" });
@@ -267,18 +330,47 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
   else if (invoice.asset !== proof.asset) add("ledger", "asset", "mismatch", ledgerSource, { expected: proof.asset, found: invoice.asset });
   else add("ledger", "asset", "pass", ledgerSource);
 
-  const settlements: Settlement[] =
-    events === null ? [] : events.own.map(parseSettlement).filter((one): one is Settlement => one !== null && one.invoiceId === id);
+  // Each counted payment, with the event that counted it, so each can say where it was read.
+  const settled: { event: RawEvent; one: Settlement }[] =
+    events === null
+      ? []
+      : events.own.flatMap((event) => {
+          const one = parseSettlement(event);
+          return one !== null && one.invoiceId === id ? [{ event, one }] : [];
+        });
+  const settlements = settled.map(({ one }) => one);
   const record = events === null ? null : paidRecord(id, events.own, events.transfers);
+  const paidEvent = events?.own.find((one) => one.topics[0] === "invoice_paid" && one.topics[1] === id);
+  // The payments rest on their settlements and the transfers those point at; the total on every event about
+  // the invoice back to its creation; the payout, the fee and the shop's event on the paid event alone.
+  const paymentsSource = sourceOf(
+    settled.map(({ event }) => event.id),
+    settlements.map((one) => ledgerOf(one.reported)),
+  );
+  const totalSource = sourceOf(events?.own.filter((event) => event.topics[1] === id).map((event) => event.id) ?? []);
+  const paidSource = sourceOf(paidEvent === undefined ? [] : [paidEvent.id]);
   // Why a check of the invoice's events cannot be made: the network, a read that failed, a vault with no
-  // such invoice (read, and confirmed absent), or events older than anything that serves them.
+  // such invoice (read, and confirmed absent), or events older than anything that serves them. Of the
+  // last, the read says which: a stretch nobody read, a recording that could not be had, one that was
+  // used and still lacks them, or none that reaches back. A read whose first look reached the creation
+  // lost a ledger only between two reads.
+  const gone: Why =
+    reading === undefined || reading.archive === "not-needed"
+      ? "no-events"
+      : reading.gaps.length > 0
+        ? "archive-gap"
+        : reading.archive === "unavailable"
+          ? "archive-unavailable"
+          : reading.archive === "used"
+            ? "archive-short"
+            : "before-rpc";
   const absent = onNetwork && evidence.invoice.read && invoice === null;
-  const missing: Why = !onNetwork ? away : !evidence.invoice.read ? "unread" : absent ? "no-invoice" : !evidence.events.read ? "unread" : "no-events";
+  const missing: Why = !onNetwork ? away : !evidence.invoice.read ? "unread" : absent ? "no-invoice" : !evidence.events.read ? "unread" : gone;
   const isPaid = invoice?.status === "Paid";
 
   // Every counted payment has to point at a transfer that was addressed to this invoice, in its asset, for that amount.
   if (invoice === null || events === null) add("ledger", "transfers", "unavailable", null, { why: missing });
-  else if (settlements.length === 0) add("ledger", "transfers", "unavailable", null, { why: invoice.received > 0n ? "no-events" : "not-paid" });
+  else if (settlements.length === 0) add("ledger", "transfers", "unavailable", null, { why: invoice.received > 0n ? gone : "not-paid" });
   else {
     const findings = audit({
       transfers: events.transfers,
@@ -293,17 +385,17 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
     });
     const wrong = findings.find((finding) => finding.level === "mismatch");
     const unchecked = findings.some((finding) => finding.level === "note" && finding.message.includes("was not checked."));
-    if (wrong !== undefined) add("ledger", "transfers", "mismatch", eventSource, { found: wrong.message });
-    else if (unchecked) add("ledger", "transfers", "unavailable", null, { why: "no-events" });
-    else add("ledger", "transfers", "pass", eventSource);
+    if (wrong !== undefined) add("ledger", "transfers", "mismatch", paymentsSource, { found: wrong.message });
+    else if (unchecked) add("ledger", "transfers", "unavailable", null, { why: gone });
+    else add("ledger", "transfers", "pass", paymentsSource);
   }
 
   // What the vault says it received is what its counted payments add up to. Whole numbers, never rounded.
   const counted = settlements.reduce((sum, one) => sum + one.amount, 0n);
   if (invoice === null || events === null) add("ledger", "total", "unavailable", null, { why: missing });
-  else if (!events.complete) add("ledger", "total", "unavailable", null, { why: "no-events" });
-  else if (counted !== invoice.received) add("ledger", "total", "mismatch", eventSource, { expected: text(invoice.received), found: text(counted) });
-  else add("ledger", "total", "pass", eventSource);
+  else if (!events.complete) add("ledger", "total", "unavailable", null, { why: gone });
+  else if (counted !== invoice.received) add("ledger", "total", "mismatch", totalSource, { expected: text(invoice.received), found: text(counted) });
+  else add("ledger", "total", "pass", totalSource);
 
   if (invoice === null) add("ledger", "paid", "unavailable", null, { why: onNetwork ? (evidence.invoice.read ? "no-invoice" : "unread") : away });
   else if (!isPaid) add("ledger", "paid", "unavailable", ledgerSource, { why: "not-paid" });
@@ -312,16 +404,16 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
   // What the vault's paid event says went out is what the invoice says was paid out, and the fee is the vault's own rate of it.
   if (invoice === null || !isPaid) add("ledger", "payout", "unavailable", null, { why: invoice === null ? missing : "not-paid" });
   else if (record === null) add("ledger", "payout", "unavailable", null, { why: missing });
-  else if (record.net + record.fee !== invoice.paidOut) add("ledger", "payout", "mismatch", eventSource, { expected: text(invoice.paidOut), found: text(record.net + record.fee) });
-  else add("ledger", "payout", "pass", eventSource);
+  else if (record.net + record.fee !== invoice.paidOut) add("ledger", "payout", "mismatch", paidSource, { expected: text(invoice.paidOut), found: text(record.net + record.fee) });
+  else add("ledger", "payout", "pass", paidSource);
 
   const feeBps = onNetwork && evidence.feeBps.read ? evidence.feeBps.value : null;
   if (invoice === null || !isPaid) add("ledger", "fee", "unavailable", null, { why: invoice === null ? missing : "not-paid" });
   else if (record === null || feeBps === null) add("ledger", "fee", "unavailable", null, { why: record === null ? missing : "unread" });
   else {
     const due = (invoice.paidOut * BigInt(feeBps)) / 10_000n;
-    if (record.fee !== due) add("ledger", "fee", "mismatch", eventSource, { expected: text(due), found: text(record.fee) });
-    else add("ledger", "fee", "pass", eventSource);
+    if (record.fee !== due) add("ledger", "fee", "mismatch", paidSource, { expected: text(due), found: text(record.fee) });
+    else add("ledger", "fee", "pass", paidSource);
   }
 
   // --- the merchant's record ------------------------------------------------
@@ -338,11 +430,10 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
       });
     } else add("merchant", "order-amount", "pass", "merchant");
 
-    // The vault's paid event is what the shop's record is held against. When any of the invoice's
-    // events were read from a recording (the read does not say which), what agrees with that event
-    // may rest on the recording, and the layer says so, as the ledger's does.
-    const against: Source = events?.recorded ? "recorded" : "merchant";
-    const paidEvent = events?.own.find((one) => one.topics[0] === "invoice_paid" && one.topics[1] === id);
+    // The vault's paid event is what the shop's record is held against. When that event was read from
+    // the recording, what agrees with it rests on the recording, and the layer says so, as the ledger's
+    // does. The invoice's creation or a payment from the recording does not touch it.
+    const against: Source = paidSource === "recorded" ? "recorded" : "merchant";
 
     // The event the shop acknowledged has to be the vault's own paid event for this invoice: the same
     // transaction, the same event in the same ledger, the same moment. A fixture keeps no event id of
@@ -411,19 +502,21 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
   const view = invoice === null ? null : toView(proof.vault, id, invoice, null, now);
   const facts: Facts = {
     invoice: invoice === null || view === null ? null : { status: view.status, asked: invoice.amount, received: invoice.received, refunded: invoice.refunded, paidOut: invoice.paidOut, source: ledgerSource },
-    payments: [...settlements]
-      .sort((a, b) => comparePositions(a.reported, b.reported))
-      .map((one) => {
+    payments: [...settled]
+      .sort((a, b) => comparePositions(a.one.reported, b.one.reported))
+      .map(({ event, one }) => {
         // The transaction of a payment is the transfer's own, when the transfer was read.
         const transfer = events?.transfers.find((sent) => positionKey(sent.position) === positionKey(one.reported));
-        return { amount: one.amount, ledger: ledgerOf(one.reported), tx: transfer === undefined || transfer.txHash === "" ? null : transfer.txHash, source: eventSource };
+        const ledger = ledgerOf(one.reported);
+        return { amount: one.amount, ledger, tx: transfer === undefined || transfer.txHash === "" ? null : transfer.txHash, source: sourceOf([event.id], [ledger]) };
       }),
     settlement:
       record === null
         ? null
-        : { tx: record.settleTx === "" ? null : record.settleTx, paidAt: Number.isFinite(record.paidAt) ? new Date(record.paidAt).toISOString() : null, net: record.net, fee: record.fee, payout: record.payout, source: eventSource },
+        : { tx: record.settleTx === "" ? null : record.settleTx, paidAt: Number.isFinite(record.paidAt) ? new Date(record.paidAt).toISOString() : null, net: record.net, fee: record.fee, payout: record.payout, source: paidSource },
     feeBps,
     code,
+    reading: fixture ? NO_READING : readingOf(events),
   };
 
   const of = (layer: Layer) => checks.filter((check) => check.layer === layer);
@@ -456,8 +549,13 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
 
 /* ------------------------------------------------------- the public receipt */
 
-/** Version 2 added the order's steps, and says MATCH where a fixture agrees instead of VERIFIED. */
-export const RECEIPT_SCHEMA = "waybill-public-receipt/2";
+/**
+ * Version 2 added the order's steps, and says MATCH where a fixture agrees instead of VERIFIED.
+ * Version 3 adds `reading`: the ledgers testnet's RPC was read over, what came of the service's
+ * recording, the ledgers nobody read and when the merchant's record was copied. Its checks may
+ * also give the reasons `before-rpc`, `archive-unavailable`, `archive-gap`, `archive-short` and `recorded`.
+ */
+export const RECEIPT_SCHEMA = "waybill-public-receipt/3";
 
 /** A layer's verdict as the receipt says it: a fixture that agrees is a match, never verified. */
 export type ReceiptVerdict = Verdict | "MATCH";
@@ -496,6 +594,20 @@ export interface PublicReceipt {
   timeline: { key: StepKey; mark: Mark }[] | null;
   checks: Check[];
   coverage: { checks: number; agree: number; differ: number; unchecked: number };
+  /**
+   * How old each side is. The ledger's side was read again for this receipt:
+   * from testnet's RPC over `rpc`, and from the service's recording for what
+   * the RPC no longer serves (`archive`, `fromArchive`), with `gaps` read by
+   * nobody. The merchant's record is a snapshot, copied when the proof was
+   * published and never read again.
+   */
+  reading: {
+    rpc: LedgerRange | null;
+    archive: { state: ArchiveState; ranges: LedgerRange[]; recordedAt: string | null } | null;
+    gaps: LedgerRange[];
+    fromArchive: number[];
+    merchantSnapshotAt: string | null;
+  };
 }
 
 export function receiptOf(proof: OrderProof, report: Report, checkedAt: string): PublicReceipt {
@@ -582,7 +694,106 @@ export function receiptOf(proof: OrderProof, report: Report, checkedAt: string):
       differ: report.checks.filter((check) => check.status === "mismatch").length,
       unchecked: report.checks.filter((check) => check.status === "unavailable").length,
     },
+    reading: {
+      rpc: facts.reading.rpc === null ? null : [facts.reading.rpc[0], facts.reading.rpc[1]],
+      archive:
+        facts.reading.archive === null
+          ? null
+          : {
+              state: facts.reading.archive.state,
+              ranges: facts.reading.archive.ranges.map(([from, to]): LedgerRange => [from, to]),
+              recordedAt: facts.reading.archive.recordedAt,
+            },
+      gaps: facts.reading.gaps.map(([from, to]): LedgerRange => [from, to]),
+      fromArchive: [...facts.reading.fromArchive],
+      merchantSnapshotAt: merchant === null ? null : merchant.recordedAt,
+    },
   };
+}
+
+/* ------------------------------------------------------ why, and how old */
+
+/** A line that says why a layer is not verified, and what fills it in. */
+export interface LayerReason {
+  /** Its line in `web/lib/strings.ts`. */
+  key: string;
+  /** Ledger numbers it names. */
+  values: Record<string, number>;
+  /** A time it names, as ISO text for the page to write in the reader's language; null when it names none. */
+  at: string | null;
+}
+
+/**
+ * Why a layer is partial or unavailable, read off the receipt alone: one line
+ * per reason, in the order of the checks that give them. A pass that rests on
+ * the recording names the ledger testnet's RPC was read from and when the
+ * recording was last added to; a stretch nobody read is named by its ledgers.
+ * A read that failed is said in words that name no button: the proof page and
+ * the judge page each offer their own way to read again.
+ * A difference is not a reason here: the check that found it says what it is.
+ */
+export function partialReasons(receipt: PublicReceipt, layer: Layer): LayerReason[] {
+  const { rpc, archive, gaps } = receipt.reading;
+  const reasons: LayerReason[] = [];
+  const add = (key: string, values: Record<string, number> = {}, at: string | null = null) => {
+    if (!reasons.some((one) => one.key === key && JSON.stringify(one.values) === JSON.stringify(values))) reasons.push({ key, values, at });
+  };
+  for (const check of receipt.checks) {
+    if (check.layer !== layer || check.status === "mismatch" || check.why === null) continue;
+    if (check.why === "recorded") {
+      if (layer === "merchant") add("proof.partial.merchant");
+      else if (rpc !== null && archive !== null && archive.recordedAt !== null) add("proof.partial.archive", { from: rpc[0] }, archive.recordedAt);
+      else add("proof.partial.recorded");
+    } else if (check.why === "archive-gap" && gaps.length > 0) {
+      for (const [from, to] of gaps) add("proof.partial.gap", { from, to });
+    } else if (check.why === "before-rpc" && rpc !== null) add("proof.partial.beforeRpc", { from: rpc[0] });
+    else if (check.why === "archive-unavailable" && rpc !== null) add("proof.partial.archiveDown", { from: rpc[0] });
+    // Without the RPC's window there is no ledger to name; still no button to send the reader to, on either page.
+    else if (check.why === "archive-unavailable") add("proof.partial.unread");
+    else if (check.why === "archive-short") add("proof.partial.archiveShort");
+    else if (check.why === "unread") add("proof.partial.unread");
+    else add(`proof.why.${check.why}`);
+  }
+  return reasons;
+}
+
+/**
+ * How old a layer's evidence is: the ledger's side was read again when the
+ * receipt was made, the merchant's record is a snapshot of the day the proof
+ * was published. Null for a layer read from nowhere: a fixture's ledger, a
+ * ledger nothing could be read of, and the deployment, which is the ledger's
+ * own read held against the manifest.
+ */
+export function stampOf(receipt: PublicReceipt, layer: Layer): { kind: "reread" | "snapshot"; at: string } | null {
+  if (layer === "merchant") return receipt.reading.merchantSnapshotAt === null ? null : { kind: "snapshot", at: receipt.reading.merchantSnapshotAt };
+  if (layer === "ledger" && receipt.basis !== "fixture" && receipt.verdicts.ledger !== "UNAVAILABLE") return { kind: "reread", at: receipt.checkedAt };
+  return null;
+}
+
+/** Whether anything the receipt shows of the ledger rests on the service's recording rather than on a read of testnet now. */
+export const restsOnRecording = (receipt: PublicReceipt): boolean =>
+  receipt.checks.some((check) => check.source === "recorded") ||
+  receipt.ledger.payments.some((payment) => payment.source === "recorded") ||
+  receipt.ledger.settlement?.source === "recorded";
+
+/**
+ * The line under the settlement, true to where its events came from: from
+ * the recording; or, when a paid invoice's settlement could not be shown,
+ * why not (a read that failed, ledgers nobody read, a recording that could
+ * not be had, a recording that was used and does not hold it, or events
+ * older than anything that serves them). Null when there is nothing to say.
+ */
+export function settlementNote(receipt: PublicReceipt): string | null {
+  const { invoice, settlement } = receipt.ledger;
+  if (settlement !== null) return settlement.source === "recorded" ? "proof.recorded" : null;
+  if (invoice === null) return null;
+  if (invoice.status !== "paid") return "proof.settlement.none";
+  const payout = receipt.checks.find((check) => check.key === "payout");
+  if (payout?.why === "unread") return "proof.why.unread";
+  if (receipt.reading.gaps.length > 0) return "proof.settlement.gap";
+  if (receipt.reading.archive?.state === "unavailable") return "proof.settlement.down";
+  if (receipt.reading.archive?.state === "used") return "proof.settlement.short";
+  return "proof.settlement.old";
 }
 
 /** The receipt as a file: the same object, as text. */

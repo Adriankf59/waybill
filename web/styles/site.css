@@ -450,11 +450,75 @@ h2 .soft {
     transform: none;
   }
 }
-.hero__actions {
+.hero__lede {
+  max-width: 560px;
+  margin-top: 18px;
+  font-size: 17px;
+  line-height: 1.45;
+  letter-spacing: -0.01em;
+  color: var(--body-dark);
+}
+/* A still from the recovery replay's opening: its source on top, then the state and how the replay ends. */
+.hero__state {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 14px;
+  max-width: 640px;
+  margin-top: 18px;
+  padding: 12px 14px;
+  border: 1px solid rgb(255 255 255 / 0.16);
+  border-radius: 6px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--body-dark);
+}
+.hero__src {
+  flex-basis: 100%;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f0c27a;
+}
+.hero__state b {
+  font-weight: 500;
+  color: var(--paper);
+}
+.hero__note {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--soft-dark);
+}
+/* Said to a screen reader between the parts of the still, not shown. */
+.hero__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.hero__actions {
+  margin: 24px 0 26px;
+}
+.hero__actions ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 12px;
-  margin: 28px 0 26px;
+  list-style: none;
+}
+.hero__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--paper);
+}
+.hero__link:hover {
+  color: var(--body-dark);
 }
 .hero__foot {
   position: relative;
@@ -1796,19 +1860,41 @@ main {
     align-items: flex-start;
     gap: 14px;
   }
-  .hero__tags span:nth-child(n + 3),
+  /* The first screen holds the buyer's problem and the replay's opening now, so the
+     floating invoice tags (decoration only) would sit on the headline: none on a narrow screen. */
+  .hero__tags span,
   .hero__xy {
     display: none;
   }
-  /* Keep the two remaining tags in the band between the nav and the headline. */
-  .hero__tags span:nth-child(1) {
-    top: 12%;
+  /* The first screen holds more now: on a phone the hero grows with what it says rather than cut its top
+     under the bar, so it no longer stays put under the sheet. */
+  .hero {
+    position: relative;
+    height: auto;
+    min-height: 100svh;
+    padding-top: 96px;
   }
-  .hero__tags span:nth-child(2) {
-    top: 18%;
-  }
+  .hero__actions li:not(:last-child),
   .hero__actions .btn {
     flex: 1 1 100%;
+  }
+  .hero__actions .btn {
+    width: 100%;
+  }
+  .hero__actions {
+    margin-top: 20px;
+  }
+  .hero__lede {
+    margin-top: 14px;
+    font-size: 16px;
+  }
+  .hero__state {
+    margin-top: 14px;
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+  .hero__link {
+    margin-left: 0;
   }
   .footer__mark {
     margin-top: 48px;

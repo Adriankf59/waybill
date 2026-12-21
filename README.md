@@ -194,8 +194,8 @@ What it does with a webhook, and why a repeat cannot ship twice:
   one; the error names the `.bak` beside it.
 
 `npm run demo:recovery` replays an outage on one machine, with a vault made
-of fixtures and a clock moved by hand: the receiver answers 503 twice, both
-processes restart in between, the third try gets through, the same request
+of fixtures and a clock moved by hand: the receiver answers 503 twice, shop
+and sender are both restarted in between, the third try gets through, the same request
 arrives three times more, and the order ends with one right to its file. It
 is labelled a simulation, because its ledger is one; the delivery engine and
 the shop's server in it are the real ones.
@@ -209,7 +209,13 @@ used ([`packages/shop/src/recorded.ts`](packages/shop/src/recorded.ts)):
 the transfer to the invoice's address (ledger 6360051), the settlement that
 points at it and the paid event in the same transaction (ledger 6360053),
 all in one stretch of ledgers the recording read in full, and the same paid
-event as the published proof of that order. Testnet's part is the invoice's
+event as the published proof of that order. That is a check of the copy
+against itself and against the proof's paid event. It reads no network, so
+it cannot tell a true copy from a consistent forgery: nothing offline says
+where the transfer's or the opening's transaction hash came from. The copy
+replayed here is named by its SHA-256, which a test pins; what proves it is
+testnet itself, through the explorer links on the page, the published
+proof's page, or the RPC for as long as it serves those ledgers. Testnet's part is the invoice's
 opening, the payment, its settlement and the paid event. Everything else is
 this machine's: a new shop with no order until the replay places one for
 that invoice, the sender, the 503s, the restarts, the repeats and the clock.
@@ -217,6 +223,14 @@ After the repeats the shop's server starts once more and reads its files,
 and the recording keeps what it found (6 requests, 4 arrivals, 1 right). It is labelled **Recorded
 testnet payment · Simulated merchant outage**. The real shop had no part in
 the outage, and its own record of the order is the published proof.
+
+In both replays a restart is a new server and a new engine started inside
+the lab's one process, on the same files, and the repeats are sent by the
+lab. [`packages/shop/test/restart.test.ts`](packages/shop/test/restart.test.ts)
+plays the outage and the lost answer once more with every restart a new
+operating-system process, ended without warning: three shops and three
+senders over one state folder for the outage, with the counts read from
+the files (6 requests, 4 arrivals, 1 right; 2, 2 and 1 for the lost answer).
 
 ### The recovery lab
 
@@ -301,23 +315,46 @@ npm run shop
 ### For judges
 
 `/judge/` puts the whole project on one screen, for someone with a few
-minutes: what Waybill is for, and three ways to see it work.
+minutes. Its first screen is the problem Waybill is for: **"Paid on Stellar.
+Still waiting for the file?"**, and "Waybill retries the payment
+notification when your store comes back online." Beside it is a still from
+the recovery lab's opening, under the lab's own label (**Recorded testnet
+payment · Simulated merchant outage**): the vault has paid the merchant, the
+shop's server has not received the notification, and the file is locked
+(402). Under it is how the same recording ends: 4 notifications received, 1
+download entitlement, with a line saying that one entitlement may serve
+several downloads. Every figure is read from the recording the lab opens
+with (`openingOf` in `web/lib/judge.ts`); a recording that does not open on
+a paid order with a locked file gets no state at all.
 
-1. **Try live checkout**: the demo shop on Stellar testnet, opened on XLM
+Then the ways in, in this order, the first the screen's one primary action:
+
+1. **Try the recovery demo**: the recovery lab, with no wallet: a real
+   testnet payment taken from a recording, replayed through a merchant
+   outage simulated on one machine, or the same over a simulated ledger.
+2. **Verify an order**: a published order proof, one click away, read again
+   from testnet as it opens. No wallet and no login. The way in is named for
+   the proof it opens: a proof of the ledger alone reads **Verify a
+   payment** and is checked as a **Payment proof**, a simulation is called
+   one, and "completed order" is said only of a shipped order of the shop's.
+3. **Try live checkout**: the demo shop on Stellar testnet, opened on XLM
    (`/shop/?currency=XLM`, no trustline and no swap) or on USDC as anyone
    gets it. The link only chooses the currency.
-2. **Simulate recovery**: the recovery lab, with no wallet and no ledger.
-3. **Verify an order**: a published order proof, one click away, read again
-   from testnet as it opens. No wallet and no login. The way in is named for
-   the proof it opens: while the only proof on testnet is of a payment
-   alone, it reads **Verify a payment** and the checked proof is a
-   **Payment proof**; "completed order" is said only of a shipped order of
-   the shop's.
 
-The page adds no feature of its own. Under the three ways in it checks the
+After the three comes the **integration playground** (`/docs/#playground`).
+The landing page's first screen says the same problem, shows the same opening
+under the same label, and leads the same ways in, in the same order, to the
+same places: `homeOf` works that out when the site is built, from the judge
+page's own `tourOf`, and only those few fields reach the browser. The landing
+page names the ways in in its own copy, which a test holds to the judge
+page's words.
+
+The page adds no feature of its own. Under the ways in it checks the
 published proof as it loads and shows the three verdicts, then points at the
 customer and merchant views, the deployment manifest, the CI runs, a
-quick-start that needs no network, and the known limits.
+quick-start that needs no network, and the known limits. The limit about
+published proofs is chosen by the same proof as the second way in, so the
+top of the page and its foot cannot disagree.
 
 What it says is worked out from what the repository holds
 ([`web/lib/judge.ts`](web/lib/judge.ts)), not written in: which proof to
@@ -330,10 +367,17 @@ release in the manifest it says **"Not a verified deployment: no release has
 been cut"**; with one it names the release and the command that checks it.
 "Verified" appears only as a record of that command's own run, with its
 date, and only while the record still matches the manifest: who built a
-vault's code is a signature's to say, and no browser checks one. A
-passing CI run is shown as a record of one commit, and is said not to be
-evidence of what is deployed. There is no video button, because there is no
-video.
+vault's code is a signature's to say, and no browser checks one: the
+deployment panel says apart what the manifest names, what the command
+printed once, and what a browser checks (the vault's code hash on the
+ledger against the manifest, never the release's signature). A passing CI
+run is shown as a record of one commit, and is said not to be evidence of
+what is deployed: run
+[50737301952](https://github.com/Adriankf59/waybill/actions/runs/50737301952)
+for `fc3075b` (21 Dec 2026), 250 TypeScript tests and 35 contract tests as
+its log reports them. A page cannot hold the run of its own commit, so the
+record is always behind the page, and a local count is never shown as a CI
+count. There is no video button, because there is no video.
 
 ### Order proofs
 
@@ -357,10 +401,12 @@ What it shows, each with where it was read from:
 - **Webhook acknowledgement** and **product entitlement**, from the
   merchant's record. A right to the file is shown as granted only when the
   event the shop acknowledged is the vault's own paid event for that invoice.
-  When the invoice's events were read partly from a recording, the
-  merchant's layer is `PARTIAL` too, like the ledger's: its agreement with
-  the paid event may rest on the recording. The event is held to the
-  vault's own by transaction, event id, ledger and time.
+  When the paid event the record is held against was read from the
+  service's recording, the merchant's layer is `PARTIAL` too, like the
+  ledger's; the invoice's opening or a payment taken from the recording
+  does not touch it, because each check takes its source from its own
+  events. The event is held to the vault's own by transaction, event id,
+  ledger and time.
 - **Deployment provenance**: the code the vault runs against
   [`deployments/testnet.json`](deployments/testnet.json), through the same
   `judge` that `npm run verify:deployment` uses.
@@ -374,9 +420,14 @@ that outweighs everything that agrees or is missing. `PARTIAL` when nothing
 differs but not everything could be checked, or part of it rests on a
 recording of events the RPC no longer serves. `UNAVAILABLE` when nothing
 could be checked. `VERIFIED` only when everything was read and agrees. A
-check of one invoice is not an audit of the vault, and is not presented as
-one: the reconciler's `audit` is run over that invoice's own settlements and
-the transfers they point at.
+layer that is not `VERIFIED` says why on its card: which ledgers came from
+the service's recording, which nobody read (a gap), that the recording could
+not be had, or that the release's signature is the command's to check. The
+ledger is shown as read from testnet, with the time, and the shop's record as a
+snapshot, with the time it was copied. A check of one invoice is not an
+audit of the vault, and is not presented as one: the reconciler's `audit`
+is run over that invoice's own settlements and the transfers they point
+at.
 
 Three proofs ship with the site:
 
@@ -387,9 +438,15 @@ Three proofs ship with the site:
   [`deploy/PROOF.md`](deploy/PROOF.md) describes, and checked against the
   ledger before it was published: the paid event the shop stored is the
   vault's own, and the order has one right to its file. The judge page
-  features it. Its ledger side reads `VERIFIED` while the RPC still serves
-  the payment's events, about a week; after that the page reads the
-  service's recording and says `PARTIAL`.
+  features it. Its ledger side reads `VERIFIED` while testnet's RPC still
+  serves the invoice's events from its opening (estimated from the window
+  the RPC reported on 21 Dec 2026, 120,960 ledgers: until about 28 Dec
+  03:31 UTC; an estimate, not a promise of the network). After that the page
+  takes what the RPC dropped from the service's recording and says
+  `PARTIAL`, naming on each layer which ledgers came from the recording and
+  which nobody read; the merchant's layer stays `VERIFIED` only while the
+  paid event itself is still served. The address of the proof does not
+  change. [`deploy/PROOF.md`](deploy/PROOF.md) has the table.
 - A **simulated example**: a payment in two parts, made by running the
   delivery engine and the shop's server over a vault of fixtures. It is
   labelled a simulation, names no network and no transaction, and its
@@ -409,8 +466,9 @@ npm run proof:publish -- --ledger --vault <C…> --invoice 1 # an invoice with n
 node node_modules/tsx/dist/cli.mjs scripts/proof.ts --state <folder> --order <id> --out <private list>
                                                            # a shipped order, from the shop's own files;
                                                            # without npm, which prints and logs the order's id
-npm run proof:publish -- --check <proof id> --out <list>   # the page's own check; exits 1 if it should not go out:
-                                                           # a difference, an unpaid invoice, a ledger not read whole
+npm run proof:publish -- --check <proof id> --out <list>   # the page's own check, on the RPC alone; exits 1 if it
+                                                           # should not go out: a difference, an unpaid invoice, a
+                                                           # ledger not read whole
 npm run proof:publish -- --take <proof id> --from <list>   # one proof into the site's list, through the reader
 npm run proof:publish -- --remove <proof id>
 ```
@@ -426,7 +484,9 @@ proof carries no order id, no address of a file, no signature, no webhook
 body and no payer's address, and the reader refuses any field it does not
 know. **Download JSON** and **Print** give the same facts as the screen,
 the order's five steps included: all three are drawn from one object,
-[`PublicReceipt`](web/lib/proof.ts) (`waybill-public-receipt/2`). Of a
+[`PublicReceipt`](web/lib/proof.ts) (`waybill-public-receipt/3`, which adds
+`reading`: the ledgers the RPC was read over, what came of the service's
+recording, the ledgers nobody read, and when the shop's record was copied). Of a
 simulation the file says `MATCH`, as the page does, never `VERIFIED`, and
 the steps are drawn only when the invoice was read: the shop's word does
 not mark the ledger's steps done.
@@ -581,7 +641,7 @@ which were.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 273 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 355 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run demo:recovery:testnet   # the same, around a recorded testnet payment; no network
@@ -593,7 +653,7 @@ cargo test     # contract, 35 tests, no network
 ```
 
 [CI](.github/workflows/ci.yml) runs `npm test`, `npm run typecheck` and
-`cargo test` on every push, together with `cargo fmt`, `cargo clippy`, the
+`cargo test` on every push to `main` and every pull request, together with `cargo fmt`, `cargo clippy`, the
 build of the static site and the build of the contract; the demo and trace
 commands are for running by hand. It reports the hash of the contract it built and keeps the
 file as an artifact of the run. It can publish nothing; a release is made by
@@ -646,6 +706,16 @@ that Wasm names this repository, GitHub holds a build attestation for it,
 `gh attestation verify` accepts its signature as the release workflow's, and
 the certificate names the manifest's commit and tag. Each layer is PASS,
 FAIL or BLOCKED; one that could not be read is BLOCKED, never passed.
+
+The signature layer needs the GitHub CLI with `gh attestation verify` and
+every flag the command passes (2.87.0 is the version it has ended VERIFIED
+with). gh ends with 1 for every failure, so the command first asks gh what
+it can do (`gh attestation verify --help`) and gives its exit code a meaning
+only after that: a gh that is missing, too old, asks to be signed in, cannot
+reach Sigstore or prints what the checker cannot read leaves that layer
+BLOCKED, with a line on how to fix it, never a MISMATCH; a refusal of the
+evidence is a FAIL and a MISMATCH. `--strict` exits non-zero for both
+([deploy/RELEASE.md](deploy/RELEASE.md#the-github-cli)).
 
 Today it ends with `VERIFIED on testnet`: the demo shop's vault runs
 release `v0.1.0`, which the release workflow built and attested and which
@@ -729,17 +799,17 @@ after the payment was confirmed.
 | `verify` | Working on testnet; about ten seconds for a week of history |
 | Recordings (`record`, `history/`, the service's own) | Working on testnet: `verify`, the dashboard and receipts fall back on them for events the RPC has dropped, and say so |
 | One-command demo | Working on testnet |
-| Reconciler service (many vaults, HTTP) | Working locally through `npm run dev` and `npm run service`; a server set-up is in `deploy/`, not hosted anywhere yet |
+| Reconciler service (many vaults, HTTP) | Working on testnet: the live site runs one (see Live site below), set up as `deploy/README.md` describes. Locally through `npm run dev` and `npm run service` |
 | Pay page | Working on testnet with the demo wallet, in USDC (trustline, swap, transfer) and XLM. Real wallets go through Stellar Wallets Kit and are not tested yet |
 | Merchant dashboard | Working on testnet: deploy vault, create (USDC or XLM), refund, cancel, verify, send back payments no invoice took, share a bill on WhatsApp, export CSV. A "Needs attention" filter gathers invoices paid in part, paid over, or closed with funds still inside |
 | Receipt | Working on testnet: a paid invoice's pay link shows who paid, when, and the transactions, and prints |
-| Landing page | Working, English and Indonesian |
+| Landing page | Working, English and Indonesian. Its first screen says the buyer's problem, shows the recovery replay's opening under its label, and leads the same ways in as the judge page |
 | Integration guide and `examples/` | Working; the examples were run on testnet |
 | Integration playground | Working: `/docs/#playground` walks seven steps from an invoice to a fulfilled order, each a file in `examples/integration/` that the tests run. `npm run demo:integration` runs them against a vault made of fixtures and the service's real delivery engine, with no wallet or network, and the page replays a sanitized recording of that run. Not run against testnet |
 | Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
 | Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download. The order's page shows a customer view and a merchant view of the one order |
-| Judge page | Working: `/judge/` is one screen with three ways in (live checkout in XLM or USDC, the recovery lab, a published order proof), the proof checked live, and the deployment, CI, quick-start and limits beneath. It names the release and shows, as a record, the last strict check that ended VERIFIED; it checks no signature itself |
+| Judge page | Working: `/judge/` opens on the problem and a still from the recovery lab's opening, then three ways in, in order (the recovery demo, a published order proof, live checkout in XLM or USDC) and the playground; the proof checked live, and the deployment, CI, quick-start and limits beneath. It names the release and shows, as a record, the last strict check that ended VERIFIED; it checks no signature itself |
 | Order proof | Working: `/proof/?id=…` checks one published order without a wallet, in three layers judged apart (ledger, merchant record, deployment), with Verify again, a JSON export and a print view. Ships with a shipped order of the live demo shop (invoice 1 of the release vault, 21 Dec 2026), a ledger-only proof of an invoice of an example vault, and a simulated example |
 | Recovery lab | Working: `/recovery/` replays a recording of the delivery engine and the shop's server, in the same two views: around a real testnet payment read from a recording (an outage and a duplicate notification; the outage simulated on one machine), and through seven scenarios with a fixture ledger (an outage, a normal checkout, a duplicate notification, a payment in part, for another amount, too late, and after a cancellation). A static page that calls nothing |
 | Verified deployment | Working: release `v0.1.0` is built and attested by the release workflow, and the demo shop's vault runs it. `npm run verify:deployment -- --strict` ends with `VERIFIED on testnet` (21 Dec 2026). The four older vaults run unattested builds and are reported as not covered |
@@ -932,7 +1002,10 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
   vault's word that the invoice is paid is its recorded events up to the
   recording's last ledger, not a fresh read. The recording names its
   transactions, which anyone can check in an explorer; it cannot show an
-  event that was left out of it.
+  event that was left out of it. It is a copy, checked for consistency when
+  a replay is made and never against the network: before replaying another
+  one, make it from the RPC with `npm run record`, or hold it against the
+  RPC, and note when.
 - An order proof's merchant record is a copy made when the proof was
   published. Verify again reads the ledger again, not the shop. Who built a
   vault's code is not checked in the browser: that needs a signature check,
