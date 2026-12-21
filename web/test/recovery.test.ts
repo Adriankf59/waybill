@@ -11,7 +11,24 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { PRODUCTS } from "../../packages/shop/src/orders.ts";
 import { money } from "../lib/format.ts";
-import { begin, loadTrace, reduce, scenarioOf, SCENARIOS, viewOf, type LabAction, type LabState, type LabView, type Trace } from "../lib/recovery.ts";
+import {
+  begin,
+  linkedProof,
+  loadTrace,
+  openDesk,
+  reduce,
+  reduceDesk,
+  scenarioOf,
+  SCENARIOS,
+  shelfOf,
+  viewOf,
+  type DeskAction,
+  type DeskState,
+  type LabAction,
+  type LabState,
+  type LabView,
+  type Trace,
+} from "../lib/recovery.ts";
 import { STRINGS } from "../lib/strings.ts";
 
 (globalThis as { React?: unknown }).React = React;
@@ -408,6 +425,7 @@ test("A05 the page's bundle holds no server code, and the page asks nothing of a
   // the drawings of what the shop sells; the shared header and copy. Nothing that runs a shop or a sender.
   assert.deepEqual(files, [
     "packages/shop/src/goods.ts",
+    "packages/shop/src/proof.ts",
     "packages/shop/src/trace.ts",
     "web/components/order-views.tsx",
     "web/components/recovery.tsx",
@@ -415,6 +433,8 @@ test("A05 the page's bundle holds no server code, and the page asks nothing of a
     "web/hooks/language.tsx",
     "web/lib/format.ts",
     "web/lib/order.ts",
+    "web/lib/proofs.json",
+    "web/lib/recovery-testnet.json",
     "web/lib/recovery-trace.json",
     "web/lib/recovery.ts",
     "web/lib/strings.ts",
@@ -478,4 +498,220 @@ test("A05 every line the lab shows is written in English and in Indonesian", () 
     assert.match(STRINGS[lang]["lab.notTestnet"] ?? "", /Stellar testnet/);
     assert.match(`${STRINGS[lang]["lab.src.ledger"]} ${STRINGS[lang]["lab.src.outage"]}`, /imula/i);
   }
+});
+
+// --- the recorded testnet payment (stage 3G) ---------------------------------------------
+
+const RECORDED = "web/lib/recovery-testnet.json";
+const recordedRaw = (): any => JSON.parse(readFileSync(RECORDED, "utf8"));
+function recordedTrace(): Trace {
+  const loaded = loadTrace(recordedRaw());
+  assert.ok(loaded.ok, loaded.ok ? "" : loaded.reason);
+  return loaded.trace;
+}
+
+test("G04 the page opens on the recorded testnet payment, and the simulated ledger is one switch away; each keeps its own scenarios", () => {
+  const { replays, missing } = shelfOf({ recorded: loadTrace(recordedRaw()), fixture: loadTrace(raw()) });
+  assert.deepEqual(missing, []);
+  assert.deepEqual(replays.map((one) => one.source), ["recorded-testnet", "fixture"]);
+  const press = (state: DeskState, ...actions: DeskAction[]) => actions.reduce((now, action) => reduceDesk(replays, now, action), state);
+
+  const opened = openDesk(replays);
+  const outage = scenarioOf(recordedTrace(), "outage");
+  assert.deepEqual(opened, { source: "recorded-testnet", lab: { scenario: "outage", at: outage.open, playing: false } });
+  // The recorded payment has two scenarios; one about the payment's shape cannot be picked there.
+  assert.deepEqual(recordedTrace().scenarios.map((one) => one.id), ["outage", "duplicate"]);
+  assert.equal(press(opened, { type: "pick", scenario: "partial" }), opened);
+  // Playing, then switching: the other recording starts at its own opening, standing still, and a stray beat moves nothing.
+  const playing = press(opened, { type: "resume" });
+  assert.equal(playing.lab.playing, true);
+  const switched = press(playing, { type: "source", source: "fixture" });
+  assert.deepEqual(switched, { source: "fixture", lab: begin(trace()) });
+  assert.equal(press(switched, { type: "tick" }), switched);
+  // There, every scenario of the fixtures is offered again; and back, the recorded payment starts over.
+  assert.equal(press(switched, { type: "pick", scenario: "partial" }).lab.scenario, "partial");
+  assert.deepEqual(press(switched, { type: "source", source: "recorded-testnet" }), opened);
+  assert.equal(press(opened, { type: "source", source: "recorded-testnet" }), opened, "the source shown is not started over by asking for it again");
+  // A source that did not load cannot be switched to.
+  const alone = shelfOf({ recorded: loadTrace(null), fixture: loadTrace(raw()) }).replays;
+  const fixtureOnly = openDesk(alone);
+  assert.equal(reduceDesk(alone, fixtureOnly, { type: "source", source: "recorded-testnet" }), fixtureOnly);
+});
+
+test("G04 a recorded trace that is damaged, missing or of the other source is not shown, the fixtures stay, and the page is told why", () => {
+  const cut = recordedRaw();
+  cut.scenarios[0].steps[1].amount = "1";
+  for (const [recorded, reason] of [
+    [loadTrace(cut), /is not the recorded payment 1/],
+    [loadTrace(undefined), /There is no recording/],
+    // The fixtures' file where the recorded payment's should be is not taken for it.
+    [loadTrace(raw()), /another source: fixture/],
+  ] as const) {
+    const { replays, missing } = shelfOf({ recorded, fixture: loadTrace(raw()) });
+    assert.deepEqual(replays.map((one) => one.source), ["fixture"]);
+    assert.equal(missing.length, 1);
+    assert.equal(missing[0]?.source, "recorded-testnet");
+    assert.match(missing[0]?.reason ?? "", reason);
+    // The other source's file is said so in the reader's language; a damaged one keeps its reader's own words.
+    assert.equal(missing[0]?.code, /another source/.test(reason.source) ? "other-source" : "unreadable");
+    assert.equal(openDesk(replays).source, "fixture");
+  }
+  // With neither, there is nothing to open.
+  const none = shelfOf({ recorded: loadTrace(null), fixture: loadTrace({}) });
+  assert.deepEqual(none.replays, []);
+  assert.equal(none.missing.length, 2);
+  assert.throws(() => openDesk(none.replays), /no recording to open/);
+});
+
+test("G03 G04 the recorded replay counts from its own steps: 6 requests, 4 arrivals, 1 right, and the banner never counts money", () => {
+  const recording = recordedTrace();
+  for (const scenario of recording.scenarios) {
+    scenario.steps.forEach((step, at) => {
+      const view = viewOf(recording, { scenario: scenario.id, at, playing: false });
+      const so = scenario.steps.slice(0, at + 1).flatMap((one) => (one.kind === "delivery" ? [one] : []));
+      assert.equal(view.counts.requests, so.length);
+      assert.equal(view.counts.received, step.after.shop.received);
+      assert.equal(view.counts.rights, step.after.shop.rights);
+      assert.equal(view.model.access === "released", step.after.shop.download === 200);
+      const text = said(view);
+      assert.doesNotMatch(text, /[{}]|undefined|NaN/, text);
+    });
+  }
+  // Resume plays to the 204 and the shop's files read again; each replay adds one arrival and no right.
+  let state = begin(recording);
+  assert.equal(viewOf(recording, state).phase, "undelivered");
+  assert.deepEqual([viewOf(recording, state).counts.requests, viewOf(recording, state).counts.rights], [1, 0]);
+  state = play(recording, state);
+  const kept = viewOf(recording, state);
+  assert.deepEqual([kept.phase, kept.counts.requests, kept.counts.received, kept.counts.rights], ["kept", 3, 1, 1]);
+  for (const expected of [2, 3, 4]) {
+    state = reduce(recording, state, { type: "replay" });
+    assert.deepEqual([viewOf(recording, state).counts.received, viewOf(recording, state).counts.rights], [expected, 1]);
+  }
+  const end = viewOf(recording, state);
+  assert.deepEqual([end.counts.requests, end.counts.failed, end.counts.received, end.counts.repeat, end.counts.rights, end.can.replay], [6, 2, 4, 3, 1, false]);
+  assert.ok(said(end).includes("The shop counted every arrival (4 so far) and answered 204 each time."), said(end));
+  // The order was for 2.00 USDC, and that figure is nowhere in the banner's counts.
+  assert.equal(money(end.model.shop.asked), "2.00");
+  assert.ok(!said(end).includes("2.00"), said(end));
+});
+
+test("G05 the recorded payment is shown as one, in English and in Indonesian, with its source next to it", () => {
+  const label = (lang: "en" | "id") => `${STRINGS[lang]["lab.src.recorded"]} · ${STRINGS[lang]["lab.src.merchantOutage"]}`;
+  assert.equal(label("en"), "Recorded testnet payment · Simulated merchant outage");
+  assert.equal(label("id"), "Pembayaran testnet direkam · Gangguan toko disimulasikan");
+  // The sentences about a simulated ledger are kept for the fixtures, and the recorded payment has its own.
+  for (const lang of ["en", "id"] as const) {
+    assert.match(STRINGS[lang]["lab.about.2"] ?? "", /simula/i);
+    assert.doesNotMatch(STRINGS[lang]["lab.about.recorded"] ?? "", /simulated ledger|ledger simulasi|fixture/i);
+    assert.match(STRINGS[lang]["lab.recorded.split"] ?? "", /testnet/i);
+    // Where testnet's part ends, and that the shop and its order were simulated too.
+    assert.match(STRINGS[lang]["lab.recorded.split"] ?? "", lang === "en" ? /paid event\. The shop, its order, every request and the fault were simulated/ : /event lunas\. Toko, pesanannya, setiap permintaan, dan gangguannya disimulasikan/);
+  }
+});
+
+/** The lab drawn at a given source, scenario and step, as a reader sees its text. */
+async function drawn(start: DeskState, missing: { source: "recorded-testnet" | "fixture"; code: "unreadable" | "other-source"; reason: string }[] = [], replays = shelfOf({ recorded: loadTrace(recordedRaw()), fixture: loadTrace(raw()) }).replays) {
+  (globalThis as { React?: unknown }).React = React;
+  const { Lab } = (await import(String("../components/recovery.tsx"))) as { Lab: (props: { replays: unknown; missing: unknown; start: DeskState }) => React.ReactNode };
+  const html = renderToStaticMarkup(React.createElement(Lab, { replays, missing, start }));
+  return { html, text: html.replace(/<[^>]+>/g, " ").replaceAll("&#x27;", "'").replace(/\s+/g, " ") };
+}
+
+test("G05 every scenario of the recorded payment carries the same label, with the lost answer named beside it, and the fixtures keep theirs", async () => {
+  const recording = recordedTrace();
+  const tags = (html: string) => [...(/<p class="lab__sources">([\s\S]*?)<\/p>/.exec(html)?.[1] ?? "").matchAll(/<span class="lab__tag[^"]*">([^<]+)<\/span>/g)].map(([, tag]) => tag);
+  const duplicate = scenarioOf(recording, "duplicate");
+  const end = { source: "recorded-testnet" as const, lab: { scenario: "duplicate" as const, at: duplicate.steps.length - 1, playing: false } };
+  const { html, text } = await drawn(end);
+  assert.deepEqual(tags(html), ["Recorded replay", "Recorded testnet payment · Simulated merchant outage", "Answer lost (simulated)"]);
+  const outage = await drawn({ source: "recorded-testnet", lab: begin(recording, "outage") });
+  assert.deepEqual(tags(outage.html), ["Recorded replay", "Recorded testnet payment · Simulated merchant outage"]);
+  const fixture = await drawn({ source: "fixture", lab: begin(trace(), "duplicate") });
+  assert.deepEqual(tags(fixture.html), ["Recorded replay", "Answer lost (simulated)", "Simulated ledger · Not Stellar testnet"]);
+  assert.ok(fixture.text.includes("Nothing on this page is a payment"));
+  assert.ok(!fixture.text.includes("Recorded testnet payment · Simulated merchant outage"));
+  // At the end of the recorded duplicate: the disk read once more, the order line, the invoice's source, the recording's time, and the second note.
+  assert.ok(text.includes("After the last step the shop's server started once more and read its files: 5 arrivals counted, 1 right to the file, 1 shipped order on disk."), text);
+  assert.ok(text.includes("The shop, new on this machine, takes an order for invoice #0001. The recording shows that invoice opened on testnet."));
+  assert.ok(text.includes("2.00 USDC asked · Recorded testnet payment"));
+  assert.ok(text.includes("recorded 21 Dec 2026, 11:57 WIB"));
+  assert.ok(text.includes(STRINGS.en["lab.about.recorded"] as string));
+  assert.ok(!text.includes(STRINGS.en["lab.about.2"] as string));
+  // The fixtures never get the recorded payment's lines.
+  assert.ok(!fixture.text.includes("After the last step"));
+  assert.ok(!fixture.text.includes("The payment, from a recording of testnet"));
+});
+
+test("G04 a missing recording is named in the reader's language, and the page draws without a word to the console", async () => {
+  const said: unknown[] = [];
+  const plain = { error: console.error, warn: console.warn, log: console.log };
+  console.error = console.warn = console.log = (...args: unknown[]) => said.push(args);
+  try {
+    const fixtureOnly = shelfOf({ recorded: loadTrace(raw()), fixture: loadTrace(raw()) });
+    assert.equal(fixtureOnly.missing[0]?.code, "other-source");
+    const { text } = await drawn(openDesk(fixtureOnly.replays), fixtureOnly.missing, fixtureOnly.replays);
+    assert.ok(text.includes("The replay of a recorded testnet payment could not be read, so only the simulated ledger is shown."));
+    assert.ok(text.includes("The file holds a recording of the other source."));
+    assert.ok(!text.includes("another source: fixture"), "the reason in the reader's language, not the code's");
+    assert.ok(!text.includes("Ledger part"), "no switch to a source that did not load");
+    await drawn({ source: "recorded-testnet", lab: begin(recordedTrace()) });
+  } finally {
+    Object.assign(console, plain);
+  }
+  assert.deepEqual(said, []);
+});
+
+test("G05 the page links a published proof only when it names the same paid event of the same invoice", () => {
+  const payment = recordedRaw().source;
+  const proofs = (JSON.parse(readFileSync("web/lib/proofs.json", "utf8")) as { proofs: any[] }).proofs;
+  assert.equal(linkedProof(payment, proofs), "occ6d7d8d9a61b9d7333b169c");
+  assert.equal(linkedProof({ ...payment, proof: null }, proofs), null);
+  assert.equal(linkedProof({ ...payment, proof: "o000000000000000000000001" }, proofs), null, "a proof that is not published");
+  for (const change of [
+    (proof: any) => (proof.merchant.event.id = "0027316219635859456-0000000002"),
+    (proof: any) => (proof.merchant.event.tx = "a".repeat(64)),
+    (proof: any) => (proof.merchant = null),
+    (proof: any) => (proof.vault = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF"),
+    (proof: any) => (proof.invoice = "2"),
+    (proof: any) => (proof.asset = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"),
+  ]) {
+    const changed = structuredClone(proofs);
+    change(changed.find((proof: any) => proof.id === payment.proof));
+    assert.equal(linkedProof(payment, changed), null);
+  }
+});
+
+test("G04 G05 the page as rendered: the recorded payment's label, links to testnet's explorer for its transactions and its vault only, and nothing private", async () => {
+  (globalThis as { React?: unknown }).React = React;
+  const { RecoveryPage } = (await import(String("../components/recovery.tsx"))) as { RecoveryPage: () => React.ReactNode };
+  const html = renderToStaticMarkup(React.createElement(RecoveryPage));
+  const text = html.replace(/<[^>]+>/g, " ").replaceAll("&#x27;", "'").replace(/\s+/g, " ");
+  assert.ok(text.includes("Recorded testnet payment · Simulated merchant outage"), "the label is on the page");
+  assert.ok(text.includes("Testnet's part is the invoice's opening, the payment, its settlement and the paid event."));
+  // Only the recorded payment's two scenarios are offered.
+  const scenarios = /aria-labelledby="lab-scenario">([\s\S]*?)<\/div>/.exec(html)?.[1] ?? "";
+  assert.deepEqual([...scenarios.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(([, label]) => label), ["Shop offline", "Duplicate notification"]);
+  // The digest is whole in its title, and the proof link names what it opens.
+  assert.ok(html.includes('title="ffb65d911aa0f1756cef6c389591c3645f74434a0f4bd5ca26345e502eb13cfa"'));
+  assert.ok(text.includes("Published proof of this payment"));
+  assert.ok(!text.includes("This order's proof"));
+  assert.ok(!text.includes("Nothing on this page is a payment"), "the fixtures' sentence is not said of a real payment");
+  assert.ok(!text.includes("Not Stellar testnet"));
+  const links = [...html.matchAll(/href="([^"]+)"/g)].map(([, href]) => href as string).filter((href) => /^https?:/.test(href));
+  assert.deepEqual(links.sort(), [
+    "https://stellar.expert/explorer/testnet/contract/CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5",
+    "https://stellar.expert/explorer/testnet/tx/2142fdc2c621fb007a1c1c1a03d3e9c84a9545885df2f0c2b96c44a756c294ee",
+    "https://stellar.expert/explorer/testnet/tx/68828bc4ffa3c2a0a0e662b0b212316a67c0231ab725ff8b2ac76662a946f6b4",
+    "https://stellar.expert/explorer/testnet/tx/7be4cff2630aea450ec0462f8aba945956b294990e93da013bf11687c45edf61",
+  ]);
+  // Outside a build, next/link drops the slash before the query; the built page has it.
+  assert.match(html, /href="\/proof\/?\?id=occ6d7d8d9a61b9d7333b169c"/);
+  // No account of anyone's, no order id, no file link.
+  assert.doesNotMatch(html, /G[A-Z2-7]{55}/);
+  assert.doesNotMatch(html, /\b[0-9a-f]{32}\b/);
+  assert.doesNotMatch(html, /\/shop-api\/|download=/);
+  // Both sources are offered, the recorded one pressed.
+  assert.match(html, /aria-pressed="true"[^>]*>Recorded testnet payment</);
+  assert.match(html, /aria-pressed="false"[^>]*>Simulated ledger</);
 });

@@ -200,6 +200,24 @@ arrives three times more, and the order ends with one right to its file. It
 is labelled a simulation, because its ledger is one; the delivery engine and
 the shop's server in it are the real ones.
 
+`npm run demo:recovery:testnet` tells the same outage around a real payment:
+the demo shop's first order on release v0.1.0 (invoice 1 of vault
+`CAI7…ODFNM5`, 2 USDC on Stellar testnet), read from a copy of the service's
+recording of that vault in
+[`history/replay/`](history/replay/). The recording is checked before it is
+used ([`packages/shop/src/recorded.ts`](packages/shop/src/recorded.ts)):
+the transfer to the invoice's address (ledger 6360051), the settlement that
+points at it and the paid event in the same transaction (ledger 6360053),
+all in one stretch of ledgers the recording read in full, and the same paid
+event as the published proof of that order. Testnet's part is the invoice's
+opening, the payment, its settlement and the paid event. Everything else is
+this machine's: a new shop with no order until the replay places one for
+that invoice, the sender, the 503s, the restarts, the repeats and the clock.
+After the repeats the shop's server starts once more and reads its files,
+and the recording keeps what it found (6 requests, 4 arrivals, 1 right). It is labelled **Recorded
+testnet payment · Simulated merchant outage**. The real shop had no part in
+the outage, and its own record of the order is the published proof.
+
 ### The recovery lab
 
 The same run can be stepped through in a browser at `/recovery/`, with no
@@ -216,6 +234,14 @@ drawn switched off: there is no file to serve.
   repeat at a time. The shop counts it, answers 204, and still holds one
   right.
 - **Reset** goes back to the opening step. Arrow keys step back and forward.
+
+The lab opens on the recorded testnet payment; **Simulated ledger** switches
+to the fixtures, and back. The recorded payment has two scenarios, the shop
+offline and the duplicate notification. A panel names what testnet's part
+is (the invoice, the payment, the settlement, the paid event, the
+recording's digest and the ledgers it holds), with an explorer link for each
+transaction and a link to the published proof of the same payment. When its
+recording cannot be read, the page says so and shows the fixtures alone.
 
 Seven scenarios were recorded, each on its own. Three are about delivery:
 the shop offline (two 503s, then recovery after a restart), a normal
@@ -237,15 +263,30 @@ or file address is in it.
 ```sh
 npm run trace:recovery            # record the seven scenarios again
 npm run demo:recovery -- --scenario mismatch    # tell one in the terminal
+npm run trace:recovery:testnet    # record the recorded payment's two scenarios again
+npm run demo:recovery:testnet -- --scenario duplicate
 ```
+
+The recorded payment's replay is a file of its own,
+[`web/lib/recovery-testnet.json`](web/lib/recovery-testnet.json)
+(`waybill-recovery-trace/3`). It carries the payment's public facts (the
+transactions, ledgers and event ids, the amounts, the recording's SHA-256
+and the ledgers it holds) and nothing of the payer or the shop. Its reader
+holds every scenario against those facts: an order for another invoice,
+amount or currency, a payment that is not the recorded one, or a step that
+does something to the invoice the recording does not show is refused, and so
+is a trace that claims a controlled outage on testnet, which needs one
+experiment's own record of the payment, the outage and the shop together
+(see [`deploy/OUTAGE.md`](deploy/OUTAGE.md)).
 
 A test records them afresh and compares the result with the file, so a
 change to the engine or the shop that changes what happens fails until the
-recording is made again. What is simulated is said on the page: the ledger
-(a vault made of fixtures, not Stellar testnet), the outage (a door the lab
-puts in front of the shop) and the clock (moved by hand, so the times show
-the sender's waits and measure nothing). For a payment on testnet, use the
-demo shop.
+recording is made again. What is simulated is said on the page: for the
+fixtures' scenarios the ledger (a vault made of fixtures, not Stellar
+testnet), and for both sources the shop's side (a new shop on one machine),
+the faults (a door the lab puts in front of the shop) and the clock (moved
+by hand, so the times show the sender's waits and measure nothing). To make
+a payment on testnet yourself, use the demo shop.
 
 The vault owner's key is made by the set-up and kept in a file the server
 never reads (`.waybill/shop/shop-owner.json`); a real shop's owner keeps
@@ -540,18 +581,21 @@ which were.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 250 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 273 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
+npm run demo:recovery:testnet   # the same, around a recorded testnet payment; no network
+npm run trace:recovery:testnet  # that replay's recording, made again
 npm run demo:integration   # the integration example, simulated locally; no network
 npm run trace:integration  # the recording the guide's playground replays, made again
 npm run typecheck
 cargo test     # contract, 35 tests, no network
 ```
 
-[CI](.github/workflows/ci.yml) runs these on every push, together with
-`cargo fmt`, `cargo clippy`, the build of the static site and the build of
-the contract. It reports the hash of the contract it built and keeps the
+[CI](.github/workflows/ci.yml) runs `npm test`, `npm run typecheck` and
+`cargo test` on every push, together with `cargo fmt`, `cargo clippy`, the
+build of the static site and the build of the contract; the demo and trace
+commands are for running by hand. It reports the hash of the contract it built and keeps the
 file as an artifact of the run. It can publish nothing; a release is made by
 [another workflow](.github/workflows/release.yml), from a version tag only.
 
@@ -697,7 +741,7 @@ after the payment was confirmed.
 | Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download. The order's page shows a customer view and a merchant view of the one order |
 | Judge page | Working: `/judge/` is one screen with three ways in (live checkout in XLM or USDC, the recovery lab, a published order proof), the proof checked live, and the deployment, CI, quick-start and limits beneath. It names the release and shows, as a record, the last strict check that ended VERIFIED; it checks no signature itself |
 | Order proof | Working: `/proof/?id=…` checks one published order without a wallet, in three layers judged apart (ledger, merchant record, deployment), with Verify again, a JSON export and a print view. Ships with a shipped order of the live demo shop (invoice 1 of the release vault, 21 Dec 2026), a ledger-only proof of an invoice of an example vault, and a simulated example |
-| Recovery lab | Working: `/recovery/` replays a recording of the delivery engine and the shop's server through seven scenarios (an outage, a normal checkout, a duplicate notification, a payment in part, for another amount, too late, and after a cancellation), in the same two views. A simulation with a fixture ledger; a static page that calls nothing |
+| Recovery lab | Working: `/recovery/` replays a recording of the delivery engine and the shop's server, in the same two views: around a real testnet payment read from a recording (an outage and a duplicate notification; the outage simulated on one machine), and through seven scenarios with a fixture ledger (an outage, a normal checkout, a duplicate notification, a payment in part, for another amount, too late, and after a cancellation). A static page that calls nothing |
 | Verified deployment | Working: release `v0.1.0` is built and attested by the release workflow, and the demo shop's vault runs it. `npm run verify:deployment -- --strict` ends with `VERIFIED on testnet` (21 Dec 2026). The four older vaults run unattested builds and are reported as not covered |
 | Pay widget, npm package | Not built |
 | Live site | [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com) on testnet, set up as `deploy/README.md` describes, with its own reconciler service |
@@ -877,9 +921,18 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
   GitHub CLI installed; without it the layer is BLOCKED.
 - The recovery lab shows how the sender and the shop behave around an
   outage, not what the contract does: its vault is a fixture that follows
-  the contract's rules, and its times are a clock moved by hand. It holds
-  seven recorded scenarios and as many repeats as were recorded; it is not
-  a place to try arbitrary faults.
+  the contract's rules, or one real payment read from a recording, and its
+  times are a clock moved by hand. It holds the recorded scenarios and as
+  many repeats as were recorded; it is not a place to try arbitrary faults.
+- Around the recorded testnet payment, only the payment, its settlement and
+  its paid event happened on testnet. The outage, the retries, the restarts
+  and the repeats were made on one machine, with a new shop: no outage of
+  the real shop was tested, and no experiment on testnet has yet joined a
+  payment, an outage and a shop's record in one run. In the replay, the
+  vault's word that the invoice is paid is its recorded events up to the
+  recording's last ledger, not a fresh read. The recording names its
+  transactions, which anyone can check in an explorer; it cannot show an
+  event that was left out of it.
 - An order proof's merchant record is a copy made when the proof was
   published. Verify again reads the ledger again, not the shop. Who built a
   vault's code is not checked in the browser: that needs a signature check,

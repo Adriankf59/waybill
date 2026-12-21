@@ -2371,10 +2371,35 @@ td.desc.is-missing {
   background: var(--red-soft);
   color: var(--red);
 }
+/* The label a source is shown under can be long; it wraps rather than leave the page. */
+.lab__tag--source {
+  white-space: normal;
+}
 .lab__tag--good {
   border-color: transparent;
   background: var(--green-soft);
   color: var(--green-ink);
+}
+.lab__facts .facts dd {
+  overflow-wrap: anywhere;
+}
+.lab__facts .facts > div {
+  align-items: baseline;
+}
+/* On a narrow screen a fact's value goes under its name, so hashes and ids keep the width;
+   the panel's source label goes under its title rather than past the edge. */
+@media (max-width: 640px) {
+  .lab__facts .panel__head {
+    flex-wrap: wrap;
+  }
+  .lab__facts .facts > div {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .lab__facts .facts dd {
+    text-align: left;
+  }
 }
 .lab__sources {
   display: flex;

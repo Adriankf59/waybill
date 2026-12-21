@@ -13,6 +13,8 @@
     "demo": "tsx scripts/demo.ts",
     "demo:recovery": "tsx scripts/recovery.ts",
     "trace:recovery": "tsx scripts/recovery.ts --write web/lib/recovery-trace.json",
+    "demo:recovery:testnet": "tsx scripts/recovery.ts --recording history/replay/CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5.json",
+    "trace:recovery:testnet": "tsx scripts/recovery.ts --recording history/replay/CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5.json --write web/lib/recovery-testnet.json",
     "proof:publish": "tsx scripts/proof.ts",
     "demo:integration": "tsx scripts/integration.ts",
     "trace:integration": "tsx scripts/integration.ts --write web/lib/integration-run.json",

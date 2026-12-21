@@ -3,8 +3,10 @@
 // server did around a payment, replayed step by step and shown from both
 // sides of the order.
 //
-// The recording is a file made by `npm run trace:recovery`, which ran that
-// code on one machine against a simulated ledger. This page reads it and
+// The recordings are two files. `npm run trace:recovery:testnet` ran that
+// code on one machine around a real payment, read from a recording of
+// testnet: the payment is testnet's, the outage is the lab's. `npm run
+// trace:recovery` ran it against a simulated ledger. This page reads them and
 // nothing else: it calls no shop, no service and no network, signs nothing,
 // and every number on it is taken from the recording at the step shown. The
 // customer's and the merchant's view are the ones the demo shop's order
@@ -12,20 +14,52 @@
 import Link from "next/link";
 import { useEffect, useMemo, useReducer, type KeyboardEvent } from "react";
 
-import { useT } from "../hooks/language.tsx";
+import { useLanguage, useT } from "../hooks/language.tsx";
 import { money } from "../lib/format.ts";
 import type { StepKey } from "../lib/order.ts";
-import { begin, loadTrace, reduce, SCENARIOS, viewOf, type ChangeKey, type Delivery, type LabAction, type LabState, type LabView, type Step, type Trace } from "../lib/recovery.ts";
-import recording from "../lib/recovery-trace.json";
-import { invoiceLabel } from "../lib/ui.ts";
+import { parseProofs, type OrderProof } from "../../packages/shop/src/proof.ts";
+import {
+  explorer,
+  linkedProof,
+  loadTrace,
+  openDesk,
+  RECORDED_TRACE_SCHEMA,
+  reduceDesk,
+  replayOf,
+  scenariosOf,
+  shelfOf,
+  viewOf,
+  type ChangeKey,
+  type Delivery,
+  type DeskAction,
+  type DeskState,
+  type LabView,
+  type Missing,
+  type RecordedPayment,
+  type Replay,
+  type SourceKind,
+  type Step,
+} from "../lib/recovery.ts";
+import published from "../lib/proofs.json";
+import testnetRecording from "../lib/recovery-testnet.json";
+import fixtureRecording from "../lib/recovery-trace.json";
+import { invoiceLabel, when } from "../lib/ui.ts";
 import { CustomerView, MerchantView, OrderTimeline, OrderViews, PanelHead } from "./order-views.tsx";
 import { AppHeader, Message } from "./ui.tsx";
 
 /** How long a step stays up while the replay moves by itself: a pace for reading, measured from nothing. */
 const STEP_MS = 1500;
-const REGENERATE = "npm run trace:recovery";
-/** Read once: the recording is part of the page, not something fetched. */
-const LOADED = loadTrace(recording);
+const REGENERATE: Record<SourceKind, string> = { "recorded-testnet": "npm run trace:recovery:testnet", fixture: "npm run trace:recovery" };
+/** Read once: the recordings are part of the page, not something fetched. */
+const SHELF = shelfOf({ recorded: loadTrace(testnetRecording), fixture: loadTrace(fixtureRecording) });
+/** The proofs the site publishes: a recorded payment's link to one is drawn only when the two name the same paid event. */
+const PROOFS: OrderProof[] = (() => {
+  try {
+    return parseProofs(published).proofs;
+  } catch {
+    return [];
+  }
+})();
 
 /** A moment on the lab's clock. */
 const clock = (ms: number) => `t+${ms / 1000} s`;
@@ -34,7 +68,7 @@ export function RecoveryPage() {
   return (
     <>
       <AppHeader current="recovery" />
-      {LOADED.ok ? <Lab trace={LOADED.trace} /> : <Broken reason={LOADED.reason} />}
+      {SHELF.replays.length > 0 ? <Lab replays={SHELF.replays} missing={SHELF.missing} /> : <Broken reasons={SHELF.missing.map((one) => one.reason)} />}
     </>
   );
 }
@@ -49,41 +83,49 @@ function Head() {
   );
 }
 
-function Command() {
+function Command({ sources }: { sources: SourceKind[] }) {
   const t = useT();
   return (
     <p className="lab__cmd">
       <span>{t("lab.about.again")}</span>
-      <code className="mono">{REGENERATE}</code>
+      {sources.map((source) => (
+        <code key={source} className="mono">
+          {REGENERATE[source]}
+        </code>
+      ))}
     </p>
   );
 }
 
-/** A recording that is missing or damaged is said to be so. No part of it is shown. */
-function Broken({ reason }: { reason: string }) {
+/** Recordings that are missing or damaged are said to be so. No part of them is shown. */
+function Broken({ reasons }: { reasons: string[] }) {
   const t = useT();
   return (
     <main className="shop lab">
       <Head />
-      <Message kind="bad" title={t("lab.broken")} detail={reason} />
+      <Message kind="bad" title={t("lab.broken")} detail={reasons.join(" ")} />
       <p className="lab__hint">{t("lab.broken.fine")}</p>
-      <Command />
+      <Command sources={["recorded-testnet", "fixture"]} />
     </main>
   );
 }
 
-function Lab({ trace }: { trace: Trace }) {
+/** The lab itself. `start` opens it elsewhere than the first recording's opening step, for a test that draws a given step. */
+export function Lab({ replays, missing, start }: { replays: Replay[]; missing: Missing[]; start?: DeskState }) {
   const t = useT();
-  const [state, dispatch] = useReducer((current: LabState, action: LabAction) => reduce(trace, current, action), trace, (given) => begin(given));
+  const [desk, dispatch] = useReducer((current: DeskState, action: DeskAction) => reduceDesk(replays, current, action), replays, (given) => start ?? openDesk(given));
+  const { source, trace } = replayOf(replays, desk.source);
+  const state = desk.lab;
   const view = useMemo(() => viewOf(trace, state), [trace, state]);
+  const recorded: RecordedPayment | null = trace.schema === RECORDED_TRACE_SCHEMA ? trace.source : null;
 
   // One timer at most. It belongs to the state it was set in, and leaving
-  // that state by any button clears it before another can be set.
+  // that state by any button, the source included, clears it before another can be set.
   useEffect(() => {
-    if (!state.playing) return;
+    if (!desk.lab.playing) return;
     const timer = setTimeout(() => dispatch({ type: "tick" }), STEP_MS);
     return () => clearTimeout(timer);
-  }, [state]);
+  }, [desk]);
 
   const stepWithKeys = (event: KeyboardEvent) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
@@ -97,8 +139,10 @@ function Lab({ trace }: { trace: Trace }) {
   const invoice = invoiceLabel(BigInt(scenario.order.invoice));
   const faults = new Set(scenario.steps.flatMap((one) => (one.kind === "delivery" && one.fault !== null ? [one.fault] : [])));
   const repeatsRecorded = scenario.steps.length - 1 - scenario.recovered;
-  const simulated = `${t("lab.src.ledger")} · ${t("lab.notTestnet")}`;
-  const recorded = `${t("order.src.shop")} · ${t("lab.src.replay")}`;
+  // What the ledger part is, in a word and as the label under the merchant's view: a recorded testnet payment, or fixtures.
+  const ledgerWord = recorded === null ? t("lab.src.ledger") : t("lab.src.recorded");
+  const ledgerTag = recorded === null ? `${t("lab.src.ledger")} · ${t("lab.notTestnet")}` : t("lab.src.recorded");
+  const shopTag = `${t("order.src.shop")} · ${t("lab.src.replay")}`;
 
   const replayNote =
     repeatsRecorded === 0
@@ -115,24 +159,62 @@ function Lab({ trace }: { trace: Trace }) {
     <main className="shop lab">
       <Head />
 
-      <p className="lab__sources">
-        <span className="lab__tag">{t("lab.src.replay")}</span>
-        {faults.has("outage") ? <span className="lab__tag lab__tag--warn">{t("lab.src.outage")}</span> : null}
-        {faults.has("lost-answer") ? <span className="lab__tag lab__tag--warn">{t("lab.src.lost")}</span> : null}
-        <span className="lab__tag">{simulated}</span>
-        <span className="lab__real">
-          {t("lab.real")}{" "}
-          <Link className="link" href="/shop/">
-            {t("common.shop").toLowerCase()}
-          </Link>
-          .
-        </span>
-      </p>
+      {missing.map((one) => (
+        <Message
+          key={one.source}
+          kind="warn"
+          title={t(one.source === "recorded-testnet" ? "lab.recorded.unavailable" : "lab.fixture.unavailable")}
+          detail={one.code === "other-source" ? t("lab.missing.otherSource") : one.reason}
+        />
+      ))}
+
+      {replays.length > 1 ? (
+        <div className="lab__pick">
+          <span id="lab-source">{t("lab.source")}</span>
+          <div className="seg" role="group" aria-labelledby="lab-source">
+            {replays.map((one) => (
+              <button key={one.source} type="button" aria-pressed={desk.source === one.source} onClick={() => dispatch({ type: "source", source: one.source })}>
+                {t(one.source === "recorded-testnet" ? "lab.src.recorded" : "lab.src.ledger")}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {recorded === null ? (
+        <p className="lab__sources">
+          <span className="lab__tag">{t("lab.src.replay")}</span>
+          {faults.has("outage") ? <span className="lab__tag lab__tag--warn">{t("lab.src.outage")}</span> : null}
+          {faults.has("lost-answer") ? <span className="lab__tag lab__tag--warn">{t("lab.src.lost")}</span> : null}
+          <span className="lab__tag">{ledgerTag}</span>
+          <span className="lab__real">
+            {t("lab.real")}{" "}
+            <Link className="link" href="/shop/">
+              {t("common.shop").toLowerCase()}
+            </Link>
+            .
+          </span>
+        </p>
+      ) : (
+        <p className="lab__sources">
+          <span className="lab__tag">{t("lab.src.replay")}</span>
+          {/* The one label this source is shown under, in every scenario: the payment is testnet's, the shop's side is the lab's. */}
+          <span className="lab__tag lab__tag--warn lab__tag--source">{`${t("lab.src.recorded")} · ${t("lab.src.merchantOutage")}`}</span>
+          {faults.has("lost-answer") ? <span className="lab__tag lab__tag--warn">{t("lab.src.lost")}</span> : null}
+          <span className="lab__real">
+            {t("lab.recorded.split")} {t("lab.real.recorded")}{" "}
+            <Link className="link" href="/shop/">
+              {t("common.shop").toLowerCase()}
+            </Link>
+            .
+          </span>
+        </p>
+      )}
 
       <div className="lab__pick">
         <span id="lab-scenario">{t("lab.scenario")}</span>
         <div className="seg" role="group" aria-labelledby="lab-scenario">
-          {SCENARIOS.map((id) => (
+          {scenariosOf(trace).map((id) => (
             <button key={id} type="button" aria-pressed={state.scenario === id} onClick={() => dispatch({ type: "pick", scenario: id })}>
               {t(`lab.scenario.${id}`)}
             </button>
@@ -241,11 +323,11 @@ function Lab({ trace }: { trace: Trace }) {
           shipped: t("shop.step.shipped"),
         }}
         notes={{
-          opened: timelineNote(t, view, "opened"),
-          payment: timelineNote(t, view, "payment"),
-          settled: timelineNote(t, view, "settled"),
-          webhook: timelineNote(t, view, "webhook"),
-          shipped: timelineNote(t, view, "shipped"),
+          opened: timelineNote(t, view, "opened", ledgerWord),
+          payment: timelineNote(t, view, "payment", ledgerWord),
+          settled: timelineNote(t, view, "settled", ledgerWord),
+          webhook: timelineNote(t, view, "webhook", ledgerWord),
+          shipped: timelineNote(t, view, "shipped", ledgerWord),
         }}
       />
 
@@ -257,8 +339,8 @@ function Lab({ trace }: { trace: Trace }) {
             asset={asset}
             who={t("lab.src.replay")}
             note={t("views.merchantNote.replay")}
-            ledgerTag={simulated}
-            shopTag={recorded}
+            ledgerTag={ledgerTag}
+            shopTag={shopTag}
             accessRows={
               <>
                 <div>
@@ -280,15 +362,21 @@ function Lab({ trace }: { trace: Trace }) {
           <PanelHead id="lab-log" who={t("lab.src.replay")} title={t("lab.log")} />
           <ol className="lab__log">
             {view.log.map((one, index) => (
-              <LogLine key={index} step={one} previous={index === 0 ? null : (view.log[index - 1] as Step)} now={index === view.index} view={view} />
+              <LogLine key={index} step={one} previous={index === 0 ? null : (view.log[index - 1] as Step)} now={index === view.index} view={view} ledgerWord={ledgerWord} />
             ))}
           </ol>
+          {view.index === view.total - 1 && scenario.reopened !== undefined ? (
+            <p className="invoice__fine lab__more">
+              {t("lab.reopened", { arrivals: scenario.reopened.shop.received, rights: scenario.reopened.shop.rights, shipped: scenario.reopened.disk.shipped })}
+            </p>
+          ) : null}
           <p className="invoice__fine lab__more">
             {view.total - 1 - view.index > 0 ? t("lab.log.more", { n: view.total - 1 - view.index }) : t("lab.log.end")}
           </p>
         </section>
 
         <div className="lab__stack">
+          {recorded !== null ? <RecordedFacts payment={recorded} /> : null}
           <section className="card panel" aria-labelledby="lab-sender" aria-live="polite">
             <PanelHead id="lab-sender" who={t("lab.src.replay")} title={t("lab.src.sender")} />
             <dl className="facts">
@@ -310,11 +398,12 @@ function Lab({ trace }: { trace: Trace }) {
           <section className="card panel" aria-labelledby="lab-about">
             <PanelHead id="lab-about" title={t("lab.aboutTitle")} />
             <ul className="lab__notes">
+              {/* The second note says what the ledger part is: fixtures, or a recorded testnet payment. */}
               {[1, 2, 3, 4, 5].map((n) => (
-                <li key={n}>{t(`lab.about.${n}`)}</li>
+                <li key={n}>{n === 2 && recorded !== null ? t("lab.about.recorded") : t(`lab.about.${n}`)}</li>
               ))}
             </ul>
-            <Command />
+            <Command sources={[source]} />
           </section>
         </div>
       </div>
@@ -344,16 +433,16 @@ function shown(t: T, key: ChangeKey, value: string, asset: string): string {
   return value;
 }
 
-/** What stands under each of the five steps, from the recording. */
-function timelineNote(t: T, view: LabView, key: StepKey): string {
+/** What stands under each of the five steps, from the recording. `simulated` names where the ledger part comes from. */
+function timelineNote(t: T, view: LabView, key: StepKey, simulated: string): string {
   const { model, firstReached, counts, scenario } = view;
   const asset = scenario.order.currency;
   const ledger = model.ledger;
   const mark = model.timeline.find((item) => item.key === key)?.mark;
-  const simulated = t("lab.src.ledger");
   switch (key) {
     case "opened":
-      return t("lab.step.openedSub", { amount: money(model.shop.asked), asset });
+      // Around a recorded payment the invoice is the recorded one, opened on testnet: its step says so, like the payment's.
+      return scenario.reopened === undefined ? t("lab.step.openedSub", { amount: money(model.shop.asked), asset }) : `${t("lab.step.openedSub", { amount: money(model.shop.asked), asset })} · ${simulated}`;
     case "payment":
       if (mark === "ended") return t("order.step.closed");
       if (mark !== "done" || ledger === null) return t("shop.step.paymentWait");
@@ -438,11 +527,12 @@ function deliveryText(t: T, delivery: Delivery, previous: Step | null): string {
   return t("lab.log.again", { answer });
 }
 
-function LogLine({ step, previous, now, view }: { step: Step; previous: Step | null; now: boolean; view: LabView }) {
+function LogLine({ step, previous, now, view, ledgerWord }: { step: Step; previous: Step | null; now: boolean; view: LabView; ledgerWord: string }) {
   const t = useT();
   const asset = view.scenario.order.currency;
   let text: string;
-  if (step.kind === "order") text = t("lab.log.order", { id: invoiceLabel(BigInt(view.scenario.order.invoice)) });
+  // Around a recorded payment the order is the replay's own, for an invoice the recording shows opened on testnet.
+  if (step.kind === "order") text = t(view.scenario.reopened !== undefined ? "lab.log.order.recorded" : "lab.log.order", { id: invoiceLabel(BigInt(view.scenario.order.invoice)) });
   else if (step.kind === "payment") {
     const amount = money(BigInt(step.amount));
     if (!step.counted) text = t("lab.log.late", { amount, asset, reason: t(step.reason === "invoice expired" ? "lab.reason.expired" : "lab.reason.closed") });
@@ -468,11 +558,94 @@ function LogLine({ step, previous, now, view }: { step: Step; previous: Step | n
         </p>
       ) : step.kind === "payment" || step.kind === "wait" || step.kind === "cancel" ? (
         <p className="lab__tags">
-          <span className="lab__tag">{t("lab.src.ledger")}</span>
+          <span className="lab__tag">{ledgerWord}</span>
           {step.kind === "payment" && !step.counted ? <span className="lab__tag lab__tag--bad">{t("lab.log.notCounted")}</span> : null}
         </p>
       ) : null}
       <p>{text}</p>
     </li>
+  );
+}
+
+/** A hash or an id cut short, whole in its title and its link. */
+const short = (text: string) => `${text.slice(0, 8)}…${text.slice(-4)}`;
+
+function TxLink({ hash }: { hash: string }) {
+  return (
+    <a className="mono" href={explorer.tx(hash)} target="_blank" rel="noopener" title={hash}>
+      {short(hash)}
+    </a>
+  );
+}
+
+/**
+ * What the recording says of the payment, with the explorer's page of each
+ * of its transactions and of its vault: the only links to a network on this
+ * page, and only for the part that happened on one. Every value is the
+ * trace's own.
+ */
+function RecordedFacts({ payment }: { payment: RecordedPayment }) {
+  const t = useT();
+  const { lang } = useLanguage();
+  const asset = payment.currency;
+  const range = payment.recording.ranges.find(([from, to]) => from <= payment.opened.ledger && to >= payment.settlement.ledger);
+  const proof = linkedProof(payment, PROOFS);
+  return (
+    <section className="card panel lab__facts" aria-labelledby="lab-recorded">
+      <PanelHead id="lab-recorded" who={t("lab.src.recorded")} title={t("lab.recorded.title")} />
+      <p className="invoice__fine">{t("lab.recorded.fine")}</p>
+      <dl className="facts">
+        <div>
+          <dt>{t("lab.recorded.vault")}</dt>
+          <dd>
+            {invoiceLabel(BigInt(payment.invoice))} ·{" "}
+            <a className="mono" href={explorer.contract(payment.vault)} target="_blank" rel="noopener" title={payment.vault}>
+              {short(payment.vault)}
+            </a>
+          </dd>
+        </div>
+        <div>
+          <dt>{t("lab.recorded.opened")}</dt>
+          <dd>
+            {t("lab.recorded.ledger", { ledger: payment.opened.ledger })} · <TxLink hash={payment.opened.tx} />
+          </dd>
+        </div>
+        {payment.payments.map((one) => (
+          <div key={one.event}>
+            <dt>{t("lab.recorded.payment")}</dt>
+            <dd>
+              {t("lab.recorded.paymentFine", { amount: money(BigInt(one.amount)), asset, mux: one.muxId })} · {t("lab.recorded.ledger", { ledger: one.ledger })} · <TxLink hash={one.tx} />
+            </dd>
+          </div>
+        ))}
+        <div>
+          <dt>{t("lab.recorded.settlement")}</dt>
+          <dd>
+            {t("lab.recorded.settlementFine", { net: money(BigInt(payment.settlement.net)), fee: money(BigInt(payment.settlement.fee)), asset })} · {t("lab.recorded.ledger", { ledger: payment.settlement.ledger })} ·{" "}
+            <TxLink hash={payment.settlement.tx} />
+          </dd>
+        </div>
+        <div>
+          <dt>{t("lab.recorded.event")}</dt>
+          <dd className="mono" title={payment.settlement.paid}>
+            {payment.settlement.paid}
+          </dd>
+        </div>
+        <div>
+          <dt>{t("lab.recorded.recording")}</dt>
+          <dd className="mono" title={payment.recording.sha256}>
+            {t("lab.recorded.recordingFine", { sha: short(payment.recording.sha256), from: range?.[0] ?? "", to: range?.[1] ?? "", at: when(lang, Date.parse(payment.recording.recordedAt), true) })}
+          </dd>
+        </div>
+      </dl>
+      {proof === null ? null : (
+        <p className="invoice__fine">
+          <Link className="link" href={`/proof/?id=${proof}`}>
+            {t("lab.recorded.proofGo")}
+          </Link>
+          . {t("lab.recorded.proofFine")}
+        </p>
+      )}
+    </section>
   );
 }

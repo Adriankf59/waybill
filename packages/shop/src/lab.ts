@@ -9,6 +9,11 @@
  * hand, and between the sender and the shop stands a door that this runner
  * can make answer 503, or make lose the shop's answer on the way back.
  *
+ * The same runner plays a real payment instead, read from a recording of
+ * testnet and checked by `recorded.ts`: then the vault is `RecordedLedger`,
+ * which shows the recorded events as the story reaches them, and only the
+ * shop, the sender, the door and the clock are this machine's.
+ *
  * After every step the runner asks each side what it holds: the shop over
  * its own API, the shop's orders file read back from disk, the sender's
  * engine and its state file, the simulated vault. Those answers are the
@@ -23,15 +28,31 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Keypair } from "@stellar/stellar-sdk";
 
 import { Deliveries, parseWebhook, type StoredWebhook } from "../../reconciler/src/delivery.ts";
 import { writeFileAtomic } from "../../reconciler/src/store.ts";
-import { type OrderView, productOf, readOrders } from "./orders.ts";
+import type { EventScan, Invoice, RawEvent, Transfer } from "../../sdk/src/index.ts";
+import { type Currency, type OrderView, productOf, readOrders } from "./orders.ts";
+import { RecordedLedger, type CheckedPayment } from "./recorded.ts";
 import { startShop } from "./shop.ts";
 import { SimLedger } from "./sim.ts";
-import { parseTrace, SCENARIOS, TRACE_SCHEMA, type After, type Delivery, type Payment, type Scenario, type ScenarioId, type Step, type Trace } from "./trace.ts";
+import {
+  parseTrace,
+  RECORDED_SCENARIOS,
+  RECORDED_TRACE_SCHEMA,
+  SCENARIOS,
+  TRACE_SCHEMA,
+  type After,
+  type Delivery,
+  type Payment,
+  type RecordedTrace,
+  type Scenario,
+  type ScenarioId,
+  type Step,
+  type Trace,
+} from "./trace.ts";
 
 /** An id for the simulated vault. Nothing is read from the vault of that name on testnet. */
 const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
@@ -44,6 +65,70 @@ const REPEATS = 3;
 const VALID_FOR_MS = 3_600_000;
 
 type Fault = Delivery["fault"];
+
+/**
+ * Ports `fetch` refuses to call, whatever listens there (the Fetch standard's
+ * "bad ports" from 1024 up). Where the system's ephemeral range starts low,
+ * as it can on Windows, port 0 now and then hands out one of them, and a run
+ * would fail for a reason no scenario is about.
+ */
+const FETCH_BLOCKED = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
+
+/** What the lab needs of a vault. `SimLedger` is one made of fixtures; `RecordedLedger` is a recorded payment. */
+interface LabLedger {
+  issue(invoice: { asset: string; amount: bigint; metaHash?: Buffer }, validFor?: number): { invoiceId: bigint; txHash: string; expiresAt: bigint };
+  pay(invoiceId: bigint, amount: bigint): { status: Invoice["status"] } | { skipped: string };
+  cancel(invoiceId: bigint): void;
+  read(invoiceId: bigint): Invoice | null;
+  scan(fromLedger: number): EventScan;
+  all(): RawEvent[];
+  incoming(): Transfer[];
+  readonly feeBps: bigint;
+}
+
+/** Everything about a scenario's world that is not the code under test. */
+interface World {
+  vault: string;
+  /** Where the lab's clock starts. Only differences from it are kept. */
+  t0: number;
+  /** What the customer pays in. */
+  currency: Currency;
+  /** The vault, on the lab's clock. */
+  ledger(now: () => number): LabLedger;
+  /** The sender's checkpoint when its webhook is set: before anything the scenario does. */
+  checkpoint: string;
+  /** The invoice's amount at the vault for an order of `ordered`. The same, unless the scenario is about that. */
+  invoiceAsks: (ordered: bigint) => bigint;
+  /** Whether the scenario keeps what the shop read from disk after its last step (version 3 traces do; version 2 stays as it was). */
+  keepsReopen: boolean;
+}
+
+const same = (ordered: bigint) => ordered;
+
+/** A vault made of fixtures, on a clock that starts at `T0`. */
+const fixtureWorld = (invoiceAsks: (ordered: bigint) => bigint = same): World => ({
+  vault: VAULT,
+  t0: T0,
+  currency: "XLM",
+  ledger: (now) => new SimLedger(VAULT, now),
+  checkpoint: `${(999n << 32n).toString()}-0`,
+  invoiceAsks,
+  keepsReopen: false,
+});
+
+/**
+ * A recorded payment's vault. The lab's clock starts when the payment was
+ * settled on testnet; from there on it is moved by hand, like the fixtures'.
+ */
+const recordedWorld = (payment: CheckedPayment): World => ({
+  vault: payment.facts.vault,
+  t0: Date.parse(payment.paid.ledgerClosedAt),
+  currency: payment.facts.currency,
+  ledger: () => new RecordedLedger(payment),
+  checkpoint: new RecordedLedger(payment).checkpoint(),
+  invoiceAsks: same,
+  keepsReopen: true,
+});
 
 function expect(condition: boolean, what: string): asserts condition {
   if (!condition) throw new Error(`Unexpected: ${what}`);
@@ -65,29 +150,38 @@ type Without<One> = One extends unknown ? Omit<One, "at" | "after"> : never;
 type Told = Without<Step>;
 
 /**
- * One order in a world of its own: a simulated vault, a shop, a sender, and
- * the door between them. Everything it wrote is removed by `close`.
+ * One order in a world of its own: a vault, a shop, a sender, and the door
+ * between them. Everything it wrote is removed by `close`.
  *
  * `invoiceAsks` lets a scenario open the invoice for another amount than the
  * order: a checkout that went wrong, which the shop has to notice.
  */
-async function sandbox(invoiceAsks: (ordered: bigint) => bigint = (ordered) => ordered) {
+async function sandbox(world: World) {
+  // This world's vault and the start of its clock, under the names the fixtures always had.
+  const { vault: VAULT, t0: T0, invoiceAsks } = world;
   const dir = mkdtempSync(join(tmpdir(), "waybill-lab-"));
+  /** This run's own name: its state folder's. Told to whoever started the run, never written into a trace. */
+  const run = basename(dir).replace(/^waybill-lab-/, "");
   const clock = { now: T0 };
-  const ledger = new SimLedger(VAULT, () => clock.now);
+  const ledger = world.ledger(() => clock.now);
   // Signs between the two local processes of this run, and is gone with them.
   const secret = randomBytes(32).toString("hex");
   const keys = { vault: VAULT, invoicerSecret: Keypair.random().secret(), webhookSecret: secret, webhookUrl: "http://127.0.0.1/" };
-  const openShop = () =>
-    startShop({
-      port: 0,
-      stateDir: dir,
-      keys,
-      site: "http://localhost",
-      issue: async (invoice) => ledger.issue({ ...invoice, amount: invoiceAsks(invoice.amount) }, VALID_FOR_MS / 1000),
-      now: () => clock.now,
-      log: () => undefined,
-    });
+  const openShop = async () => {
+    for (;;) {
+      const opened = await startShop({
+        port: 0,
+        stateDir: dir,
+        keys,
+        site: "http://localhost",
+        issue: async (invoice) => ledger.issue({ ...invoice, amount: invoiceAsks(invoice.amount) }, VALID_FOR_MS / 1000),
+        now: () => clock.now,
+        log: () => undefined,
+      });
+      if (!FETCH_BLOCKED.has(opened.port)) return opened;
+      await opened.stop();
+    }
+  };
   let shop = await openShop();
   const shopUrl = () => `http://127.0.0.1:${shop.port}`;
 
@@ -122,12 +216,15 @@ async function sandbox(invoiceAsks: (ordered: bigint) => bigint = (ordered) => o
     if (fault === "lost-answer") return request.socket.destroy();
     response.writeHead(answer.status).end();
   });
-  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  do {
+    if (proxy.listening) await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  } while (FETCH_BLOCKED.has((proxy.address() as AddressInfo).port));
   const doorUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}/hook`;
 
   // The sender's own state file, as the service keeps one.
   const senderFile = join(dir, "sender.json");
-  writeFileAtomic(senderFile, JSON.stringify({ [VAULT]: { url: doorUrl, secret, after: `${(999n << 32n).toString()}-0` } }));
+  writeFileAtomic(senderFile, JSON.stringify({ [VAULT]: { url: doorUrl, secret, after: world.checkpoint } }));
   const storedHook = (): StoredWebhook => {
     const hook = parseWebhook((JSON.parse(readFileSync(senderFile, "utf8")) as Record<string, unknown>)[VAULT]);
     expect(hook !== null, "the sender's state file reads back");
@@ -172,6 +269,8 @@ async function sandbox(invoiceAsks: (ordered: bigint) => bigint = (ordered) => o
     const payable = invoice.status === "Open" || invoice.status === "Partial";
     const paid = ledger.all().find((event) => event.topics[0] === "invoice_paid" && event.topics[1] === BigInt(now.invoice));
     const health = sender.status(VAULT);
+    // The sender read every ledger after its checkpoint: a gap would be a payment it might never tell.
+    expect(health.gap === null, "the sender reads every ledger after its checkpoint");
     return {
       ledger: {
         status: invoice.status,
@@ -201,6 +300,7 @@ async function sandbox(invoiceAsks: (ordered: bigint) => bigint = (ordered) => o
 
   return {
     steps,
+    run,
     /** Moves the lab's clock on. */
     wait(ms: number) {
       clock.now += ms;
@@ -210,16 +310,17 @@ async function sandbox(invoiceAsks: (ordered: bigint) => bigint = (ordered) => o
     async order() {
       const product = productOf(PRODUCT);
       expect(product !== undefined, "the shop sells the product");
+      const { currency } = world;
       const placed = await call(`${shopUrl()}/shop-api/orders`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ product: PRODUCT, currency: "XLM" }),
+        body: JSON.stringify({ product: PRODUCT, currency }),
       });
       order = JSON.parse(placed.text) as OrderView;
       expect(placed.status === 201 && order.state === "pending", "the order is placed and pending");
       const opened = await record({ kind: "order" });
       expect(opened.shop.rights === 0 && opened.disk.orders === 1 && opened.ledger.status === "Open", "a new order is on disk, unpaid, with no right to its file");
-      return { product: PRODUCT, currency: "XLM" as const, amount: product.prices.XLM.toString(), invoice: order.invoice };
+      return { product: PRODUCT, currency, amount: product.prices[currency].toString(), invoice: order.invoice };
     },
 
     /** A transfer of `amount` to the invoice's address, and what the simulated vault makes of it. */
@@ -294,6 +395,13 @@ async function sandbox(invoiceAsks: (ordered: bigint) => bigint = (ordered) => o
       await shop.stop();
       shop = await openShop();
       return record({ kind: "reload" });
+    },
+
+    /** The shop's server starts anew once more, after the story, and is asked what its files hold. Not a step of the recording. */
+    async reopen(): Promise<After> {
+      await shop.stop();
+      shop = await openShop();
+      return after();
     },
 
     /** The order as the shop answers for it, and all the simulated vault holds: what a published example is made from. */
@@ -508,10 +616,11 @@ const STORIES: Record<ScenarioId, Story> = {
   },
 };
 
-/** Plays one scenario in a sandbox of its own and returns what happened. */
-export async function runScenario(id: ScenarioId): Promise<Scenario> {
+/** Plays one scenario in `world`, in a sandbox of its own, and returns what happened. `onRun` is told the run's own name. */
+async function play(id: ScenarioId, world: World, onRun?: (run: string) => void): Promise<Scenario> {
   const story = STORIES[id];
-  const lab = await sandbox(story.invoiceAsks);
+  const lab = await sandbox(world);
+  onRun?.(lab.run);
   try {
     const order = await lab.order();
     const { open, recovered } = await story.play(lab, BigInt(order.amount));
@@ -519,10 +628,28 @@ export async function runScenario(id: ScenarioId): Promise<Scenario> {
     const end = last(lab).after;
     if (story.ships) expect(end.shop.rights === 1 && end.disk.shipped === 1 && end.shop.download === 200, "the order ends with one right to its file");
     else expect(end.shop.rights === 0 && end.disk.shipped === 0 && end.shop.download === 402, "the order ends with no right to its file");
-    return { id, order, open, recovered, steps: lab.steps };
+    // After the repeats, a new server reads the files once more: still one right, or still none.
+    const reopened = await lab.reopen();
+    expect(reopened.shop.rights === end.shop.rights && reopened.disk.shipped === end.disk.shipped && reopened.shop.received === end.shop.received, "a new server reads what the last step held");
+    return world.keepsReopen ? { id, order, open, recovered, steps: lab.steps, reopened } : { id, order, open, recovered, steps: lab.steps };
   } finally {
     await lab.close();
   }
+}
+
+/** Plays one scenario against a vault made of fixtures and returns what happened. */
+export async function runScenario(id: ScenarioId): Promise<Scenario> {
+  return play(id, fixtureWorld(STORIES[id].invoiceAsks));
+}
+
+/**
+ * Plays one scenario against a recorded payment: the payment, its settlement
+ * and its paid event are testnet's, from the recording; the shop, the sender,
+ * the outage and the clock are this machine's.
+ */
+export async function runRecordedScenario(id: ScenarioId, payment: CheckedPayment, onRun?: (run: string) => void): Promise<Scenario> {
+  if (!RECORDED_SCENARIOS.includes(id)) throw new Error(`The ${id} scenario is not replayed with a recorded payment`);
+  return play(id, recordedWorld(payment), onRun);
 }
 
 /**
@@ -532,7 +659,7 @@ export async function runScenario(id: ScenarioId): Promise<Scenario> {
  */
 export async function playForProof() {
   const story = STORIES.partial;
-  const lab = await sandbox(story.invoiceAsks);
+  const lab = await sandbox(fixtureWorld(story.invoiceAsks));
   try {
     const order = await lab.order();
     await story.play(lab, BigInt(order.amount));
@@ -547,4 +674,17 @@ export async function recordTrace(): Promise<Trace> {
   const scenarios: Scenario[] = [];
   for (const id of SCENARIOS) scenarios.push(await runScenario(id));
   return parseTrace(JSON.parse(JSON.stringify({ schema: TRACE_SCHEMA, ledger: "fixture", clock: "virtual", scenarios })));
+}
+
+/**
+ * The scenarios a recorded payment is replayed through, as one trace with
+ * the payment's public facts as its source. Checked against the schema,
+ * which holds every scenario against that source, before it is returned.
+ */
+export async function recordRecordedTrace(payment: CheckedPayment, onRun?: (scenario: ScenarioId, run: string) => void): Promise<RecordedTrace> {
+  const scenarios: Scenario[] = [];
+  for (const id of RECORDED_SCENARIOS) scenarios.push(await runRecordedScenario(id, payment, (run) => onRun?.(id, run)));
+  const trace = parseTrace(JSON.parse(JSON.stringify({ schema: RECORDED_TRACE_SCHEMA, ledger: "recorded", clock: "virtual", source: payment.facts, scenarios })));
+  if (trace.schema !== RECORDED_TRACE_SCHEMA) throw new Error("Unexpected: the trace is not of a recorded payment");
+  return trace;
 }

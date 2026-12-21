@@ -15,7 +15,9 @@ TypeScript reconciler that reports incoming payments to it. See
   send), `vault.ts` (contract client), `events.ts` (event reader and parsers),
   `recording.ts` (a vault's events kept past the RPC's seven days)
 - `history/` — recordings of the example vaults, by vault id, made with
-  `npm run record`; the service serves them, and tests read one as a fixture
+  `npm run record`; the service serves them, and tests read one as a fixture.
+  `history/replay/` holds the copy of a recording the recovery lab's testnet
+  replay is made from; nothing else reads that folder
 - `packages/reconciler/src/` — `decide.ts` (settle or skip, pure),
   `reconcile.ts` (one pass), `verify.ts` (audit), `report.ts`, `cli.ts`,
   `delivery.ts` (which paid events a webhook is owed, and the tries),
@@ -33,7 +35,10 @@ TypeScript reconciler that reports incoming payments to it. See
   vault made of fixtures, for tests and the replay), `lab.ts` (plays the
   recovery lab's scenarios against the real engine and shop and records
   them; Node only), `trace.ts` (the recording's schema and its strict
-  reader; imports nothing, because the browser bundles it)
+  reader, version 2 for fixtures and version 3 for a recorded payment;
+  imports nothing, because the browser bundles it), `recorded.ts` (a real
+  payment from a recording of testnet, checked, and `RecordedLedger`, the
+  vault the lab runs it against; Node only)
 - `packages/release/src/` — `deployment.ts` (the build and deployment
   manifests, what GitHub and `gh` print, and `judge`: evidence against a
   manifest, layer by layer; pure), `evidence.ts` (reads the RPC, GitHub's
@@ -70,8 +75,11 @@ TypeScript reconciler that reports incoming payments to it. See
   shop's server, as the page calls it), `order.ts` (the one model both
   views of an order are drawn from: a ledger reading and the shop's record
   of the same invoice; pure), `recovery.ts` (the lab's model: a
-  reducer over a recording, and what the screen shows at a step) and
-  `recovery-trace.json` (the recording, written by `npm run trace:recovery`),
+  reducer over a recording, what the screen shows at a step, and the desk
+  that holds two recordings, one per source) and
+  `recovery-trace.json` (the fixtures' recording, written by `npm run
+  trace:recovery`) and `recovery-testnet.json` (a recorded testnet payment's,
+  written by `npm run trace:recovery:testnet`),
   `format.ts` (amounts, CSV), `ui.ts` (copy,
   dates, labels), `strings.ts` and `site-strings.ts` (English and Indonesian
   copy), `config.ts`, `docs-content.ts` (the guide's prose), `strkey.ts`
@@ -94,7 +102,9 @@ TypeScript reconciler that reports incoming payments to it. See
   `/proof/`), `packages/release/src/ledger.ts` (what a contract runs, read
   with the RPC alone, shared with the browser)
 - `scripts/recovery.ts` — a receiver outage replayed locally, no network;
-  with `--write` it records the lab's scenarios (`npm run trace:recovery`)
+  with `--write` it records the lab's scenarios (`npm run trace:recovery`);
+  with `--recording <file>` the ledger part is a real payment from that
+  recording (`npm run demo:recovery:testnet`, `npm run trace:recovery:testnet`)
 - The integration playground: `examples/integration/` (seven steps from an
   invoice to a fulfilled order, one file each, and `simulation.ts`, which
   runs them against a vault made of fixtures and the service's delivery
@@ -256,9 +266,11 @@ vault is a payment.
   handed a request on a connection kept open to its old self, which fails
   with ECONNRESET about half the time.
 - The recovery lab replays a recording and nothing else.
-  `web/lib/recovery-trace.json` is written by `npm run trace:recovery`,
-  never by hand, and a test compares it with a fresh run: after a change to
-  the delivery engine or the shop that changes what happens, make it again.
+  `web/lib/recovery-trace.json` is written by `npm run trace:recovery` and
+  `web/lib/recovery-testnet.json` by `npm run trace:recovery:testnet`,
+  never by hand, and a test compares each with a fresh run: after a change
+  to the delivery engine or the shop that changes what happens, make both
+  again.
   Every number on the page is read from the recording at the step shown. Do
   not add a count, a status or a success that comes from a timer or a
   constant, and do not copy what the engine or the shop decides into the
@@ -266,8 +278,33 @@ vault is a payment.
 - A recording is public. It holds counts, statuses, amounts and times on
   the lab's clock, and `parseTrace` refuses any field it does not know, so
   no key, signature, header, body, order id or file address can ride along.
-  Its ledger is `"fixture"` and the page says so; a recording never claims
-  a network.
+  A version 2 recording's ledger is `"fixture"` and the page says so; it
+  never claims a network.
+- A version 3 recording (`web/lib/recovery-testnet.json`, written by `npm
+  run trace:recovery:testnet`, never by hand) replays one real payment. Its
+  `source` holds only that payment's public facts (transactions, ledgers,
+  event ids, amounts, the input recording's SHA-256 and ranges, the proof of
+  the same invoice): never the payer, the payout address or any XDR. Only
+  `checkRecordedPayment` makes those facts, from a recording it has read
+  with the SDK's parsers and held against one paid invoice whole (vault,
+  network, opening, every counted transfer by its mux id, asset and amount,
+  the settlement that points at it, the paid event in the same transaction,
+  one range read in full, no event twice, and the published proof of the
+  same invoice). `parseTrace` holds every scenario against them, and offers
+  a recorded payment only the scenarios about delivery. The input
+  recording stays a file of its own (`history/replay/`), apart from what the
+  run made, and the trace never takes the real shop's record: the shop in
+  the run is a new one with no order until the lab places one.
+- A recorded payment is labelled "Recorded testnet payment · Simulated
+  merchant outage" wherever it is shown, in every scenario, with the
+  scenario's fault named beside it (the lost answer, for the duplicate), and
+  its explorer links are for its own transactions and its vault only. The
+  page says where testnet's part ends (the paid event) and that the shop,
+  its order, every request and the fault were simulated. A trace
+  that says its outage happened on testnet (`controlled-testnet`) is refused
+  until there is an experiment that recorded the payment, the outage and the
+  shop in one run (`deploy/OUTAGE.md`); two runs that happen to sit side by
+  side are not one.
 - An order has one model, `modelOf` in `web/lib/order.ts`, and both of its
   views take that model and nothing else about the order's state. Do not
   work a status out in a view, and do not give one view a fact the model

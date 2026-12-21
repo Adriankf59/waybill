@@ -5,11 +5,31 @@
 // `packages/shop/src/lab.ts` goes in, and everything shown is read off it.
 // Nothing here decides what a payment, a delivery or a shop does. Those
 // answers were given by the code that was recorded.
-import { parseTrace, SCENARIOS, type After, type Delivery, type Payment, type Scenario, type ScenarioId, type Step, type Trace } from "../../packages/shop/src/trace.ts";
+//
+// The page can hold two recordings, one per source of its ledger part: a
+// real payment from a recording of testnet, and the lab's fixtures. Which
+// one is shown is the desk's state (`DeskState`); each keeps its own
+// scenarios, and switching starts the other at its opening step.
+import {
+  parseTrace,
+  RECORDED_TRACE_SCHEMA,
+  SCENARIOS,
+  sourceOf,
+  type After,
+  type Delivery,
+  type Payment,
+  type RecordedPayment,
+  type Scenario,
+  type ScenarioId,
+  type SourceKind,
+  type Step,
+  type Trace,
+} from "../../packages/shop/src/trace.ts";
+import type { OrderProof } from "../../packages/shop/src/proof.ts";
 import { modelOfStep, type OrderModel } from "./order.ts";
 
-export type { After, Delivery, Payment, Scenario, ScenarioId, Step, Trace };
-export { SCENARIOS };
+export type { After, Delivery, Payment, RecordedPayment, Scenario, ScenarioId, SourceKind, Step, Trace };
+export { RECORDED_TRACE_SCHEMA, SCENARIOS, sourceOf };
 
 export type Loaded = { ok: true; trace: Trace } | { ok: false; reason: string };
 
@@ -44,6 +64,9 @@ export type LabAction =
   | { type: "replay" }
   | { type: "reset" };
 
+/** The scenarios a recording holds, in the order the lab offers them. */
+export const scenariosOf = (trace: Trace): ScenarioId[] => SCENARIOS.filter((id) => trace.scenarios.some((scenario) => scenario.id === id));
+
 export function scenarioOf(trace: Trace, id: ScenarioId): Scenario {
   const found = trace.scenarios.find((scenario) => scenario.id === id);
   if (found === undefined) throw new Error(`The recording has no ${id} scenario`);
@@ -51,7 +74,7 @@ export function scenarioOf(trace: Trace, id: ScenarioId): Scenario {
 }
 
 /** Where the lab opens a scenario: at the step its recording marks, standing still. */
-export function begin(trace: Trace, scenario: ScenarioId = SCENARIOS[0] as ScenarioId): LabState {
+export function begin(trace: Trace, scenario: ScenarioId = scenariosOf(trace)[0] ?? (SCENARIOS[0] as ScenarioId)): LabState {
   return { scenario, at: scenarioOf(trace, scenario).open, playing: false };
 }
 
@@ -233,4 +256,93 @@ export function viewOf(trace: Trace, state: LabState): LabView {
       reset: index !== scenario.open || state.playing,
     },
   };
+}
+
+/* ------------------------------------------------------------- two sources */
+
+/** A recording the page may show, and where its ledger part comes from. */
+export interface Replay {
+  source: SourceKind;
+  trace: Trace;
+}
+
+/** A recording the page could not show, and why: its reader's own words, or the other source's file in its place. */
+export interface Missing {
+  source: SourceKind;
+  code: "unreadable" | "other-source";
+  reason: string;
+}
+
+/**
+ * The recordings that loaded, the real payment first, and the ones that did
+ * not with the reason. A recording that is damaged is never shown in part,
+ * and never stands in for the other one without the page saying so.
+ */
+export function shelfOf(loaded: { recorded: Loaded; fixture: Loaded }): { replays: Replay[]; missing: Missing[] } {
+  const replays: Replay[] = [];
+  const missing: Missing[] = [];
+  for (const [expected, one] of [["recorded-testnet", loaded.recorded], ["fixture", loaded.fixture]] as const) {
+    if (!one.ok) missing.push({ source: expected, code: "unreadable", reason: one.reason });
+    else if (sourceOf(one.trace) !== expected) missing.push({ source: expected, code: "other-source", reason: `The file holds a recording of another source: ${sourceOf(one.trace)}` });
+    else replays.push({ source: expected, trace: one.trace });
+  }
+  return { replays, missing };
+}
+
+export interface DeskState {
+  source: SourceKind;
+  lab: LabState;
+}
+
+export type DeskAction = LabAction | { type: "source"; source: SourceKind };
+
+export function replayOf(replays: Replay[], source: SourceKind): Replay {
+  const found = replays.find((replay) => replay.source === source);
+  if (found === undefined) throw new Error(`No recording of the ${source} source is loaded`);
+  return found;
+}
+
+/** Where the page opens: the first recording on the shelf, at its first scenario's opening step. */
+export function openDesk(replays: Replay[]): DeskState {
+  const first = replays[0];
+  if (first === undefined) throw new Error("There is no recording to open");
+  return { source: first.source, lab: begin(first.trace) };
+}
+
+/** The page's whole behaviour: switching the source starts that recording over; every other button moves the one shown. */
+export function reduceDesk(replays: Replay[], state: DeskState, action: DeskAction): DeskState {
+  if (action.type === "source") {
+    const next = replays.find((replay) => replay.source === action.source);
+    return next === undefined || action.source === state.source ? state : { source: next.source, lab: begin(next.trace) };
+  }
+  const lab = reduce(replayOf(replays, state.source).trace, state.lab, action);
+  return lab === state.lab ? state : { ...state, lab };
+}
+
+/** An explorer's page for a transaction or a contract of the recorded payment. Only testnet's: a version 3 trace names no other network. */
+export const explorer = {
+  tx: (hash: string) => `https://stellar.expert/explorer/testnet/tx/${hash}`,
+  contract: (id: string) => `https://stellar.expert/explorer/testnet/contract/${id}`,
+};
+
+/**
+ * The published proof the page links for a recorded payment: only one that
+ * is on the list the site ships and names the same paid event of the same
+ * invoice. A trace that names any other is not taken at its word.
+ */
+export function linkedProof(payment: RecordedPayment, proofs: OrderProof[]): string | null {
+  if (payment.proof === null) return null;
+  const found = proofs.find((proof) => proof.id === payment.proof);
+  const event = found?.merchant?.event ?? null;
+  const same =
+    found !== undefined &&
+    found.basis === "testnet" &&
+    found.network === payment.network &&
+    found.vault === payment.vault &&
+    found.invoice === payment.invoice &&
+    found.asset === payment.asset &&
+    event !== null &&
+    event.id === payment.settlement.paid &&
+    event.tx === payment.settlement.tx;
+  return same ? found.id : null;
 }
