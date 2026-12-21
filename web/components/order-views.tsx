@@ -56,7 +56,8 @@ export function OrderTimeline({
   titles,
   notes,
 }: {
-  model: OrderModel;
+  /** Only the steps are read: an order's model, or a public receipt that carries them. */
+  model: Pick<OrderModel, "timeline">;
   title: string;
   who: string;
   note?: string;

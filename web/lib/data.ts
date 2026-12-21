@@ -13,6 +13,7 @@ import {
   held,
   ledgerOf,
   mergeEvents,
+  mergeRanges,
   parseSettlement,
   parseTransfer,
   parseWithdrawal,
@@ -610,8 +611,9 @@ export async function loadInvoiceEvents(vault: Vault, invoiceId: bigint, recordi
 
   let own = live.events;
   let recorded = false;
+  let complete = created(own);
   let kept: ReturnType<typeof recordedEvents> | null = null;
-  if (!created(own) && recording !== undefined) {
+  if (!complete && recording !== undefined) {
     const asked = await recording();
     if (asked !== null && asked.vault === vault.id && asked.networkPassphrase === vault.chain.networkPassphrase) {
       kept = recordedEvents(asked);
@@ -619,6 +621,12 @@ export async function loadInvoiceEvents(vault: Vault, invoiceId: bigint, recordi
       if (older.length > 0) {
         own = mergeEvents(live.events, older);
         recorded = true;
+        // Every event about the invoice is here only if what was recorded and what the RPC serves
+        // run on without a gap from its creation to now. A stretch nobody recorded may hold some.
+        const creation = older.find((event) => event.topics[0] === "invoice_created")?.ledger;
+        complete =
+          creation !== undefined &&
+          mergeRanges([...asked.ranges, [live.startLedger, live.latestLedger]]).some(([from, to]) => from <= creation && to >= live.latestLedger);
       }
     }
   }
@@ -637,7 +645,8 @@ export async function loadInvoiceEvents(vault: Vault, invoiceId: bigint, recordi
         const transfer = parseTransfer(event);
         if (transfer !== null && transfer.to === vault.id) transfers.push(transfer);
       }
-      ledgers.push([ledger, ledger]);
+      // The RPC may have dropped that ledger since the first read. Then it was not read, and nothing in it is known.
+      if (scan.startLedger <= ledger && ledger <= scan.latestLedger) ledgers.push([ledger, ledger]);
     } else if (kept !== null) {
       const found = kept.transfers.filter((event) => event.ledger === ledger).map(parseTransfer);
       for (const transfer of found) if (transfer !== null && transfer.to === vault.id) transfers.push(transfer);
@@ -648,5 +657,5 @@ export async function loadInvoiceEvents(vault: Vault, invoiceId: bigint, recordi
       }
     }
   }
-  return { own, transfers, ledgers, complete: created(own), recorded };
+  return { own, transfers, ledgers, complete, recorded };
 }

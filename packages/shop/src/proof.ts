@@ -138,8 +138,10 @@ function oneOf<T extends string>(value: unknown, what: string, allowed: readonly
 
 function parseEvent(raw: unknown, what: string, basis: Basis): AcknowledgedEvent {
   const event = shape(raw, what, ["id", "tx", "ledger", "paidAt", "asked", "net", "fee"]);
-  // A simulation has no transaction, and must not look as if it had.
+  // A simulation has no transaction, and must not look as if it had. An event on a network always
+  // has one, and it is what ties the shop's record to the vault's own event, not the time alone.
   if (basis === "fixture" && event.tx !== null) throw new Error(`${what}: a simulated proof names a transaction`);
+  if (basis !== "fixture" && event.tx === null) throw new Error(`${what}: an event on a network names no transaction`);
   return {
     id: text(event.id, `${what}: id`, POSITION),
     tx: event.tx === null ? null : text(event.tx, `${what}: tx`, /^[0-9a-f]{64}$/),

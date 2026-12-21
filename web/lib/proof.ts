@@ -20,7 +20,7 @@ import { judge, type Deployment, type Reading } from "../../packages/release/src
 import { comparePositions, ledgerOf, parseSettlement, positionKey, type Invoice, type RawEvent, type Settlement, type Transfer } from "../../packages/sdk/src/index.ts";
 import { FIXTURE_NETWORK, parseProofs, PROOF_ID, type Basis, type MerchantRecord, type OrderProof, type Proofs } from "../../packages/shop/src/proof.ts";
 import { paidRecord, toView, type InvoiceEvents, type ViewStatus } from "./data.ts";
-import { modelOf, type OrderModel } from "./order.ts";
+import { modelOf, type Mark, type OrderModel, type StepKey } from "./order.ts";
 
 export type { Basis, MerchantRecord, OrderProof, Proofs };
 
@@ -270,11 +270,14 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
   const settlements: Settlement[] =
     events === null ? [] : events.own.map(parseSettlement).filter((one): one is Settlement => one !== null && one.invoiceId === id);
   const record = events === null ? null : paidRecord(id, events.own, events.transfers);
-  const missing: Why = !onNetwork ? away : !evidence.events.read ? "unread" : "no-events";
+  // Why a check of the invoice's events cannot be made: the network, a read that failed, a vault with no
+  // such invoice (read, and confirmed absent), or events older than anything that serves them.
+  const absent = onNetwork && evidence.invoice.read && invoice === null;
+  const missing: Why = !onNetwork ? away : !evidence.invoice.read ? "unread" : absent ? "no-invoice" : !evidence.events.read ? "unread" : "no-events";
   const isPaid = invoice?.status === "Paid";
 
   // Every counted payment has to point at a transfer that was addressed to this invoice, in its asset, for that amount.
-  if (invoice === null || events === null) add("ledger", "transfers", "unavailable", null, { why: invoice === null && onNetwork && evidence.invoice.read ? "no-invoice" : missing });
+  if (invoice === null || events === null) add("ledger", "transfers", "unavailable", null, { why: missing });
   else if (settlements.length === 0) add("ledger", "transfers", "unavailable", null, { why: invoice.received > 0n ? "no-events" : "not-paid" });
   else {
     const findings = audit({
@@ -297,7 +300,7 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
 
   // What the vault says it received is what its counted payments add up to. Whole numbers, never rounded.
   const counted = settlements.reduce((sum, one) => sum + one.amount, 0n);
-  if (invoice === null || events === null) add("ledger", "total", "unavailable", null, { why: invoice === null && onNetwork && evidence.invoice.read ? "no-invoice" : missing });
+  if (invoice === null || events === null) add("ledger", "total", "unavailable", null, { why: missing });
   else if (!events.complete) add("ledger", "total", "unavailable", null, { why: "no-events" });
   else if (counted !== invoice.received) add("ledger", "total", "mismatch", eventSource, { expected: text(invoice.received), found: text(counted) });
   else add("ledger", "total", "pass", eventSource);
@@ -324,39 +327,57 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
   // --- the merchant's record ------------------------------------------------
   const merchant = proof.merchant;
   if (merchant !== null) {
-    if (invoice === null) add("merchant", "order-amount", "unavailable", null, { why: missing === "no-events" ? "unread" : missing });
-    else if (BigInt(merchant.asked) !== invoice.amount) add("merchant", "order-amount", "mismatch", "merchant", { expected: merchant.asked, found: text(invoice.amount) });
-    else add("merchant", "order-amount", "pass", "merchant");
+    // The shop's order asks, in its asset, what the vault's invoice asks. A vault that was read and has no such invoice is a difference.
+    if (absent) add("merchant", "order-amount", "mismatch", "merchant", { why: "no-invoice", expected: merchant.asked, found: "none" });
+    else if (invoice === null) add("merchant", "order-amount", "unavailable", null, { why: missing });
+    else if (invoice.asset !== proof.asset || BigInt(merchant.asked) !== invoice.amount) {
+      const other = invoice.asset !== proof.asset;
+      add("merchant", "order-amount", "mismatch", "merchant", {
+        expected: other ? `${merchant.asked} ${proof.asset}` : merchant.asked,
+        found: other ? `${invoice.amount} ${invoice.asset}` : text(invoice.amount),
+      });
+    } else add("merchant", "order-amount", "pass", "merchant");
 
-    // The event the shop acknowledged has to be the vault's own paid event for this invoice: same moment, same transaction where one is known.
+    // The vault's paid event is what the shop's record is held against. When any of the invoice's
+    // events were read from a recording (the read does not say which), what agrees with that event
+    // may rest on the recording, and the layer says so, as the ledger's does.
+    const against: Source = events?.recorded ? "recorded" : "merchant";
+    const paidEvent = events?.own.find((one) => one.topics[0] === "invoice_paid" && one.topics[1] === id);
+
+    // The event the shop acknowledged has to be the vault's own paid event for this invoice: the same
+    // transaction, the same event in the same ledger, the same moment. A fixture keeps no event id of
+    // its paid event, so of a simulation only the ledger is compared.
     const event = merchant.event;
     let sameEvent = false;
     if (event === null) add("merchant", "event", "unavailable", null, { why: "no-event" });
-    else if (record === null) add("merchant", "event", "unavailable", null, { why: missing });
-    else if (event.tx !== null && record.settleTx !== "" && event.tx !== record.settleTx) add("merchant", "event", "mismatch", "merchant", { expected: event.tx, found: record.settleTx });
-    else if (Date.parse(event.paidAt) !== record.paidAt) add("merchant", "event", "mismatch", "merchant", { expected: event.paidAt, found: new Date(record.paidAt).toISOString() });
-    else sameEvent = add("merchant", "event", "pass", "merchant");
+    else if (record === null || paidEvent === undefined) add("merchant", "event", "unavailable", null, { why: missing });
+    else if (event.tx !== null && record.settleTx !== "" && event.tx !== record.settleTx) add("merchant", "event", "mismatch", against, { expected: event.tx, found: record.settleTx });
+    else if (event.ledger !== paidEvent.ledger || (!fixture && event.id !== paidEvent.id)) {
+      add("merchant", "event", "mismatch", against, { expected: `${event.id} @ ${event.ledger}`, found: `${paidEvent.id} @ ${paidEvent.ledger}` });
+    } else if (Date.parse(event.paidAt) !== record.paidAt) add("merchant", "event", "mismatch", against, { expected: event.paidAt, found: new Date(record.paidAt).toISOString() });
+    else sameEvent = add("merchant", "event", "pass", against);
 
     if (event === null) add("merchant", "event-amounts", "unavailable", null, { why: "no-event" });
     else if (record === null || invoice === null) add("merchant", "event-amounts", "unavailable", null, { why: missing });
     else if (BigInt(event.net) !== record.net || BigInt(event.fee) !== record.fee) {
-      add("merchant", "event-amounts", "mismatch", "merchant", { expected: `${event.net} + ${event.fee}`, found: `${record.net} + ${record.fee}` });
+      add("merchant", "event-amounts", "mismatch", against, { expected: `${event.net} + ${event.fee}`, found: `${record.net} + ${record.fee}` });
     } else if (BigInt(event.asked) !== invoice.amount) add("merchant", "event-amounts", "mismatch", "merchant", { expected: event.asked, found: text(invoice.amount) });
-    else add("merchant", "event-amounts", "pass", "merchant");
+    else add("merchant", "event-amounts", "pass", against);
 
     // A right to the file counts as shown only when the event it was granted on is the ledger's own for this invoice.
     if (merchant.entitlements === 0) add("merchant", "entitlement", "unavailable", "merchant", { why: "not-paid" });
     else if (invoice !== null && !isPaid) add("merchant", "entitlement", "mismatch", "merchant", { expected: "Paid", found: invoice.status });
     else if (checks.some((check) => check.layer === "merchant" && check.status === "mismatch")) add("merchant", "entitlement", "mismatch", "merchant", { expected: "1", found: "0" });
     else if (!sameEvent || invoice === null) add("merchant", "entitlement", "unavailable", "merchant", { why: missing });
-    else add("merchant", "entitlement", "pass", "merchant");
+    else add("merchant", "entitlement", "pass", against);
   }
 
   // --- the deployment -------------------------------------------------------
   const listed = deployment?.contracts.find((contract) => contract.id === proof.vault) ?? null;
   const build = listed === null ? null : (deployment?.builds.find((one) => one.sha256 === listed.build) ?? null);
   const code: Facts["code"] = {
-    runs: evidence.executable.read ? evidence.executable.value : null,
+    // What an RPC of another network says a contract runs is not this vault's code.
+    runs: evidence.executable.read && onNetwork ? evidence.executable.value : null,
     build: listed?.build ?? null,
     kind: build?.kind ?? null,
     tag: build?.kind === "release" ? build.tag : null,
@@ -435,7 +456,11 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
 
 /* ------------------------------------------------------- the public receipt */
 
-export const RECEIPT_SCHEMA = "waybill-public-receipt/1";
+/** Version 2 added the order's steps, and says MATCH where a fixture agrees instead of VERIFIED. */
+export const RECEIPT_SCHEMA = "waybill-public-receipt/2";
+
+/** A layer's verdict as the receipt says it: a fixture that agrees is a match, never verified. */
+export type ReceiptVerdict = Verdict | "MATCH";
 
 /**
  * What the page shows, prints and exports about a proof. Every field is
@@ -462,7 +487,13 @@ export interface PublicReceipt {
   };
   merchant: MerchantRecord | null;
   deployment: { runs: string | null; build: string | null; kind: "release" | "unattested" | null; tag: string | null; role: string | null };
-  verdicts: Record<Layer, Verdict>;
+  verdicts: Record<Layer, ReceiptVerdict>;
+  /**
+   * The order's five steps, as the order page marks them from the same two
+   * sides. Null without a merchant's record, and null when the invoice could
+   * not be read: the steps about the ledger are not drawn from the shop's word.
+   */
+  timeline: { key: StepKey; mark: Mark }[] | null;
   checks: Check[];
   coverage: { checks: number; agree: number; differ: number; unchecked: number };
 }
@@ -470,6 +501,7 @@ export interface PublicReceipt {
 export function receiptOf(proof: OrderProof, report: Report, checkedAt: string): PublicReceipt {
   const { facts } = report;
   const merchant = proof.merchant;
+  const word = (verdict: Verdict): ReceiptVerdict => (verdict === "VERIFIED" && proof.basis === "fixture" ? "MATCH" : verdict);
   return {
     schema: RECEIPT_SCHEMA,
     id: proof.id,
@@ -533,7 +565,8 @@ export function receiptOf(proof: OrderProof, report: Report, checkedAt: string):
             recordedAt: merchant.recordedAt,
           },
     deployment: { runs: facts.code.runs, build: facts.code.build, kind: facts.code.kind, tag: facts.code.tag, role: facts.code.role },
-    verdicts: { ledger: report.verdicts.ledger, merchant: report.verdicts.merchant, deployment: report.verdicts.deployment },
+    verdicts: { ledger: word(report.verdicts.ledger), merchant: word(report.verdicts.merchant), deployment: word(report.verdicts.deployment) },
+    timeline: report.model === null || facts.invoice === null ? null : report.model.timeline.map((step) => ({ key: step.key, mark: step.mark })),
     checks: report.checks.map((check) => ({
       layer: check.layer,
       key: check.key,
@@ -555,6 +588,33 @@ export function receiptOf(proof: OrderProof, report: Report, checkedAt: string):
 /** The receipt as a file: the same object, as text. */
 export const receiptText = (receipt: PublicReceipt) => `${JSON.stringify(receipt, null, 2)}\n`;
 
+/* ------------------------------------------------------- before publishing */
+
+/** A reason a checked proof should not be put on show. */
+export type Hold = "ledger-differs" | "merchant-differs" | "deployment-differs" | "ledger-not-paid" | "ledger-unchecked" | "merchant-unchecked";
+
+/**
+ * Why a proof, as checked just now, should not be published; none when it
+ * may. Nothing may differ in any layer; the invoice has to be paid, and the
+ * ledger read whole and live, agreeing; and a merchant's record, when there
+ * is one, has to agree with the vault's own paid event. The deployment may
+ * stay partial: no browser and no part of this check reads a release's
+ * signature.
+ */
+export function holdsOf(receipt: PublicReceipt): Hold[] {
+  const holds: Hold[] = [];
+  const agrees = (verdict: ReceiptVerdict) => verdict === "VERIFIED" || verdict === "MATCH";
+  for (const layer of ["ledger", "merchant", "deployment"] as const) if (receipt.verdicts[layer] === "MISMATCH") holds.push(`${layer}-differs`);
+  if (receipt.verdicts.ledger !== "MISMATCH" && !agrees(receipt.verdicts.ledger)) {
+    // An invoice that is not paid is said to be that, apart from a ledger that could not be read.
+    const ledger = receipt.checks.filter((check) => check.layer === "ledger");
+    if (ledger.some((check) => check.why === "not-paid")) holds.push("ledger-not-paid");
+    if (ledger.length === 0 || ledger.some((check) => (check.status === "unavailable" && check.why !== "not-paid") || check.source === "recorded")) holds.push("ledger-unchecked");
+  }
+  if (receipt.merchant !== null && receipt.verdicts.merchant !== "MISMATCH" && !agrees(receipt.verdicts.merchant)) holds.push("merchant-unchecked");
+  return holds;
+}
+
 /* ------------------------------------------------------------ verify again */
 
 /** What the page holds of its checks: the last receipt, and which run it is waiting for. */
@@ -564,12 +624,11 @@ export interface Checked {
   run: number;
   checking: boolean;
   receipt: PublicReceipt | null;
-  model: OrderModel | null;
 }
 
-export type Turn = { type: "start"; id: string } | { type: "done"; id: string; run: number; receipt: PublicReceipt; model: OrderModel | null };
+export type Turn = { type: "start"; id: string } | { type: "done"; id: string; run: number; receipt: PublicReceipt };
 
-export const unchecked = (id: string): Checked => ({ id, run: 0, checking: false, receipt: null, model: null });
+export const unchecked = (id: string): Checked => ({ id, run: 0, checking: false, receipt: null });
 
 /**
  * A press of Verify again starts a new run and keeps the last receipt on
@@ -581,5 +640,5 @@ export function turn(state: Checked, action: Turn): Checked {
   if (action.id !== state.id) return state;
   if (action.type === "start") return { ...state, run: state.run + 1, checking: true };
   if (action.run !== state.run) return state;
-  return { ...state, checking: false, receipt: action.receipt, model: action.model };
+  return { ...state, checking: false, receipt: action.receipt };
 }

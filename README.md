@@ -267,7 +267,11 @@ minutes: what Waybill is for, and three ways to see it work.
    gets it. The link only chooses the currency.
 2. **Simulate recovery**: the recovery lab, with no wallet and no ledger.
 3. **Verify an order**: a published order proof, one click away, read again
-   from testnet as it opens. No wallet and no login.
+   from testnet as it opens. No wallet and no login. The way in is named for
+   the proof it opens: while the only proof on testnet is of a payment
+   alone, it reads **Verify a payment** and the checked proof is a
+   **Payment proof**; "completed order" is said only of a shipped order of
+   the shop's.
 
 The page adds no feature of its own. Under the three ways in it checks the
 published proof as it loads and shows the three verdicts, then points at the
@@ -276,7 +280,10 @@ quick-start that needs no network, and the known limits.
 
 What it says is worked out from what the repository holds
 ([`web/lib/judge.ts`](web/lib/judge.ts)), not written in: which proof to
-show comes from the published list, the recovery figures from the lab's
+show comes from the published list (a shipped order on the network the site
+reads before a payment alone, the demo shop's vault before another, the
+newest payment first, or for payments alone the later invoice), the
+recovery figures from the lab's
 recording, and the release status from the deployment manifest. With no
 release in the manifest it says **"Not a verified deployment: no release has
 been cut"**; with one it names the release and the command that checks it.
@@ -309,6 +316,10 @@ What it shows, each with where it was read from:
 - **Webhook acknowledgement** and **product entitlement**, from the
   merchant's record. A right to the file is shown as granted only when the
   event the shop acknowledged is the vault's own paid event for that invoice.
+  When the invoice's events were read partly from a recording, the
+  merchant's layer is `PARTIAL` too, like the ledger's: its agreement with
+  the paid event may rest on the recording. The event is held to the
+  vault's own by transaction, event id, ledger and time.
 - **Deployment provenance**: the code the vault runs against
   [`deployments/testnet.json`](deployments/testnet.json), through the same
   `judge` that `npm run verify:deployment` uses.
@@ -338,22 +349,37 @@ Two proofs ship with the site:
 
 No order of the live demo shop is published yet. Publishing is a decision,
 so it is a command the shop's operator runs, never something the server does
-by itself:
+by itself. [`deploy/PROOF.md`](deploy/PROOF.md) is the way from a shipped
+order to a proof on the site: made in a private copy of the list, checked
+against the ledger, read, and only then brought into the site's list.
 
 ```sh
 npm run proof:publish -- --fixture                         # the simulated example, made again
 npm run proof:publish -- --ledger --vault <C…> --invoice 1 # an invoice with no shop order; reads testnet
-npm run proof:publish -- --state <folder> --order <id>     # a shipped order, from the shop's own files
+node node_modules/tsx/dist/cli.mjs scripts/proof.ts --state <folder> --order <id> --out <private list>
+                                                           # a shipped order, from the shop's own files;
+                                                           # without npm, which prints and logs the order's id
+npm run proof:publish -- --check <proof id> --out <list>   # the page's own check; exits 1 if it should not go out:
+                                                           # a difference, an unpaid invoice, a ledger not read whole
+npm run proof:publish -- --take <proof id> --from <list>   # one proof into the site's list, through the reader
 npm run proof:publish -- --remove <proof id>
 ```
+
+`--state` refuses an order that is not shipped, and one whose stored paid
+event names another vault, invoice, asset or amount than the state: a
+`shop.json` of one set-up beside the orders of another. A state file that
+does not read is refused without a line of it being printed.
 
 A proof's id is a one-way hash of the order's id. It opens the proof and
 nothing else: no order, no file and no pay link can be reached with it. A
 proof carries no order id, no address of a file, no signature, no webhook
 body and no payer's address, and the reader refuses any field it does not
-know. **Download JSON** and **Print** give the same facts as the screen:
-all three are drawn from one object,
-[`PublicReceipt`](web/lib/proof.ts).
+know. **Download JSON** and **Print** give the same facts as the screen,
+the order's five steps included: all three are drawn from one object,
+[`PublicReceipt`](web/lib/proof.ts) (`waybill-public-receipt/2`). Of a
+simulation the file says `MATCH`, as the page does, never `VERIFIED`, and
+the steps are drawn only when the invoice was read: the shop's word does
+not mark the ledger's steps done.
 
 ### Webhooks
 
@@ -505,7 +531,7 @@ which were.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 237 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 250 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run demo:integration   # the integration example, simulated locally; no network

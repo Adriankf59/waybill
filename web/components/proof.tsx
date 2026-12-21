@@ -31,8 +31,12 @@ export function ProofPage() {
 }
 
 function Proof() {
+  return <ProofFor asked={useSearchParams().get("id")} />;
+}
+
+/** The page for what the link asked for: one exact id, or none. Apart from `Proof` so it can be drawn for any address. */
+export function ProofFor({ asked }: { asked: string | null }) {
   const t = useT();
-  const asked = useSearchParams().get("id");
   if (!PUBLISHED.ok) {
     return (
       <>
@@ -123,7 +127,7 @@ function Receipt({ proof }: { proof: OrderProof }) {
   const check = useCallback(() => {
     const run = ++runs.current;
     dispatch({ type: "start", id: proof.id });
-    void checkProof(proof).then((checked) => dispatch({ type: "done", id: proof.id, run, receipt: checked.receipt, model: checked.model }));
+    void checkProof(proof).then((receipt) => dispatch({ type: "done", id: proof.id, run, receipt }));
   }, [proof]);
   useEffect(() => check(), [check]);
 
@@ -146,7 +150,7 @@ function Receipt({ proof }: { proof: OrderProof }) {
           </svg>
           {t("proof.index")}
         </Link>
-        <h1>{t("proof.title")}</h1>
+        <h1>{t(kindOf(proof) === "ledger" ? "proof.title.payment" : "proof.title")}</h1>
         <p className="mono">
           {t(`proof.kind.${kindOf(proof)}`)} · {t("pay.invoice")} {invoiceLabel(BigInt(proof.invoice))} · {proof.id}
         </p>
@@ -175,7 +179,7 @@ function Receipt({ proof }: { proof: OrderProof }) {
         </span>
       </div>
 
-      {receipt === null ? <Message title={t("proof.first")} detail={t(proof.basis === "fixture" ? "proof.first.fixture" : "proof.first.fine")} /> : <ReceiptView receipt={receipt} model={state.model} />}
+      {receipt === null ? <Message title={t("proof.first")} detail={t(proof.basis === "fixture" ? "proof.first.fixture" : "proof.first.fine")} /> : <ReceiptView receipt={receipt} />}
     </>
   );
 }

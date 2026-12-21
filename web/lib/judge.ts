@@ -37,18 +37,73 @@ export interface Featured {
   simulated: OrderProof | null;
 }
 
-/** The published proofs the page points at, by what they are and not by their ids. */
-export function featured(proofs: Proofs): Featured {
-  const onNetwork = proofs.proofs.filter((proof) => proof.basis === "testnet");
+/** What a proof is, as the pages name it: a shop's order, a payment on the ledger alone, or a simulation. */
+export type ProofKind = "order" | "ledger" | "fixture";
+export const kindOf = (proof: OrderProof): ProofKind => (proof.basis === "fixture" ? "fixture" : proof.merchant === null ? "ledger" : "order");
+
+/** The network the site reads, and the vaults the deployment manifest names with their roles. */
+export interface Site {
+  network: string;
+  contracts: readonly { id: string; role: string }[];
+}
+
+/**
+ * The published proofs the page points at, by what they are and not by their
+ * ids. A proof on another network than the one the site reads is never one
+ * of them: its ledger side cannot be read here. Of several that qualify, the
+ * one on the vault the manifest names as the demo shop comes first, then one
+ * on another vault it lists, then the rest; among those the newest payment,
+ * which the RPC is likeliest still to serve (for a payment alone, which
+ * carries no time, the later invoice of the same vault); and last the id, so
+ * that the same list always gives the same answer.
+ */
+export function featured(proofs: Proofs, site?: Site): Featured {
+  const rank = (proof: OrderProof) => {
+    const role = site?.contracts.find((contract) => contract.id === proof.vault)?.role;
+    return role === "demo-shop" ? 0 : role === undefined ? 2 : 1;
+  };
+  const paid = (proof: OrderProof) => Date.parse(proof.merchant?.event?.paidAt ?? "") || 0;
+  const later = (a: OrderProof, b: OrderProof) => (a.vault !== b.vault ? 0 : BigInt(b.invoice) > BigInt(a.invoice) ? 1 : BigInt(b.invoice) < BigInt(a.invoice) ? -1 : 0);
+  const best = (candidates: OrderProof[]) =>
+    [...candidates].sort((a, b) => rank(a) - rank(b) || paid(b) - paid(a) || later(a, b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0] ?? null;
+  const onNetwork = proofs.proofs.filter((proof) => proof.basis === "testnet" && (site === undefined || proof.network === site.network));
   return {
-    order: onNetwork.find((proof) => proof.merchant !== null && proof.merchant.entitlements === 1) ?? null,
-    ledger: onNetwork.find((proof) => proof.merchant === null) ?? null,
-    simulated: proofs.proofs.find((proof) => proof.basis === "fixture") ?? null,
+    order: best(onNetwork.filter((proof) => proof.merchant !== null && proof.merchant.entitlements === 1)),
+    ledger: best(onNetwork.filter((proof) => proof.merchant === null)),
+    simulated: best(proofs.proofs.filter((proof) => proof.basis === "fixture")),
   };
 }
 
-/** The proof "Verify an order" opens: what was read from a network before what was simulated. */
+/** The proof the third way in opens: a shipped order before a payment alone, and both before what was simulated. */
 export const firstProof = (found: Featured): OrderProof | null => found.order ?? found.ledger ?? found.simulated;
+
+/** The keys of what the third way in and the checked proof are called. */
+export interface Words {
+  path: string;
+  fine: string;
+  note: string | null;
+  title: string;
+  tags: string[];
+}
+
+/**
+ * What the third way in and the checked proof are called, by what the proof
+ * is. "Verify an order" and "Completed order proof" only for a shipped order
+ * of the shop's, read from a network; a payment on the ledger alone is
+ * called a payment, a simulation a simulation, and with no proof to open the
+ * way in is the list of published proofs.
+ */
+export const WORDS: Record<ProofKind | "none", Words> = {
+  order: { path: "judge.path.proof", fine: "judge.path.proof.fine", note: "judge.path.proof.order", title: "judge.live.title", tags: ["proof.src.ledger", "proof.src.merchant"] },
+  ledger: { path: "judge.path.payment", fine: "judge.path.proof.fine", note: "judge.path.proof.noOrder", title: "judge.live.title.payment", tags: ["proof.src.ledger"] },
+  fixture: { path: "judge.path.simulated", fine: "proof.simulated", note: "judge.path.proof.simulatedOnly", title: "judge.live.title.simulated", tags: ["proof.src.fixture"] },
+  none: { path: "proof.index", fine: "proof.index.lede", note: null, title: "judge.live.none", tags: [] },
+};
+
+export const wordsOf = (proof: OrderProof | null): Words => WORDS[proof === null ? "none" : kindOf(proof)];
+
+/** What the page says where the checked proof would be, when there is none to check. */
+export const noProofLine = (published: { ok: boolean; count: number }) => (!published.ok ? "proof.broken" : published.count === 0 ? "judge.live.none" : "judge.live.elsewhere");
 
 /**
  * Where the project stands on releases, as the manifest says.

@@ -9,7 +9,6 @@ import { executableOf } from "../../packages/release/src/ledger.ts";
 import { Vault } from "../../packages/sdk/src/index.ts";
 import { chain, vaultRecording } from "./config.ts";
 import { loadInvoiceEvents } from "./data.ts";
-import type { OrderModel } from "./order.ts";
 import { fixtureEvidence, gather, loadProofs, receiptOf, verifyProof, type OrderProof, type PublicReceipt, type Readers } from "./proof.ts";
 import published from "./proofs.json";
 
@@ -40,11 +39,11 @@ export function readersOf(proof: OrderProof): Readers {
 
 /**
  * Checks a proof now: reads its ledger side again (a simulated one reads the
- * fixture it carries, and no network) and returns the public receipt. A read
- * that fails does not make this fail: it comes back as unavailable.
+ * fixture it carries, and no network) and returns the public receipt, which
+ * is all the page draws, prints and exports. A read that fails does not make
+ * this fail: it comes back as unavailable.
  */
-export async function checkProof(proof: OrderProof): Promise<{ receipt: PublicReceipt; model: OrderModel | null }> {
+export async function checkProof(proof: OrderProof): Promise<PublicReceipt> {
   const evidence = proof.basis === "fixture" ? fixtureEvidence(proof) : await gather(readersOf(proof));
-  const report = verifyProof(proof, evidence, DEPLOYMENT);
-  return { receipt: receiptOf(proof, report, new Date().toISOString()), model: report.model };
+  return receiptOf(proof, verifyProof(proof, evidence, DEPLOYMENT), new Date().toISOString());
 }

@@ -12,8 +12,8 @@ import type { ReactNode } from "react";
 import { useLanguage, useT } from "../hooks/language.tsx";
 import { assetOf, chain, explorerContract, explorerTx } from "../lib/config.ts";
 import { money } from "../lib/format.ts";
-import type { OrderModel, StepKey } from "../lib/order.ts";
-import type { Check, Layer, PublicReceipt, Source, Verdict } from "../lib/proof.ts";
+import type { StepKey } from "../lib/order.ts";
+import type { Check, Layer, PublicReceipt, ReceiptVerdict, Source } from "../lib/proof.ts";
 import { invoiceLabel, shorten, when } from "../lib/ui.ts";
 import { OrderTimeline, PanelHead } from "./order-views.tsx";
 import { Message, StatusChip } from "./ui.tsx";
@@ -38,7 +38,7 @@ const STATUS_CHIPS: Record<string, { kind: string; label: string }> = {
 };
 
 /** The word for a verdict. A fixture that agrees is a match: "verified" is for what was read from a network. */
-export const verdictWord = (verdict: Verdict, basis: PublicReceipt["basis"]) => (verdict === "VERIFIED" && basis === "fixture" ? "MATCH" : verdict);
+export const verdictWord = (verdict: ReceiptVerdict, basis: PublicReceipt["basis"]) => (verdict === "VERIFIED" && basis === "fixture" ? "MATCH" : verdict);
 
 /** The three layers' verdicts, each as a word and what the word means. The colour repeats the word; it does not carry it. */
 export function Verdicts({ receipt }: { receipt: PublicReceipt }) {
@@ -81,7 +81,7 @@ function Section({ title, sources, children }: { title: string; sources: (Source
 
 const None = ({ t, text = "proof.unavailable" }: { t: T; text?: string }) => <span className="facts__none">{t(text)}</span>;
 
-export function ReceiptView({ receipt, model }: { receipt: PublicReceipt; model: OrderModel | null }) {
+export function ReceiptView({ receipt }: { receipt: PublicReceipt }) {
   const t = useT();
   const { lang } = useLanguage();
   const { ledger, merchant, deployment } = receipt;
@@ -116,9 +116,9 @@ export function ReceiptView({ receipt, model }: { receipt: PublicReceipt; model:
     <div className="proof__receipt">
       <Verdicts receipt={receipt} />
 
-      {model !== null ? (
+      {receipt.timeline !== null ? (
         <OrderTimeline
-          model={model}
+          model={{ timeline: receipt.timeline }}
           title={t("views.timeline")}
           who={`${t(SOURCES[receipt.basis === "fixture" ? "fixture" : "ledger"])} · ${t(SOURCES.merchant)}`}
           titles={{

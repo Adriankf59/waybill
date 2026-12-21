@@ -14,7 +14,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { parseDeployment } from "../../packages/release/src/deployment.ts";
 import { SimLedger } from "../../packages/shop/src/sim.ts";
 import { GUIDE } from "../lib/docs-content.ts";
-import { checkOf, CI_RUN, ciRunUrl, DEPLOYMENT_CHECK, featured, firstProof, linksOf, PATHS, proofPath, quickStart, recoveryFacts, releaseOf, VIDEO, type DeploymentCheck } from "../lib/judge.ts";
+import { checkOf, CI_RUN, ciRunUrl, DEPLOYMENT_CHECK, featured, firstProof, kindOf, linksOf, noProofLine, PATHS, proofPath, quickStart, recoveryFacts, releaseOf, VIDEO, WORDS, wordsOf, type DeploymentCheck } from "../lib/judge.ts";
 import { loadProofs, receiptOf, verifyProof, type LedgerEvidence, type OrderProof, type Proofs, type PublicReceipt, type Verdict } from "../lib/proof.ts";
 import { loadTrace, scenarioOf, viewOf } from "../lib/recovery.ts";
 import { currencyFrom } from "../lib/shop.ts";
@@ -33,6 +33,8 @@ const local = (href: string) => (href.startsWith("/") ? href.replace(/^(\/[\w-]+
 const hrefs = (markup: string) => [...markup.matchAll(/href="([^"]*)"/g)].map(([, href]) => local(href as string));
 
 const DEPLOYMENT = parseDeployment(JSON.parse(readFileSync("deployments/testnet.json", "utf8")));
+/** What the page ranks proofs by: the network it reads and the manifest's vaults. */
+const SITE = { network: DEPLOYMENT.network.passphrase, contracts: DEPLOYMENT.contracts };
 const published = (): Proofs => {
   const loaded = loadProofs(JSON.parse(readFileSync("web/lib/proofs.json", "utf8")));
   assert.ok(loaded.ok);
@@ -43,20 +45,31 @@ const ROUTES = ["/", ...readdirSync("web/app/(app)", { withFileTypes: true }).fi
 
 // --- J01 ------------------------------------------------------------------------------------
 
-test("J01 a finished order's proof is one click from the judge page, by a link that needs no wallet and no login", () => {
-  const found = featured(published());
+test("J01 the published proof is one click from the judge page, by a link that needs no wallet and no login, and is called what it is", () => {
+  const found = featured(published(), SITE);
   const first = firstProof(found) as OrderProof;
   // What was read from a network comes before what was simulated; both are published, by their own ids.
   assert.deepEqual([first.basis, found.simulated?.basis, found.ledger?.merchant], ["testnet", "fixture", null]);
   assert.equal(first, found.order ?? found.ledger);
+  // The page features what the site reads: the list it ships with gives the same answer with and without the manifest.
+  assert.deepEqual(featured(published()), found);
   assert.match(proofPath(first), /^\/proof\/\?id=[osl][0-9a-f]{24}$/);
   // The page links straight to it, twice (the third way in, and the proof it has already checked), and to the simulated whole order.
   assert.equal(hrefs(PAGE).filter((href) => href === proofPath(first)).length, 2);
   assert.ok(hrefs(PAGE).includes(proofPath(found.simulated as OrderProof)));
   assert.ok(PAGE.includes(en("judge.path.proof.go")) && PAGE.includes(en("judge.live.open")) && PAGE.includes(en("judge.path.proof.simulated")));
-  // The three ways in, in the order asked for, each with its own button.
+  // The three ways in, in the order asked for, each with its own button. The third is called what its proof is:
+  // with no order of the live shop published, a payment, never an order, and nothing on the page says completed.
   const paths = [...PAGE.matchAll(/<li class="card">.*?<h2>(.*?)<\/h2>/gs)].map(([, title]) => title);
-  assert.deepEqual(paths, [en("judge.path.checkout"), en("judge.path.lab"), en("judge.path.proof")]);
+  assert.equal(kindOf(first), found.order === null ? "ledger" : "order");
+  assert.deepEqual(paths, [en("judge.path.checkout"), en("judge.path.lab"), en(found.order === null ? "judge.path.payment" : "judge.path.proof")]);
+  if (found.order === null) {
+    for (const key of ["judge.path.proof", "judge.live.title", "judge.path.proof.order"]) assert.ok(!PAGE.includes(en(key)), key);
+    assert.ok(PAGE.includes(`<h2 id="judge-proof">${en("judge.live.title.payment")}</h2>`) && PAGE.includes(en("judge.path.proof.noOrder")));
+    // Its tags name the ledger and not a merchant's record, which it does not have.
+    const third = PAGE.slice(PAGE.indexOf(en("judge.path.payment")), PAGE.indexOf("</li>", PAGE.indexOf(en("judge.path.payment"))));
+    assert.ok(third.includes(en("proof.src.ledger")) && !third.includes(en("proof.src.merchant")));
+  }
   for (const href of [PATHS.xlm, PATHS.usdc, PATHS.lab]) assert.ok(hrefs(PAGE).includes(href), href);
   // The page is drawn at build time: it reads no address, so a direct visit and a refresh need nothing but the file.
   const shell = readFileSync("web/components/judge.tsx", "utf8");
@@ -91,6 +104,122 @@ test("J01 a finished order's proof is one click from the judge page, by a link t
   assert.equal(firstProof(featured({ schema: "waybill-order-proofs/1", proofs: [found.ledger as OrderProof, held, shipped, found.simulated as OrderProof] })), shipped);
 });
 
+test("J01 of several proofs the page features a shipped order on the network it reads: the demo shop's vault first, then the newest payment, whatever the list's order", () => {
+  const vaultOf = (role: string) => (DEPLOYMENT.contracts.find((contract) => contract.role === role) as { id: string }).id;
+  const [shop, legacy, example] = [vaultOf("demo-shop"), vaultOf("legacy"), vaultOf("example")];
+  const proofs = (list: OrderProof[]): Proofs => ({ schema: "waybill-order-proofs/1", proofs: list });
+  const shipped = (id: string, vault: string, paidAt: string, more: Partial<OrderProof> = {}): OrderProof => ({
+    id,
+    basis: "testnet",
+    network: NETWORK,
+    vault,
+    invoice: "1",
+    asset: XLM,
+    fixture: null,
+    merchant: {
+      product: "icons",
+      currency: "XLM",
+      asked: "100000000",
+      state: "fulfilled",
+      entitlements: 1,
+      deliveries: 1,
+      acknowledgedAt: paidAt,
+      fulfilledAt: paidAt,
+      review: null,
+      event: { id: "4294967296-0", tx: "cd".repeat(32), ledger: 1000, paidAt, asked: "100000000", net: "99500000", fee: "500000" },
+      recordedAt: paidAt,
+    },
+    ...more,
+  });
+  const both = (list: OrderProof[]) => [featured(proofs(list), SITE), featured(proofs([...list].reverse()), SITE)];
+
+  // An order of the demo shop's vault comes before one of the shop's old vault, even one paid later.
+  const oldShop = shipped(`o${"1".repeat(24)}`, legacy, "2026-12-21T05:00:00Z");
+  const newShop = shipped(`o${"f".repeat(24)}`, shop, "2026-12-21T03:32:01Z");
+  for (const found of both([oldShop, newShop])) assert.equal(found.order, newShop);
+  // Two of the same vault: the newer payment, which the RPC is likelier still to serve.
+  const earlier = shipped(`o${"0".repeat(24)}`, shop, "2026-12-21T01:00:00Z");
+  for (const found of both([earlier, newShop])) assert.equal(found.order, newShop);
+  // A vault the manifest lists comes before one it does not.
+  const stranger = shipped(`o${"2".repeat(24)}`, "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA", "2026-12-22T00:00:00Z");
+  for (const found of both([stranger, oldShop])) assert.equal(found.order, oldShop);
+  // The same payment time: the id decides, so the same list always gives the same proof.
+  const twin = shipped(`o${"e".repeat(24)}`, shop, "2026-12-21T03:32:01Z");
+  for (const found of both([newShop, twin])) assert.equal(found.order, twin);
+
+  // An order on another network than the site reads is not featured, even alone: the payment proof comes first then.
+  const payment: OrderProof = { id: `l${"1".repeat(24)}`, basis: "testnet", network: NETWORK, vault: example, invoice: "1", asset: XLM, merchant: null, fixture: null };
+  const away = shipped(`o${"3".repeat(24)}`, shop, "2026-12-23T00:00:00Z", { network: "Public Global Stellar Network ; September 2015" });
+  for (const found of both([away, payment])) assert.deepEqual([found.order, found.ledger, firstProof(found)], [null, payment, payment]);
+  // An order whose file the shop holds back is not a completed order, published or not.
+  const held = shipped(`o${"4".repeat(24)}`, shop, "2026-12-23T00:00:00Z");
+  held.merchant = { ...(held.merchant as NonNullable<OrderProof["merchant"]>), state: "needs_review", entitlements: 0, fulfilledAt: null, review: "other-amount", event: null };
+  for (const found of both([held, payment])) assert.deepEqual([found.order, firstProof(found)], [null, payment]);
+  // Payments alone: the demo shop's vault before an example vault, and of one vault the later invoice, whatever the ids.
+  const shopPayment: OrderProof = { ...payment, id: `l${"f".repeat(24)}`, vault: shop };
+  for (const found of both([payment, shopPayment])) assert.equal(found.ledger, shopPayment);
+  // The earlier invoice has the id that sorts first, so only the invoice's number can put the later one first.
+  const laterPayment: OrderProof = { ...shopPayment, id: `l${"9".repeat(24)}`, invoice: "50" };
+  const earlierPayment: OrderProof = { ...shopPayment, id: `l${"0".repeat(24)}`, invoice: "2" };
+  for (const found of both([earlierPayment, laterPayment])) assert.equal(found.ledger, laterPayment);
+  // An empty list features nothing, and the page then says so.
+  assert.deepEqual(featured(proofs([]), SITE), { order: null, ledger: null, simulated: null });
+});
+
+test("J01 the checked proof's heading says what it is: a completed order, a payment alone, or a simulation", () => {
+  const order: OrderProof = { ...proof, id: `o${"5".repeat(24)}`, merchant: { product: "icons", currency: "XLM", asked: "100000000", state: "fulfilled", entitlements: 1, deliveries: 1, acknowledgedAt: "2026-12-20T00:00:05Z", fulfilledAt: "2026-12-20T00:00:05Z", review: null, event: { id: "4294967296-0", tx: "cd".repeat(32), ledger: 1000, paidAt: "2026-12-20T00:00:00Z", asked: "100000000", net: "99500000", fee: "500000" }, recordedAt: "2026-12-20T01:00:00Z" } };
+  const simulated = (published().proofs.find((one) => one.basis === "fixture") as OrderProof);
+  for (const [one, title, kind] of [[proof, "judge.live.title.payment", "ledger"], [order, "judge.live.title", "order"], [simulated, "judge.live.title.simulated", "fixture"]] as const) {
+    const drawn = clean(renderToStaticMarkup(React.createElement(ProofStatus, { proof: one, receipt: null, checking: true, onAgain: () => undefined })));
+    assert.equal(kindOf(one), kind);
+    assert.ok(drawn.includes(`<h2 id="judge-proof">${en(title)}</h2>`), title);
+    assert.ok(drawn.includes(en(`proof.kind.${kind}`)), kind);
+    // Only a shipped order of the shop's is called completed, in either language.
+    assert.equal(drawn.includes(en("judge.live.title")), kind === "order", kind);
+    for (const lang of ["en", "id"] as const) {
+      const said = STRINGS[lang][title] as string;
+      assert.ok(said.length > 0, `${title} ${lang}`);
+      assert.equal(said === STRINGS[lang]["judge.live.title"], kind === "order", `${kind} ${lang}`);
+      assert.equal(/completed|selesai/i.test(said), kind === "order", `${kind} ${lang}: ${said}`);
+    }
+  }
+  assert.match(STRINGS.id["judge.live.title.payment"] as string, /pembayaran/i);
+  assert.doesNotMatch(STRINGS.id["judge.live.title.payment"] as string, /pesanan|selesai/i);
+  assert.doesNotMatch(en("judge.live.title.payment"), /order|complete/i);
+});
+
+test("J01 every kind of proof has its own words on the third way in, and with none the way in is the list", () => {
+  const order: OrderProof = { ...proof, id: `o${"6".repeat(24)}`, merchant: { product: "icons", currency: "XLM", asked: "1", state: "fulfilled", entitlements: 1, deliveries: 1, acknowledgedAt: "2026-12-20T00:00:05Z", fulfilledAt: "2026-12-20T00:00:05Z", review: null, event: { id: "4294967296-0", tx: "cd".repeat(32), ledger: 1000, paidAt: "2026-12-20T00:00:00Z", asked: "1", net: "1", fee: "0" }, recordedAt: "2026-12-20T01:00:00Z" } };
+  const simulated = published().proofs.find((one) => one.basis === "fixture") as OrderProof;
+  assert.deepEqual([wordsOf(order), wordsOf(proof), wordsOf(simulated), wordsOf(null)], [WORDS.order, WORDS.ledger, WORDS.fixture, WORDS.none]);
+  // An order names the ledger and the merchant's record; a payment the ledger alone; a simulation its fixture; no proof, nothing.
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(WORDS).map(([kind, words]) => [kind, [words.path, words.note, words.title, words.tags]])),
+    {
+      order: ["judge.path.proof", "judge.path.proof.order", "judge.live.title", ["proof.src.ledger", "proof.src.merchant"]],
+      ledger: ["judge.path.payment", "judge.path.proof.noOrder", "judge.live.title.payment", ["proof.src.ledger"]],
+      fixture: ["judge.path.simulated", "judge.path.proof.simulatedOnly", "judge.live.title.simulated", ["proof.src.fixture"]],
+      none: ["proof.index", null, "judge.live.none", []],
+    },
+  );
+  // The words of a shipped order are its own: no other kind says "Verify an order", "Completed order" or that a shipped order is published.
+  for (const [kind, words] of Object.entries(WORDS)) {
+    if (kind === "order") continue;
+    for (const key of [words.path, words.note, words.title]) {
+      for (const lang of ["en", "id"] as const) {
+        const said = key === null ? "" : (STRINGS[lang][key] as string);
+        assert.ok(key === null || said.length > 0, `${key} ${lang}`);
+        assert.doesNotMatch(said, /completed|selesai|Verify an order|Verifikasi sebuah pesanan|is a shipped order|sudah terkirim/i, `${kind} ${key} ${lang}`);
+      }
+    }
+  }
+  // A simulation's way in says what it is, not that it was read from the ledger.
+  assert.equal(WORDS.fixture.fine, "proof.simulated");
+  // With nothing to check: a list that does not read, an empty list, or proofs of another network only, each said for what it is.
+  assert.deepEqual([noProofLine({ ok: false, count: 0 }), noProofLine({ ok: true, count: 0 }), noProofLine({ ok: true, count: 2 })], ["proof.broken", "judge.live.none", "judge.live.elsewhere"]);
+  for (const key of ["judge.live.none", "judge.live.elsewhere", "proof.broken"]) for (const lang of ["en", "id"] as const) assert.ok((STRINGS[lang][key] ?? "").length > 0, `${key} ${lang}`);
+});
+
 // --- J02 ------------------------------------------------------------------------------------
 
 test("J02 the page is one a keyboard and a screen reader can use, and every line is in both languages", () => {
@@ -110,7 +239,7 @@ test("J02 the page is one a keyboard and a screen reader can use, and every line
   // The code sample can be reached and scrolled without a mouse.
   assert.match(PAGE, /<pre tabindex="0">/);
 
-  const sources = ["web/components/judge.tsx"].map((file) => readFileSync(file, "utf8")).join("\n");
+  const sources = ["web/components/judge.tsx", "web/lib/judge.ts"].map((file) => readFileSync(file, "utf8")).join("\n");
   const used = new Set<string>();
   for (const [, key] of sources.matchAll(/"((?:judge|common|proof|lab|shop|pay)\.[\w.-]+)"/g)) used.add(key as string);
   for (const role of ["demo-shop", "example", "legacy"]) used.add(`judge.dep.role.${role}`);

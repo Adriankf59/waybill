@@ -14,7 +14,7 @@ import { useCallback, useEffect, useReducer, useRef } from "react";
 
 import { useLanguage, useT } from "../hooks/language.tsx";
 import { chain, explorerContract } from "../lib/config.ts";
-import { checkOf, CI_RUN, ciRunUrl, DEPLOYMENT_CHECK, featured, firstProof, linksOf, PATHS, proofPath, quickStart, recoveryFacts, releaseOf, VIDEO, type Featured } from "../lib/judge.ts";
+import { checkOf, CI_RUN, ciRunUrl, DEPLOYMENT_CHECK, featured, firstProof, kindOf, linksOf, noProofLine, PATHS, proofPath, quickStart, recoveryFacts, releaseOf, VIDEO, wordsOf, type Featured } from "../lib/judge.ts";
 import { checkProof, DEPLOYMENT, PUBLISHED } from "../lib/proof-read.ts";
 import { turn, unchecked, type OrderProof, type PublicReceipt } from "../lib/proof.ts";
 import { loadTrace } from "../lib/recovery.ts";
@@ -24,11 +24,10 @@ import { Verdicts } from "./proof-receipt.tsx";
 import { AppHeader, CopyButton, Message, Spinner } from "./ui.tsx";
 
 const TRACE = loadTrace(recording);
-const FOUND: Featured = PUBLISHED.ok ? featured(PUBLISHED.proofs) : { order: null, ledger: null, simulated: null };
+const FOUND: Featured = PUBLISHED.ok ? featured(PUBLISHED.proofs, { network: chain.networkPassphrase, contracts: DEPLOYMENT?.contracts ?? [] }) : { order: null, ledger: null, simulated: null };
 const RELEASE = DEPLOYMENT === null ? null : releaseOf(DEPLOYMENT);
 /** The last run of the checker that ended VERIFIED, while it is still of this manifest. A record, not a check made here. */
 const CHECK = RELEASE === null ? null : checkOf(RELEASE, DEPLOYMENT_CHECK);
-const kindOf = (proof: OrderProof) => (proof.basis === "fixture" ? "fixture" : proof.merchant === null ? "ledger" : "order");
 
 const Arrow = () => (
   <svg viewBox="0 0 12 10" width="12" height="10" aria-hidden="true">
@@ -47,6 +46,7 @@ export function JudgePage() {
   const t = useT();
   const { lang } = useLanguage();
   const first = firstProof(FOUND);
+  const words = wordsOf(first);
   const facts = TRACE.ok ? recoveryFacts(TRACE.trace) : null;
   const links = RELEASE === null ? null : linksOf(RELEASE.repository);
   const onTestnet = RELEASE !== null && DEPLOYMENT?.network.passphrase === chain.networkPassphrase;
@@ -108,13 +108,17 @@ export function JudgePage() {
 
           <li className="card">
             <p className="judge__n mono">3</p>
-            <h2>{t("judge.path.proof")}</h2>
+            <h2>{t(words.path)}</h2>
             <p className="judge__tags">
-              <span className="lab__tag">{t(first?.basis === "fixture" ? "proof.src.fixture" : "proof.src.ledger")}</span>
+              {words.tags.map((tag) => (
+                <span className="lab__tag" key={tag}>
+                  {t(tag)}
+                </span>
+              ))}
               <span className="lab__tag">{t("judge.tag.noWallet")}</span>
             </p>
-            <p>{t("judge.path.proof.fine")}</p>
-            <p className="invoice__fine">{t(FOUND.order === null ? "judge.path.proof.noOrder" : "judge.path.proof.order")}</p>
+            <p>{t(words.fine)}</p>
+            {words.note === null ? null : <p className="invoice__fine">{t(words.note)}</p>}
             <div className="judge__go">
               {first === null ? (
                 <Link className="btn btn--blue" href={PATHS.proofs}>
@@ -136,7 +140,11 @@ export function JudgePage() {
           </li>
         </ol>
 
-        {first === null ? <Message kind="warn" title={t("judge.live.none")} /> : <LiveProof key={first.id} proof={first} />}
+        {first === null ? (
+          <Message kind="warn" title={t(noProofLine({ ok: PUBLISHED.ok, count: PUBLISHED.ok ? PUBLISHED.proofs.proofs.length : 0 }))} />
+        ) : (
+          <LiveProof key={first.id} proof={first} />
+        )}
 
         <section className="card panel judge__demo" aria-labelledby="judge-demo">
           <div className="panel__head">
@@ -320,7 +328,7 @@ function LiveProof({ proof }: { proof: OrderProof }) {
   const check = useCallback(() => {
     const run = ++runs.current;
     dispatch({ type: "start", id: proof.id });
-    void checkProof(proof).then(({ receipt, model }) => dispatch({ type: "done", id: proof.id, run, receipt, model }));
+    void checkProof(proof).then((receipt) => dispatch({ type: "done", id: proof.id, run, receipt }));
   }, [proof]);
   useEffect(() => check(), [check]);
   return <ProofStatus proof={proof} receipt={state.receipt} checking={state.checking} onAgain={check} />;
@@ -335,7 +343,7 @@ export function ProofStatus({ proof, receipt, checking, onAgain }: { proof: Orde
   return (
     <section className="card panel judge__proof proof" aria-labelledby="judge-proof">
       <div className="panel__head">
-        <h2 id="judge-proof">{t("judge.live.title")}</h2>
+        <h2 id="judge-proof">{t(wordsOf(proof).title)}</h2>
         <span className="panel__who">{t(simulated ? "proof.src.fixture" : "proof.src.ledger")}</span>
       </div>
       <p className="panel__lede">

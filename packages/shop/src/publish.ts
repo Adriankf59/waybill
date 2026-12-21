@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { StrKey } from "@stellar/stellar-sdk";
 
 import { parseSettlement, positionKey, type Invoice, type RawEvent, type Transfer } from "../../sdk/src/index.ts";
-import { readPaidEvent, type OrderView } from "./orders.ts";
+import { readPaidEvent, type Order, type OrderView } from "./orders.ts";
 import { FIXTURE_NETWORK, parseProofs, PROOFS_SCHEMA, type FixtureLedger, type MerchantRecord, type OrderProof, type Proofs } from "./proof.ts";
 
 const digest = (...parts: string[]) => createHash("sha256").update(["waybill-order-proof/1", ...parts].join("|")).digest("hex").slice(0, 24);
@@ -56,6 +56,25 @@ export function merchantRecordOf(order: OrderView, recordedAt: string, simulated
         : { id: event.id, tx: simulated ? null : event.tx, ledger: event.ledger, paidAt: event.paidAt, asked: event.amount, net: event.net, fee: event.fee },
     recordedAt,
   };
+}
+
+/**
+ * Why an order of the shop's state cannot be published, or null when it can.
+ * Read from the state alone, before anything is written: only a shipped
+ * order, whose stored paid event names this state's vault and the order's
+ * own invoice, asset and amount. An order does not record its vault, so a
+ * shop.json from another set-up than its orders would otherwise give a
+ * proof that names one vault and another vault's payment.
+ */
+export function publishProblem(order: Order, vault: string): "not-shipped" | "no-event" | "other-vault" | "other-invoice" | "other-asset" | "other-amount" | null {
+  if (order.fulfilledAt === null) return "not-shipped";
+  const event = order.delivery === null ? null : readPaidEvent(order.delivery.body);
+  if (event === null) return "no-event";
+  if (event.vault !== vault) return "other-vault";
+  if (event.invoice !== order.invoice) return "other-invoice";
+  if (event.asset !== order.asset) return "other-asset";
+  if (event.amount !== order.amount) return "other-amount";
+  return null;
 }
 
 /** The proof of an order of the shop's, on the network its vault is on. Its ledger side is read by whoever opens it. */

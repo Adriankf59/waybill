@@ -85,7 +85,8 @@ TypeScript reconciler that reports incoming payments to it. See
 - Order proofs: `packages/shop/src/proof.ts` (a published proof's schema
   and its strict reader; imports nothing, because the browser bundles it),
   `packages/shop/src/publish.ts` (makes proofs from the shop's answer; Node
-  only), `scripts/proof.ts` (`npm run proof:publish`),
+  only), `scripts/proof.ts` (`npm run proof:publish`; `deploy/PROOF.md` is
+  the operator's way from a shipped order to a proof on the site),
   `web/lib/proofs.json` (the published list, written by that command),
   `web/lib/proof.ts` (the check of one proof against the ledger, and the
   public receipt; pure but for the injected reads),
@@ -301,6 +302,18 @@ vault is a payment.
   hand. A test makes the simulated example again and compares it with the
   file: after a change to the engine or the shop that changes what happens,
   run `npm run proof:publish -- --fixture`.
+- A real order's proof is made into a private copy of the list (`--state …
+  --out`, run with node and tsx rather than npm, which prints and logs a
+  script's arguments, the order's id among them), checked with `--check`
+  (the page's own `checkProof`; it exits 1 while `holdsOf` names a reason:
+  a difference, an unpaid invoice, a ledger not read whole or live, a
+  merchant's record that does not agree), and brought into the site's list
+  with `--take --from`, which reads and writes through `parseProofs` and
+  `proofsText` (`deploy/PROOF.md`). `publishProblem` refuses an order whose
+  stored paid event names another vault, invoice, asset or amount than its
+  state: orders do not record their vault. A state file that does not read
+  is refused with a message of the command's own, never the parser's,
+  which quotes the text around the fault.
 - The proof page judges three layers apart (ledger, merchant record,
   deployment) and never merges them into one verdict. One confirmed
   difference is `MISMATCH` whatever else agrees or is missing; a check that
@@ -309,11 +322,29 @@ vault is a payment.
   match". A proof of one invoice is not an audit of its vault.
 - What the proof page draws, prints and exports is one `PublicReceipt`, made
   field by field in `receiptOf`. Give `ReceiptView` nothing else: a fact
-  that is not in the receipt is not on the page. A simulated proof names no
-  transaction and gets no explorer link.
+  that is not in the receipt is not on the page, the order's steps included
+  (`timeline`, null when the invoice was not read, so the shop's word never
+  marks a ledger step done). A simulated proof names no transaction, gets
+  no explorer link, and its receipt says `MATCH` where it agrees, never
+  `VERIFIED`.
+- The merchant's layer is held against the vault's own paid event: its
+  transaction, its event id (of a fixture, which keeps none, its ledger
+  only), its ledger and its time. When any of the invoice's events were
+  read from a recording, the checks that rest on that event carry the
+  source `recorded`, so the layer is `PARTIAL` at most, like the ledger's. `loadInvoiceEvents` calls an invoice's events whole only when
+  what was recorded and what the RPC serves run on without a gap from its
+  creation, and counts a ledger as read only when the RPC still served it.
 - The proof page only reads. The id from the link goes through
   `proofIdFrom` and is looked up by exact match in the bundled list; it is
   never shown back and never put into a request.
+- The judge page names a proof for what it is (`kindOf`): "Verify an
+  order" and "Completed order proof" only for a shipped order of the
+  shop's read from a network, "Verify a payment" and "Payment proof" for a
+  proof of the ledger alone, and a simulation as one. `featured` takes only
+  proofs on the network the site reads, and ranks the demo shop's vault
+  (from the manifest) first, then the newest payment (for payments alone
+  the later invoice of the same vault), then the id. Its words are
+  `WORDS` in `judge.ts`, one set per kind, and a set for no proof at all.
 - The judge page adds no feature and states nothing by hand. Which proof it
   shows, the recovery figures and the release status come from
   `web/lib/judge.ts`, which reads them off the published list, the

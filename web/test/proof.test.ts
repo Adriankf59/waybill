@@ -14,14 +14,19 @@ import { test } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { Networks, xdr } from "@stellar/stellar-sdk";
+import { Buffer } from "buffer";
+
 import { parseDeployment } from "../../packages/release/src/deployment.ts";
-import type { RawEvent } from "../../packages/sdk/src/index.ts";
+import { parseRecording, type Invoice, type RawEvent, type Recording, type RecordedEvent, type Vault } from "../../packages/sdk/src/index.ts";
 import { SimLedger } from "../../packages/shop/src/sim.ts";
+import { loadInvoiceEvents } from "../lib/data.ts";
 import { money } from "../lib/format.ts";
 import {
   findProof,
   fixtureEvidence,
   gather,
+  holdsOf,
   loadProofs,
   proofIdFrom,
   receiptOf,
@@ -107,8 +112,8 @@ function merchantOf(sim: SimLedger, id: bigint, more: Partial<MerchantRecord> = 
 const check = (report: Report, key: string) => report.checks.find((one) => one.key === key) as Check;
 const statuses = (report: Report, layer: string) => Object.fromEntries(report.checks.filter((one) => one.layer === layer).map((one) => [one.key, one.status]));
 const receipt = (proof: OrderProof, report: Report) => receiptOf(proof, report, "2026-12-20T12:00:00.000Z");
-const draw = (proof: OrderProof, report: Report) =>
-  renderToStaticMarkup(React.createElement(ReceiptView, { receipt: receipt(proof, report), model: report.model })).replaceAll("&#x27;", "'").replaceAll("&amp;", "&");
+const drawn = (made: PublicReceipt) => renderToStaticMarkup(React.createElement(ReceiptView, { receipt: made })).replaceAll("&#x27;", "'").replaceAll("&amp;", "&");
+const draw = (proof: OrderProof, report: Report) => drawn(receipt(proof, report));
 
 // --- P01: what a proof shows ----------------------------------------------------------------
 
@@ -333,19 +338,19 @@ test("P02 Verify again reads everything again, and an answer that comes late cha
   const first = receipt(proofOf(), before);
   const second = receipt(proofOf(), after);
   const idle = unchecked(proofOf().id);
-  assert.deepEqual(idle, { id: proofOf().id, run: 0, checking: false, receipt: null, model: null });
+  assert.deepEqual(idle, { id: proofOf().id, run: 0, checking: false, receipt: null });
   const started = turn(idle, { type: "start", id: idle.id });
   assert.deepEqual([started.run, started.checking, started.receipt], [1, true, null]);
-  const shown = turn(started, { type: "done", id: idle.id, run: 1, receipt: first, model: null });
+  const shown = turn(started, { type: "done", id: idle.id, run: 1, receipt: first });
   assert.deepEqual([shown.checking, shown.receipt], [false, first]);
   const again = turn(shown, { type: "start", id: idle.id });
   assert.deepEqual([again.run, again.checking, again.receipt], [2, true, first]);
   // The first run's answer arrives once more, late: it is not the newest run's, and changes nothing.
-  assert.equal(turn(again, { type: "done", id: idle.id, run: 1, receipt: first, model: null }), again);
+  assert.equal(turn(again, { type: "done", id: idle.id, run: 1, receipt: first }), again);
   // An answer for another proof changes nothing either, whatever its run.
-  assert.equal(turn(again, { type: "done", id: `l${"9".repeat(24)}`, run: 2, receipt: second, model: null }), again);
+  assert.equal(turn(again, { type: "done", id: `l${"9".repeat(24)}`, run: 2, receipt: second }), again);
   assert.equal(turn(again, { type: "start", id: `l${"9".repeat(24)}` }), again);
-  assert.deepEqual(turn(again, { type: "done", id: idle.id, run: 2, receipt: second, model: null }).receipt, second);
+  assert.deepEqual(turn(again, { type: "done", id: idle.id, run: 2, receipt: second }).receipt, second);
 });
 
 // --- P03: when something is not what was expected -------------------------------------------------
@@ -373,7 +378,7 @@ test("P03 a wrong id opens nothing: no nearest match, no default, and no other o
   assert.equal(loadProofs(undefined).ok, false);
 });
 
-test("P03 another vault's invoice, another asset, another network or an invoice that is not there is a mismatch, never somebody else's proof", () => {
+test("P03 an invoice that is not there, another invoice's transfer or another network is a mismatch, never somebody else's proof", () => {
   const { sim, id } = vaultOf();
   sim.pay(id, PRICE);
   // The vault has no invoice with that number.
@@ -404,6 +409,8 @@ test("P03 another vault's invoice, another asset, another network or an invoice 
   const awayReceipt = receipt(proofOf(), away);
   assert.deepEqual([awayReceipt.ledger.invoice, awayReceipt.ledger.payments, awayReceipt.ledger.settlement, awayReceipt.ledger.feeBps], [null, [], null, null]);
   assert.equal(away.verdicts.deployment, "MISMATCH");
+  // What that RPC says the contract runs is not shown as this vault's code either.
+  assert.deepEqual([away.facts.code.runs, awayReceipt.deployment.runs, awayReceipt.timeline], [null, null, null]);
 });
 
 test("P03 missing data and an RPC that fails: partial or unavailable, with the reason, and the merchant's record shown as its own word", async () => {
@@ -437,10 +444,13 @@ test("P03 missing data and an RPC that fails: partial or unavailable, with the r
   assert.ok(dark.checks.filter((one) => one.layer !== "deployment" || one.key !== "dep-release").every((one) => one.status === "unavailable"));
   const darkReceipt = receipt(whole, dark);
   assert.deepEqual([darkReceipt.ledger.invoice, darkReceipt.ledger.settlement, darkReceipt.deployment.runs, darkReceipt.coverage.agree], [null, null, null, 0]);
+  // The steps about the ledger are not drawn from the shop's word: with no reading there are no steps at all.
+  assert.equal(darkReceipt.timeline, null);
   // The merchant's record is still shown, as the merchant's, and nothing on the page is called verified.
   const page = draw(whole, dark);
   assert.ok(page.includes(en("proof.h.entitlement")) && page.includes(en("proof.unavailable")) && page.includes(en("proof.why.unread")));
   assert.ok(!page.includes(`>${en("proof.verdict.VERIFIED")}<`) && !page.includes(en("status.paid")));
+  assert.doesNotMatch(page, /data-p="done"/);
   assert.equal([...page.matchAll(new RegExp(`>${en("proof.verdict.UNAVAILABLE")}<`, "g"))].length, 6);
 });
 
@@ -461,6 +471,10 @@ test("P03 a simulated example checks its own fixture, is never called verified, 
   assert.ok(page.includes(en("proof.noTx")) && page.includes(en("proof.dep.fixture")));
   assert.doesNotMatch(page, /href=|[0-9a-f]{64}|stellar\.expert/);
   assert.doesNotMatch(receiptText(receipt(example, report)), /[0-9a-f]{64}|Test SDF/);
+  // The file says it the same way the page does: a match with the fixture, and never the word verified.
+  assert.deepEqual(receipt(example, report).verdicts, { ledger: "MATCH", merchant: "MATCH", deployment: "UNAVAILABLE" });
+  assert.doesNotMatch(receiptText(receipt(example, report)), /VERIFIED/);
+  assert.deepEqual(holdsOf(receipt(example, report)), []);
   // A fixture that was changed after it was made no longer matches.
   const forged = JSON.parse(JSON.stringify(example)) as OrderProof;
   (forged.fixture as NonNullable<OrderProof["fixture"]>).transfers[1] = { ...(forged.fixture as NonNullable<OrderProof["fixture"]>).transfers[1], amount: "59999999" } as never;
@@ -468,14 +482,262 @@ test("P03 a simulated example checks its own fixture, is never called verified, 
   assert.throws(() => fixtureEvidence(proofOf()), /carries no fixture/);
 });
 
+// --- F03 (stage 3F): the check of an order refuses what does not hold, and says how far it got ---------
+
+const eventOf = (record: MerchantRecord) => record.event as NonNullable<MerchantRecord["event"]>;
+
+test("F03 a shop's record held against a paid event read from a recording is partial, never verified; a difference found there is still one", () => {
+  const { sim, id } = vaultOf();
+  sim.pay(id, PRICE);
+  const whole = proofOf({ id: `o${"1".repeat(24)}`, merchant: merchantOf(sim, id) });
+  const kept = evidenceOf(sim, id);
+  if (kept.events.read) kept.events.value.recorded = true;
+  const report = verifyProof(whole, kept, DEPLOYMENT, NOW);
+  assert.deepEqual(report.verdicts, { ledger: "PARTIAL", merchant: "PARTIAL", deployment: "PARTIAL" });
+  // The order's amount is held against the invoice read now; the event, its amounts and the right rest on the recording.
+  const merchant = ["order-amount", "event", "event-amounts", "entitlement"].map((key) => [check(report, key).status, check(report, key).source]);
+  assert.deepEqual(merchant, [["pass", "merchant"], ["pass", "recorded"], ["pass", "recorded"], ["pass", "recorded"]]);
+  assert.deepEqual(holdsOf(receipt(whole, report)), ["ledger-unchecked", "merchant-unchecked"]);
+  assert.ok(!draw(whole, report).includes(`>${en("proof.verdict.VERIFIED")}<`));
+  // Read live, the same record is verified.
+  assert.equal(verifyProof(whole, evidenceOf(sim, id), DEPLOYMENT, NOW).verdicts.merchant, "VERIFIED");
+  const lied = proofOf({ merchant: merchantOf(sim, id, { event: { ...eventOf(merchantOf(sim, id)), tx: "ef".repeat(32) } }) });
+  assert.equal(verifyProof(lied, kept, DEPLOYMENT, NOW).verdicts.merchant, "MISMATCH");
+});
+
+test("F03 the shop's record is held to the vault's own invoice and paid event: asset, an invoice the vault lacks, another vault, the amounts and the moment", () => {
+  const { sim, id } = vaultOf();
+  sim.pay(id, PRICE);
+  const good = merchantOf(sim, id);
+
+  // The order is in another asset than the invoice: the ledger's asset differs, and so does the shop's order.
+  const otherAsset = verifyProof(proofOf({ asset: USDC, merchant: good }), evidenceOf(sim, id), DEPLOYMENT, NOW);
+  assert.deepEqual(otherAsset.verdicts, { ledger: "MISMATCH", merchant: "MISMATCH", deployment: "PARTIAL" });
+  assert.deepEqual([check(otherAsset, "order-amount").status, check(otherAsset, "order-amount").expected, check(otherAsset, "order-amount").found], ["mismatch", `100000000 ${USDC}`, `100000000 ${XLM}`]);
+  assert.equal(check(otherAsset, "entitlement").status, "mismatch");
+
+  // The vault was read and has no invoice 9: the shop's order on it is a difference, and every gap says why.
+  const absent = verifyProof(proofOf({ invoice: "9", merchant: good }), evidenceOf(sim, 9n), DEPLOYMENT, NOW);
+  assert.deepEqual([absent.verdicts.ledger, absent.verdicts.merchant], ["MISMATCH", "MISMATCH"]);
+  assert.deepEqual([check(absent, "order-amount").status, check(absent, "order-amount").why, check(absent, "order-amount").found], ["mismatch", "no-invoice", "none"]);
+  for (const key of ["transfers", "total", "payout", "fee", "event", "event-amounts"]) assert.equal(check(absent, key).why, "no-invoice", key);
+  assert.equal(check(absent, "entitlement").status, "mismatch");
+  // An invoice that could not be read is not a difference: the same record is unchecked.
+  const unread = verifyProof(proofOf({ invoice: "9", merchant: good }), evidenceOf(sim, 9n, { invoice: { read: false, why: "timeout" } }), DEPLOYMENT, NOW);
+  assert.deepEqual([unread.verdicts.merchant, check(unread, "order-amount").status, check(unread, "order-amount").why], ["UNAVAILABLE", "unavailable", "unread"]);
+
+  // The record names a paid event of another vault, with the same invoice number and amount: not this vault's event.
+  const elsewhere = new SimLedger("CA5VSIYZNF72MA5UP5YGMO3GHGYVXGWZWZPVLYAB4MSJALCFB4NW6YLQ", () => NOW, 50n, 5000);
+  const theirs = elsewhere.issue({ asset: XLM, amount: PRICE }).invoiceId;
+  elsewhere.pay(theirs, PRICE);
+  assert.equal(theirs, id);
+  const borrowed = verifyProof(proofOf({ merchant: merchantOf(elsewhere, theirs) }), evidenceOf(sim, id), DEPLOYMENT, NOW);
+  assert.deepEqual([borrowed.verdicts.ledger, borrowed.verdicts.merchant, check(borrowed, "event").status, check(borrowed, "entitlement").status], ["VERIFIED", "MISMATCH", "mismatch", "mismatch"]);
+
+  // The same transaction, other amounts: one unit moved from the shop to the fee.
+  const amounts = verifyProof(proofOf({ merchant: merchantOf(sim, id, { event: { ...eventOf(good), net: String(BigInt(eventOf(good).net) - 1n), fee: String(BigInt(eventOf(good).fee) + 1n) } }) }), evidenceOf(sim, id), DEPLOYMENT, NOW);
+  assert.deepEqual([amounts.verdicts.merchant, check(amounts, "event").status, check(amounts, "event-amounts").status, check(amounts, "entitlement").status], ["MISMATCH", "pass", "mismatch", "mismatch"]);
+  assert.deepEqual([check(amounts, "event-amounts").expected, check(amounts, "event-amounts").found], ["99499999 + 500001", "99500000 + 500000"]);
+  // The event the shop names asked another amount than the invoice.
+  const asked = verifyProof(proofOf({ merchant: merchantOf(sim, id, { event: { ...eventOf(good), asked: "100000001" } }) }), evidenceOf(sim, id), DEPLOYMENT, NOW);
+  assert.deepEqual([check(asked, "event-amounts").status, check(asked, "event-amounts").expected], ["mismatch", "100000001"]);
+  // The same transaction and moment, but another event, or the event in another ledger: not the vault's own paid event.
+  for (const other of [{ id: `${eventOf(good).id.split("-")[0]}-7` }, { ledger: eventOf(good).ledger + 1 }]) {
+    const named = verifyProof(proofOf({ merchant: merchantOf(sim, id, { event: { ...eventOf(good), ...other } }) }), evidenceOf(sim, id), DEPLOYMENT, NOW);
+    assert.deepEqual([named.verdicts.ledger, named.verdicts.merchant, check(named, "event").status, check(named, "entitlement").status], ["VERIFIED", "MISMATCH", "mismatch", "mismatch"], JSON.stringify(other));
+    assert.match(check(named, "event").found ?? "", new RegExp(`^${eventOf(good).id} @ ${eventOf(good).ledger}$`));
+  }
+  // The same transaction a second later: not the moment the vault marked it paid.
+  const later = new Date(Date.parse(eventOf(good).paidAt) + 1000).toISOString().replace(/\.000Z$/, "Z");
+  const moment = verifyProof(proofOf({ merchant: merchantOf(sim, id, { event: { ...eventOf(good), paidAt: later } }) }), evidenceOf(sim, id), DEPLOYMENT, NOW);
+  assert.deepEqual([check(moment, "event").status, check(moment, "event").expected, moment.verdicts.merchant], ["mismatch", later, "MISMATCH"]);
+});
+
+test("F03 the layers stay apart: a counted payment that was another invoice's is the ledger's difference, and the shop's agreement with the paid event is reported as it is", () => {
+  const { sim, id } = vaultOf();
+  sim.pay(id, PRICE);
+  const second = sim.issue({ asset: XLM, amount: 70_000_000n }).invoiceId;
+  sim.pay(second, 70_000_000n);
+  const crossed = evidenceOf(sim, id);
+  if (crossed.events.read) {
+    const stolen = crossed.events.value.transfers.find((transfer) => transfer.muxId === second);
+    const settled = crossed.events.value.own.find((event) => event.topics[0] === "invoice_settled") as RawEvent;
+    (settled.data as { toid: bigint }).toid = (stolen as { position: { toid: bigint } }).position.toid;
+  }
+  const whole = proofOf({ id: `o${"1".repeat(24)}`, merchant: merchantOf(sim, id) });
+  const report = verifyProof(whole, crossed, DEPLOYMENT, NOW);
+  assert.deepEqual([report.verdicts.ledger, check(report, "transfers").status, report.verdicts.merchant, check(report, "entitlement").status], ["MISMATCH", "mismatch", "VERIFIED", "pass"]);
+  // Such a proof is not one to publish: one difference in any layer holds it back.
+  assert.deepEqual(holdsOf(receipt(whole, report)), ["ledger-differs"]);
+});
+
+test("F03 a vault that runs the released build: the browser's verdict stays partial and says the release is not checked here", () => {
+  const SHOP = DEPLOYMENT.contracts.find((one) => one.role === "demo-shop");
+  assert.ok(SHOP !== undefined);
+  const release = DEPLOYMENT.builds.find((one) => one.sha256 === SHOP.build);
+  assert.ok(release !== undefined && release.kind === "release");
+  const { sim, id } = vaultOf();
+  sim.pay(id, PRICE);
+  const proof = proofOf({ vault: SHOP.id });
+  const report = verifyProof(proof, evidenceOf(sim, id, { executable: { read: true, value: SHOP.build } }), DEPLOYMENT, NOW);
+  assert.deepEqual(statuses(report, "deployment"), { "dep-network": "pass", "dep-code": "pass", "dep-release": "unavailable" });
+  assert.deepEqual([report.verdicts.deployment, check(report, "dep-release").why, check(report, "dep-release").source], ["PARTIAL", "release-unchecked", "manifest"]);
+  const made = receipt(proof, report);
+  assert.deepEqual(made.deployment, { runs: SHOP.build, build: SHOP.build, kind: "release", tag: release.tag, role: "demo-shop" });
+  const page = draw(proof, report);
+  assert.ok(page.includes(en("proof.why.release-unchecked")) && page.includes(en("proof.dep.release").replace("{tag}", release.tag)));
+  assert.ok(!page.includes(`data-layer="deployment"><dt>${en("proof.layer.deployment")}</dt><dd><b data-v="VERIFIED"`));
+  // Other code on that vault than the release: a difference, said with both hashes.
+  const swapped = verifyProof(proof, evidenceOf(sim, id, { executable: { read: true, value: "f".repeat(64) } }), DEPLOYMENT, NOW);
+  assert.deepEqual([swapped.verdicts.deployment, check(swapped, "dep-code").expected, check(swapped, "dep-code").found], ["MISMATCH", SHOP.build, "f".repeat(64)]);
+});
+
+/** A vault whose RPC serves the events of a recording from `oldest()` on, in the shape the network sends them. */
+function servedFrom(recording: Recording, oldest: () => number, latest: number): Vault {
+  const rpc = (event: RecordedEvent) => ({
+    id: event.id,
+    ledger: event.ledger,
+    ledgerClosedAt: event.ledgerClosedAt,
+    txHash: event.txHash,
+    contractId: { contractId: () => event.contractId },
+    topic: event.topics.map((topic) => xdr.ScVal.fromXDR(topic, "base64")),
+    value: xdr.ScVal.fromXDR(event.value, "base64"),
+  });
+  const server = {
+    getHealth: async () => ({ oldestLedger: oldest(), latestLedger: latest }),
+    getEvents: async ({ filters, startLedger, endLedger }: { filters: { contractIds?: string[]; topics: string[][] }[]; startLedger: number; endLedger: number }) => {
+      const filter = filters[0] as { contractIds?: string[]; topics: string[][] };
+      const shape = filter.topics[0] as string[];
+      // The vault's own events about one invoice, or token transfers addressed to the vault.
+      const pool =
+        filter.contractIds === undefined
+          ? recording.transfers.filter((event) => event.topics[0] === shape[0] && event.topics[2] === shape[2])
+          : recording.own.filter((event) => filter.contractIds?.includes(event.contractId) && event.topics[1] === shape[1]);
+      return { events: pool.filter((event) => event.ledger >= startLedger && event.ledger < endLedger).map(rpc), latestLedger: latest };
+    },
+  };
+  return { id: recording.vault, chain: { server, networkPassphrase: recording.networkPassphrase } } as unknown as Vault;
+}
+
+test("F03 one invoice's events: a recording counts only as far as it reaches, a gap is not read as nothing, and a ledger the RPC dropped meanwhile is not called empty", async () => {
+  const shipped = parseRecording(JSON.parse(readFileSync(`history/${VAULT}.json`, "utf8")));
+  assert.ok(shipped !== null && shipped.networkPassphrase === Networks.TESTNET);
+  // Invoice 1 of the example vault: opened at 6250278, paid by a transfer at 6250281, settled and paid out at 6250288.
+  const last = (shipped.ranges.at(-1) as [number, number])[1];
+  const paidInvoice: Invoice = { asset: XLM, amount: 250_000_000n, received: 250_000_000n, refunded: 0n, paidOut: 250_000_000n, expiresAt: 0n, metaHash: Buffer.alloc(32), status: "Paid" };
+  const evidence = (events: Awaited<ReturnType<typeof loadInvoiceEvents>>): LedgerEvidence => ({
+    basis: "testnet",
+    network: { read: true, value: NETWORK },
+    invoice: { read: true, value: paidInvoice },
+    events: { read: true, value: events },
+    feeBps: { read: true, value: 50 },
+    executable: { read: true, value: BUILD },
+  });
+
+  // Everything still served: read from the RPC alone, whole, and nothing rests on a recording.
+  const live = await loadInvoiceEvents(servedFrom(shipped, () => 6_250_000, last), 1n);
+  assert.deepEqual([live.complete, live.recorded, live.ledgers, live.transfers.length, live.own.length], [true, false, [[6_250_281, 6_250_281]], 1, 3]);
+  assert.equal(verifyProof(proofOf(), evidence(live), DEPLOYMENT, NOW).verdicts.ledger, "VERIFIED");
+
+  // The RPC has dropped all of it, and the recording runs on up to where the RPC begins: whole, and partial for resting on it.
+  const after = last + 50_000;
+  const joined: Recording = { ...shipped, ranges: [[shipped.ranges[0]?.[0] as number, after + 9]] };
+  const kept = await loadInvoiceEvents(servedFrom(shipped, () => after, after + 100), 1n, async () => joined);
+  assert.deepEqual([kept.complete, kept.recorded, kept.ledgers, kept.transfers.length], [true, true, [[6_250_281, 6_250_281]], 1]);
+  const keptReport = verifyProof(proofOf(), evidence(kept), DEPLOYMENT, NOW);
+  assert.deepEqual([keptReport.verdicts.ledger, check(keptReport, "total").status, check(keptReport, "total").source], ["PARTIAL", "pass", "recorded"]);
+
+  // The recording stops long before the RPC begins: what happened between was read by nobody, so the events are not whole.
+  const gapped = await loadInvoiceEvents(servedFrom(shipped, () => after, after + 100), 1n, async () => shipped);
+  assert.deepEqual([gapped.complete, gapped.recorded], [false, true]);
+  // Recorded up to the payment only: the settlement fell in the gap. Not a difference, a check that could not be made.
+  const early: Recording = { ...shipped, ranges: [[6_250_278, 6_250_285]], own: shipped.own.filter((event) => event.ledger <= 6_250_285), transfers: shipped.transfers.filter((event) => event.ledger <= 6_250_285) };
+  const cut = await loadInvoiceEvents(servedFrom(early, () => after, after + 100), 1n, async () => early);
+  assert.deepEqual([cut.complete, cut.recorded, cut.own.map((event) => event.topics[0])], [false, true, ["invoice_created"]]);
+  const cutReport = verifyProof(proofOf(), evidence(cut), DEPLOYMENT, NOW);
+  assert.deepEqual([cutReport.verdicts.ledger, check(cutReport, "total").status, check(cutReport, "total").why, check(cutReport, "transfers").why], ["PARTIAL", "unavailable", "no-events", "no-events"]);
+  // A recording of another vault or another network is not used at all.
+  assert.deepEqual(
+    [await loadInvoiceEvents(servedFrom(shipped, () => after, after + 100), 1n, async () => ({ ...joined, vault: "CCCJ3XA6AOOBRZY6DAZAFAOF3G4RTD5PKXIDSK7HOJTWQXMWSAGL62NU" })), await loadInvoiceEvents(servedFrom(shipped, () => after, after + 100), 1n, async () => ({ ...joined, networkPassphrase: Networks.PUBLIC }))].map((one) => [one.recorded, one.complete, one.own.length]),
+    [[false, false, 0], [false, false, 0]],
+  );
+
+  // The RPC drops the payment's ledger between the first read and the look at that ledger: it was not read, and is not said to hold nothing.
+  let healthChecks = 0;
+  const slipping = servedFrom(shipped, () => (++healthChecks === 1 ? 6_250_000 : 6_250_290), last);
+  const slipped = await loadInvoiceEvents(slipping, 1n);
+  assert.deepEqual([slipped.complete, slipped.ledgers, slipped.transfers.length], [true, [], 0]);
+  const slippedReport = verifyProof(proofOf(), evidence(slipped), DEPLOYMENT, NOW);
+  assert.deepEqual([slippedReport.verdicts.ledger, check(slippedReport, "transfers").status, check(slippedReport, "transfers").why], ["PARTIAL", "unavailable", "no-events"]);
+});
+
+test("F03 before a proof is published: any difference holds it back, so does a ledger not read whole, and a shop's record that does not agree", () => {
+  const { sim, id } = vaultOf();
+  sim.pay(id, PRICE);
+  const order = proofOf({ id: `o${"1".repeat(24)}`, merchant: merchantOf(sim, id) });
+  const holds = (proof: OrderProof, more: Partial<LedgerEvidence> = {}) => holdsOf(receipt(proof, verifyProof(proof, evidenceOf(sim, id, more), DEPLOYMENT, NOW)));
+  // A shipped order read whole and agreeing, and a payment alone: both may be published. The deployment's partial verdict holds nothing back.
+  assert.deepEqual([holds(order), holds(proofOf())], [[], []]);
+  const unread = { read: false, why: "timeout" } as const;
+  assert.deepEqual(holds(order, { events: unread }), ["ledger-unchecked", "merchant-unchecked"]);
+  assert.deepEqual(holds(proofOf(), { events: unread }), ["ledger-unchecked"]);
+  assert.deepEqual(holds(proofOf({ merchant: merchantOf(sim, id, { asked: "1" }) })), ["merchant-differs"]);
+  assert.deepEqual(holds(order, { executable: { read: true, value: "f".repeat(64) } }), ["deployment-differs"]);
+  assert.deepEqual(holds(order, { network: { read: true, value: Networks.PUBLIC } }), ["ledger-differs", "deployment-differs", "merchant-unchecked"]);
+  const dead = { network: unread, invoice: unread, events: unread, feeBps: unread, executable: unread };
+  assert.deepEqual(holds(order, dead), ["ledger-unchecked", "merchant-unchecked"]);
+  // An invoice read whole that is not paid, or was paid in part and sent back: said to be unpaid, not unread.
+  const open = vaultOf();
+  const refunded = vaultOf();
+  refunded.sim.pay(refunded.id, 40_000_000n);
+  refunded.sim.refund(refunded.id, 40_000_000n);
+  for (const [one, status] of [[open, "awaiting"], [refunded, "refunded"]] as const) {
+    const made = receipt(proofOf(), verifyProof(proofOf(), evidenceOf(one.sim, one.id), DEPLOYMENT, NOW));
+    assert.deepEqual([made.ledger.invoice?.status, made.verdicts.ledger, holdsOf(made)], [status, "PARTIAL", ["ledger-not-paid"]]);
+  }
+  // Unpaid and partly unread: both reasons.
+  const unpaidUnread = receipt(proofOf(), verifyProof(proofOf(), evidenceOf(open.sim, open.id, { feeBps: unread, events: unread }), DEPLOYMENT, NOW));
+  assert.deepEqual(holdsOf(unpaidUnread), ["ledger-not-paid", "ledger-unchecked"]);
+});
+
 // --- P04: one allowlist for the screen, the print and the file ----------------------------------
+
+/** Every key a receipt may have, at each place in it. A key that is not listed for its place is one the receipt does not name. */
+const RECEIPT_KEYS: Record<string, string[]> = {
+  "": ["schema", "id", "basis", "network", "vault", "invoice", "asset", "checkedAt", "ledger", "merchant", "deployment", "verdicts", "timeline", "checks", "coverage"],
+  ledger: ["invoice", "payments", "settlement", "feeBps"],
+  "ledger.invoice": ["status", "asked", "received", "refunded", "paidOut", "source"],
+  "ledger.payments[]": ["amount", "ledger", "tx", "source"],
+  "ledger.settlement": ["tx", "paidAt", "net", "fee", "payout", "source"],
+  merchant: ["product", "currency", "asked", "state", "entitlements", "deliveries", "acknowledgedAt", "fulfilledAt", "review", "event", "recordedAt"],
+  "merchant.event": ["id", "tx", "ledger", "paidAt", "asked", "net", "fee"],
+  deployment: ["runs", "build", "kind", "tag", "role"],
+  verdicts: ["ledger", "merchant", "deployment"],
+  "timeline[]": ["key", "mark"],
+  "checks[]": ["layer", "key", "status", "source", "why", "expected", "found"],
+  coverage: ["checks", "agree", "differ", "unchecked"],
+};
+
+/** Walks a receipt as it was written to its file and checks the keys of every object in it against the place it is in. */
+function receiptShape(value: unknown, at = ""): void {
+  if (Array.isArray(value)) {
+    for (const item of value) receiptShape(item, `${at}[]`);
+    return;
+  }
+  if (typeof value !== "object" || value === null) return;
+  const keys = RECEIPT_KEYS[at];
+  assert.ok(keys !== undefined, `the export has an object where the receipt names none: ${at}`);
+  assert.deepEqual(Object.keys(value).sort(), [...keys].sort(), `the export's ${at || "top"} has other keys than the receipt names there`);
+  for (const [key, inner] of Object.entries(value)) receiptShape(inner, at === "" ? key : `${at}.${key}`);
+}
 
 test("P04 the receipt is made field by field: nothing private reaches the JSON, the screen or the print", () => {
   const { sim, id } = vaultOf();
   sim.pay(id, PRICE);
-  // A proof and its evidence with things in them a receipt must not repeat: the payer, and fields no proof should have had.
+  // A proof and its evidence with things in them a receipt must not repeat: the payer, and fields no proof should have had, at every depth.
   const loud = { ...proofOf({ id: `o${"1".repeat(24)}`, merchant: merchantOf(sim, id) }), orderId: "5e".repeat(16), download: "/shop-api/orders/5e5e/download", signature: "t=1,v1=SENTINEL" } as OrderProof;
   Object.assign(loud.merchant as object, { webhookBody: "SENTINEL body", payLink: "https://shop.example/pay/?SENTINEL" });
+  Object.assign((loud.merchant as MerchantRecord).event as object, { signature: "t=2,v1=SENTINEL", body: "SENTINEL raw body", payer: PAYER, order_id: "5e".repeat(16) });
   const evidence = evidenceOf(sim, id);
   assert.ok(evidence.events.read && evidence.events.value.transfers.every((transfer) => transfer.from === PAYER));
   const report = verifyProof(loud, evidence, DEPLOYMENT, NOW);
@@ -483,35 +745,58 @@ test("P04 the receipt is made field by field: nothing private reaches the JSON, 
   const file = receiptText(made);
   const page = draw(loud, report);
   for (const text of [file, page]) {
-    for (const secret of [PAYER, "SENTINEL", "5e5e", "shop-api", "/download", "payLink", "signature", "webhookBody", "/pay/"]) assert.ok(!text.includes(secret), secret);
+    for (const secret of [PAYER, "SENTINEL", "5e5e", "shop-api", "/download", "payLink", "signature", "webhookBody", "/pay/", "order_id", '"body"']) assert.ok(!text.includes(secret), secret);
   }
-  // The file is the receipt and only the receipt: every key in it is one the receipt names.
-  const allowed = new Set([
-    "schema", "id", "basis", "network", "vault", "invoice", "asset", "checkedAt", "ledger", "merchant", "deployment", "verdicts", "checks", "coverage",
-    "status", "asked", "received", "refunded", "paidOut", "source", "payments", "amount", "tx", "settlement", "paidAt", "net", "fee", "payout", "feeBps",
-    "product", "currency", "state", "entitlements", "deliveries", "acknowledgedAt", "fulfilledAt", "review", "event", "recordedAt",
-    "runs", "build", "kind", "tag", "role", "layer", "key", "why", "expected", "found", "agree", "differ", "unchecked",
-  ]);
-  for (const [, key] of file.matchAll(/"([A-Za-z]+)":/g)) assert.ok(allowed.has(key as string), `the export has a field the receipt does not name: ${key}`);
+  // The file is the receipt and only the receipt: every key, at every depth, is one the receipt names in that place.
+  receiptShape(JSON.parse(file));
   assert.deepEqual(JSON.parse(file), made);
-  assert.deepEqual([made.schema, made.id, made.coverage], ["waybill-public-receipt/1", loud.id, { checks: 15, agree: 14, differ: 0, unchecked: 1 }]);
+  assert.deepEqual([made.schema, made.id, made.coverage], ["waybill-public-receipt/2", loud.id, { checks: 15, agree: 14, differ: 0, unchecked: 1 }]);
+  // The order's five steps are in the file, and the page draws those and no others.
+  assert.deepEqual(made.timeline?.map((one) => `${one.key}:${one.mark}`), ["opened:done", "payment:done", "settled:done", "webhook:done", "shipped:done"]);
+  assert.deepEqual([...page.matchAll(/<li data-p="(\w+)">/g)].map(([, mark]) => mark), made.timeline?.map((one) => one.mark));
 
   // The screen draws that same object, and offers no way to a file: the only links are the explorer's.
   for (const [, href] of page.matchAll(/href="([^"]+)"/g)) assert.match(href as string, /^https:\/\/stellar\.expert\/explorer\/testnet\/(tx|contract)\//);
   assert.doesNotMatch(page, /\sdownload=|<button|<form|<input/);
   assert.ok(page.includes(en("proof.rights.note")));
-  // Every amount and hash on the screen is in the file.
+  // Every hash and every amount on the screen is one the file holds: the page shows nothing the export leaves out.
+  const hashes = [...page.matchAll(/title="([0-9a-f]{64})"/g)].map(([, hash]) => hash as string);
+  assert.ok(hashes.length >= 2);
+  for (const hash of hashes) assert.ok(file.includes(hash), hash);
+  const amounts = new Set([...file.matchAll(/"(\d+)"/g)].map(([, units]) => `${money(BigInt(units as string))} XLM`));
+  const shown = [...page.matchAll(/([\d,]+\.\d+) XLM/g)].map(([whole]) => whole as string);
+  assert.ok(shown.length >= 4);
+  for (const one of shown) assert.ok(amounts.has(one), `${one} is on the page and not in the file`);
+  // And the other way: what the file holds of the payment is on the page.
   for (const hash of [made.ledger.settlement?.tx, made.ledger.payments[0]?.tx]) assert.ok(page.includes(`title="${hash}"`));
   const view = readFileSync("web/components/proof-receipt.tsx", "utf8");
-  assert.match(view, /export function ReceiptView\(\{ receipt, model \}: \{ receipt: PublicReceipt; model: OrderModel \| null \}\)/);
-  assert.doesNotMatch(view, /OrderProof|LedgerEvidence|proofs\.json|fetch\(|localStorage|downloadUrl/);
+  assert.match(view, /export function ReceiptView\(\{ receipt \}: \{ receipt: PublicReceipt \}\)/);
+  assert.doesNotMatch(view, /OrderProof|OrderModel|LedgerEvidence|proofs\.json|fetch\(|localStorage|downloadUrl/);
   // The print is that screen: the style sheet takes the buttons and the way back away, and adds nothing.
   const css = readFileSync("web/styles/app.css", "utf8");
   assert.match(css, /@media print \{\s*\.proof__actions,\s*\.proof__back,\s*\.proof \.lab__real \{\s*display: none;/);
   const shell = readFileSync("web/components/proof.tsx", "utf8");
   assert.match(shell, /new Blob\(\[receiptText\(receipt\)\], \{ type: "application\/json" \}\)/);
-  assert.match(shell, /<ReceiptView receipt=\{receipt\} model=\{state\.model\} \/>/);
+  assert.match(shell, /<ReceiptView receipt=\{receipt\} \/>/);
   assert.equal(shell.match(/window\.print\(\)/g)?.length, 1);
+});
+
+test("P04 a refund names nobody: the receipt and the page show what was sent back, not to whom", () => {
+  const { sim, id } = vaultOf();
+  // Paid in part, then sent back whole by the owner.
+  sim.pay(id, 40_000_000n);
+  sim.refund(id, 40_000_000n);
+  const evidence = evidenceOf(sim, id);
+  // The vault's own event says where the refund went: the payer.
+  assert.ok(evidence.events.read && evidence.events.value.own.some((event) => event.topics[0] === "invoice_refunded" && JSON.stringify(event.data, (_, value) => (typeof value === "bigint" ? value.toString() : value)).includes(PAYER)));
+  const report = verifyProof(proofOf(), evidence, DEPLOYMENT, NOW);
+  const made = receipt(proofOf(), report);
+  const file = receiptText(made);
+  const page = drawn(made);
+  assert.deepEqual([made.ledger.invoice?.status, made.ledger.invoice?.refunded], ["refunded", "40000000"]);
+  assert.ok(page.includes(en("proof.f.refunded")) && page.includes("4.00 XLM"));
+  for (const text of [file, page]) assert.ok(!text.includes(PAYER), "the refund's recipient");
+  receiptShape(JSON.parse(file));
 });
 
 /** Every file of this repository a page pulls in, by following its imports. Type-only imports are gone before bundling. */
@@ -537,7 +822,7 @@ test("P04 the page reads the link's id and nothing else from it, sends it nowher
   const shell = readFileSync("web/components/proof.tsx", "utf8");
   // One thing is read from the address, and it goes through the one check of what an id is.
   assert.equal(shell.match(/\.get\(/g)?.length, 1);
-  assert.match(shell, /const asked = useSearchParams\(\)\.get\("id"\);/);
+  assert.match(shell, /return <ProofFor asked=\{useSearchParams\(\)\.get\("id"\)\} \/>;/);
   assert.match(shell, /findProof\(PUBLISHED\.proofs, proofIdFrom\(asked\)\)/);
   // What was asked for is not shown back, and no request carries it: the reads name the vault and the invoice.
   assert.doesNotMatch(shell, /\{asked\}|fetch\(|XMLHttpRequest|localStorage|sessionStorage|document\.cookie|sendBeacon/);
@@ -556,6 +841,33 @@ test("P04 the page reads the link's id and nothing else from it, sends it nowher
   }
   for (const file of files.filter((one) => !one.endsWith(".json"))) assert.doesNotMatch(readFileSync(file, "utf8"), /from\s+"node:|require\(/, `${file} imports a Node module`);
   assert.doesNotMatch(readFileSync("packages/shop/src/proof.ts", "utf8"), /^import /m);
+});
+
+test("P04 what the address asks for is never drawn back: a hostile or unknown id shows the list and a fixed line, and a published one its own page, named for what it is", async () => {
+  const { ProofFor } = (await import(String("../components/proof.tsx"))) as { ProofFor: View };
+  const page = (asked: string | null) => renderToStaticMarkup(React.createElement(ProofFor, { asked })).replaceAll("&#x27;", "'").replaceAll("&amp;", "&");
+  const loaded = loadProofs(JSON.parse(readFileSync("web/lib/proofs.json", "utf8")));
+  assert.ok(loaded.ok);
+  const sentinels = ["SENTINEL-QUERY<b>x</b>", `o${"0".repeat(23)}Z`, "5e".repeat(16), "../../shop-api/orders/5e5e/download", `${loaded.proofs.proofs[0]?.id}&download=1`, "javascript:alert(1)"];
+  for (const asked of [...sentinels, `o${"0".repeat(24)}`]) {
+    const drawn = page(asked);
+    assert.ok(!drawn.includes(asked) && !drawn.includes(encodeURIComponent(asked)), `the page drew back ${asked}`);
+    assert.doesNotMatch(drawn, /SENTINEL|shop-api|download=|javascript:/);
+    // A fixed line says no proof has that id, and the published ones are listed by their own ids.
+    assert.ok(drawn.includes(en("proof.none")) && drawn.includes(en("proof.index")));
+    // Outside a build the link component leaves out the closing slash the built site serves the page at.
+    for (const one of loaded.proofs.proofs) assert.match(drawn, new RegExp(`href="/proof/?\\?id=${one.id}"`), one.id);
+  }
+  // With no id at all: the list, and no complaint.
+  assert.ok(!page(null).includes(en("proof.none")) && page(null).includes(en("proof.index")));
+  // A published id opens its own page. A payment alone is headed as a payment, an order and a simulation as an order.
+  for (const one of loaded.proofs.proofs) {
+    const drawn = page(one.id);
+    const kind = one.basis === "fixture" ? "fixture" : one.merchant === null ? "ledger" : "order";
+    assert.ok(drawn.includes(`<h1>${en(kind === "ledger" ? "proof.title.payment" : "proof.title")}</h1>`), one.id);
+    assert.ok(drawn.includes(en(`proof.kind.${kind}`)) && !drawn.includes(en("proof.none")));
+  }
+  assert.doesNotMatch(STRINGS.id["proof.title.payment"] as string, /pesanan/);
 });
 
 test("P04 every line of the proof page is written in English and in Indonesian, and none is left over", () => {
