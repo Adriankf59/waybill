@@ -1,13 +1,15 @@
 /**
- * Hash of the `invoice_vault` code as uploaded to testnet on 16 Dec 2026
- * (the build that refuses a cursor ahead of the ledger).
+ * Hash of the `invoice_vault` code that new vaults are created from: the
+ * file of release v0.1.0, built and attested by this repository's release
+ * workflow from the tagged commit, and uploaded to testnet on 21 Dec 2026.
  * Lets a vault be deployed without building the contract first. A testnet
- * reset removes the code; `stellar contract build` and an upload bring it back.
+ * reset removes the code; uploading the released file again brings it back
+ * under the same hash.
  *
- * This build was made on a developer's machine, so nothing attests it.
  * `deployments/testnet.json` lists it as `current`, and a test keeps the two
  * equal: change them together, to the hash of a released file
- * (`deploy/RELEASE.md`).
+ * (`deploy/RELEASE.md`). Vaults made before 21 Dec 2026 run older builds
+ * that no workflow made; the manifest says which.
  */
 export const PUBLISHED_WASM_HASH =
-  "2f528de74b0204e5668ec0af88e4ccbe3c370a6fc78f2e905e3060c5bb1ad3a0";
+  "3604827f7b29efb8e3c22fc2a202f6a7618c1aa736005a0970b71cf0e411c9e0";

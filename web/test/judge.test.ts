@@ -189,15 +189,21 @@ test("J03 the checked proof is shown in each of the four statuses and with the l
   assert.ok(PAGE.includes(en("judge.live.reading")) && !PAGE.includes("data-v="));
 });
 
-test("J03 no verified deployment is shown while no release exists, and CI is not passed off as one", () => {
+test("J03 the page names the release the manifest lists and the command that checks it, calls nothing verified by itself, and CI is not passed off as a deployment", () => {
   const release = releaseOf(DEPLOYMENT);
-  // The manifest as it stands: no build listed was made by a workflow.
-  assert.deepEqual([release.state, release.releases, release.current.kind, release.current.tag], ["none", 0, "unattested", null]);
-  assert.ok(release.contracts.length >= 4 && release.contracts.every((contract) => contract.kind === "unattested"));
+  // The manifest as it stands: new vaults are made from release v0.1.0, which the release workflow built and attested.
+  assert.deepEqual([release.state, release.releases, release.current.kind, release.current.tag], ["recorded", 1, "release", "v0.1.0"]);
+  // Vaults made before the release keep the builds they were made with, and each is listed as what it is.
+  assert.ok(release.contracts.filter((contract) => contract.kind === "unattested").length >= 4);
+  for (const contract of release.contracts) assert.equal(contract.kind === "release", contract.build === release.current.sha256, contract.id);
   const section = PAGE.slice(PAGE.indexOf('aria-labelledby="judge-dep"'), PAGE.indexOf('aria-labelledby="judge-ci"'));
-  assert.ok(section.includes(en("judge.dep.none")) && section.includes(en("judge.dep.none.fine")) && section.includes("npm run verify:deployment"));
-  assert.match(section, /class="msg msg--warn/);
-  assert.doesNotMatch(section, /msg--good|data-v="VERIFIED"/);
+  assert.ok(section.includes(en("judge.dep.recorded").replace("{tag}", "v0.1.0")) && section.includes(en("judge.dep.recorded.fine")) && section.includes("npm run verify:deployment"));
+  assert.ok(!section.includes(en("judge.dep.none")));
+  // The page checks no signature, so nothing on it is drawn as a verdict of its own.
+  assert.doesNotMatch(section, /data-v="VERIFIED"/);
+  assert.match(en("judge.dep.recorded.fine"), /does not check that signature, and does not call the deployment verified/);
+  // With no release in the manifest it says so, as a warning. That branch is in the page for a manifest that has none.
+  assert.match(readFileSync("web/components/judge.tsx", "utf8"), /RELEASE\.state === "none" \? \(\s*<Message kind="warn" title=\{t\("judge\.dep\.none"\)\}/);
   // Nowhere does the page call a deployment verified, in either language: the only uses of the word say it is not, or how to get there.
   for (const lang of ["en", "id"] as const) {
     for (const key of Object.keys(STRINGS[lang]).filter((one) => one.startsWith("judge."))) {
@@ -208,30 +214,32 @@ test("J03 no verified deployment is shown while no release exists, and CI is not
     }
     assert.match(STRINGS[lang]["judge.dep.none"] as string, /^(Not a verified|Bukan deployment terverifikasi)/);
   }
-  // A manifest that does name a release: the page would name it and say how to check it. There is no state called verified.
+  // A manifest that names a release and a contract on it, and one that names none: the two states there are. Neither is called verified.
   const sha = "a".repeat(64);
-  const withRelease = releaseOf(
-    parseDeployment({
-      schema: "waybill-deployment/1",
-      network: { name: "testnet", passphrase: NETWORK },
-      repository: "Adriankf59/waybill",
-      current: sha,
-      builds: [
-        {
-          kind: "release",
-          sha256: sha,
-          tag: "v0.1.0",
-          commit: "b".repeat(40),
-          workflow: ".github/workflows/release.yml",
-          artifact: { name: "invoice_vault.wasm", bytes: 1000 },
-          release: "https://github.com/Adriankf59/waybill/releases/tag/v0.1.0",
-          attestation: "https://github.com/Adriankf59/waybill/attestations/123",
-        },
-      ],
-      contracts: [{ id: VAULT, role: "demo-shop", build: sha, transaction: null }],
-    }),
-  );
-  assert.deepEqual([withRelease.state, withRelease.current.tag, withRelease.releases, withRelease.contracts[0]?.kind], ["recorded", "v0.1.0", 1, "release"]);
+  const manifestWith = (build: Record<string, unknown>) =>
+    releaseOf(
+      parseDeployment({
+        schema: "waybill-deployment/1",
+        network: { name: "testnet", passphrase: NETWORK },
+        repository: "Adriankf59/waybill",
+        current: sha,
+        builds: [build],
+        contracts: [{ id: VAULT, role: "demo-shop", build: sha, transaction: null }],
+      }),
+    );
+  const withRelease = manifestWith({
+    kind: "release",
+    sha256: sha,
+    tag: "v0.2.0",
+    commit: "b".repeat(40),
+    workflow: ".github/workflows/release.yml",
+    artifact: { name: "invoice_vault.wasm", bytes: 1000 },
+    release: "https://github.com/Adriankf59/waybill/releases/tag/v0.2.0",
+    attestation: "https://github.com/Adriankf59/waybill/attestations/123",
+  });
+  assert.deepEqual([withRelease.state, withRelease.current.tag, withRelease.releases, withRelease.contracts[0]?.kind], ["recorded", "v0.2.0", 1, "release"]);
+  const withNone = manifestWith({ kind: "unattested", sha256: sha, note: "Built on a developer's machine." });
+  assert.deepEqual([withNone.state, withNone.current.tag, withNone.releases, withNone.contracts[0]?.kind], ["none", null, 0, "unattested"]);
   assert.doesNotMatch(readFileSync("web/lib/judge.ts", "utf8"), /state: "none" \| "recorded" \| /);
 
   // CI: a record of one run of one commit, said to be that, with the runs one click away, and said not to be about deployment.
@@ -330,7 +338,10 @@ test("J04 nothing private is on the judge page, and its links to proofs open no 
   // Hashes of code and ids of contracts are public and are on the page. Nothing shaped like an order's id is.
   const text = PAGE.replace(/title="[0-9a-f]{64}"/g, "").replace(/runs\/\d+/g, "");
   assert.doesNotMatch(text, /\b[0-9a-f]{32}\b/);
-  assert.doesNotMatch(PAGE, /shop-api|\/download|order=|signature|v1=|webhookSecret|invoicerSecret|S[A-Z2-7]{55}/);
+  assert.doesNotMatch(PAGE, /shop-api|\/download|order=|Waybill-Signature|v1=|webhookSecret|invoicerSecret|S[A-Z2-7]{55}/);
+  // The one mention of a signature is of the release's, which the page says it does not check. No signature is on the page.
+  assert.deepEqual(PAGE.match(/signature/gi), ["signature"]);
+  assert.doesNotMatch(PAGE, /\b[0-9a-f]{128}\b/);
   // A proof is linked by its public id, and that id is one the published list holds.
   const proofs = hrefs(PAGE).filter((href) => href.startsWith("/proof/?"));
   assert.ok(proofs.length >= 3);

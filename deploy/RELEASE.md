@@ -163,6 +163,14 @@ records are in the old folder. What was paid stays on the ledger and in the
 old vault's receipts and dashboard. To go back, point the unit at the old
 folder again; orders made in the new vault are then the ones not served.
 
+`packages/shop/test/migration.test.ts` rehearses the move and the way back
+with two state folders and two vaults made of fixtures. It shows the reason
+for step 1: an invoice of the old vault that is paid after the move is
+reported to the shop's address under the old vault's signing secret, which
+the new shop does not have. The new shop answers 401 and keeps nothing, the
+service keeps the event as owed, and the order is shipped only once the old
+shop is served again.
+
 ## Checking as anyone
 
 From a clean clone, with Node.js 20 or newer:

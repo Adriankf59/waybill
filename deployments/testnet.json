@@ -5,7 +5,7 @@
     "passphrase": "Test SDF Network ; September 2015"
   },
   "repository": "Adriankf59/waybill",
-  "current": "2f528de74b0204e5668ec0af88e4ccbe3c370a6fc78f2e905e3060c5bb1ad3a0",
+  "current": "3604827f7b29efb8e3c22fc2a202f6a7618c1aa736005a0970b71cf0e411c9e0",
   "builds": [
     {
       "kind": "unattested",
@@ -21,6 +21,19 @@
       "kind": "unattested",
       "sha256": "2f528de74b0204e5668ec0af88e4ccbe3c370a6fc78f2e905e3060c5bb1ad3a0",
       "note": "Built on a developer's Windows machine (rustc 1.93.1, Stellar CLI 30.0.1) and uploaded on 16 Dec 2026. No workflow made these bytes; CI builds the same source on Linux into other bytes."
+    },
+    {
+      "kind": "release",
+      "sha256": "3604827f7b29efb8e3c22fc2a202f6a7618c1aa736005a0970b71cf0e411c9e0",
+      "tag": "v0.1.0",
+      "commit": "1f090f870d5e1e08111f430a27c25c85bbb37a0b",
+      "workflow": ".github/workflows/release.yml",
+      "artifact": {
+        "name": "invoice_vault.wasm",
+        "bytes": 19326
+      },
+      "release": "https://github.com/Adriankf59/waybill/releases/tag/v0.1.0",
+      "attestation": "https://github.com/Adriankf59/waybill/attestations/84377547"
     }
   ],
   "contracts": [

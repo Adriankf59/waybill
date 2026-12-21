@@ -503,7 +503,7 @@ which were.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 235 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 237 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run demo:integration   # the integration example, simulated locally; no network
@@ -566,8 +566,10 @@ that Wasm names this repository, GitHub holds a build attestation for it,
 the certificate names the manifest's commit and tag. Each layer is PASS,
 FAIL or BLOCKED; one that could not be read is BLOCKED, never passed.
 
-Today it ends with `NOT VERIFIED`: no release has been cut, so every vault
-listed runs a build that no workflow made (see Known limits).
+Release `v0.1.0` has been cut, attested and uploaded to testnet, and its
+layers pass. Today the command still ends with `NOT VERIFIED`: no vault in
+the manifest runs that release yet, so every vault listed runs a build that
+no workflow made (see Known limits).
 [`deploy/RELEASE.md`](deploy/RELEASE.md) has the steps from a tag to a
 verified deployment, and what an attestation does and does not prove.
 
@@ -654,7 +656,7 @@ after the payment was confirmed.
 | Judge page | Working: `/judge/` is one screen with three ways in (live checkout in XLM or USDC, the recovery lab, a published order proof), the proof checked live, and the deployment, CI, quick-start and limits beneath. It claims no verified deployment |
 | Order proof | Working: `/proof/?id=…` checks one published order without a wallet, in three layers judged apart (ledger, merchant record, deployment), with Verify again, a JSON export and a print view. Ships with a simulated example and a ledger-only proof of an invoice on testnet. No order of the live shop is published yet |
 | Recovery lab | Working: `/recovery/` replays a recording of the delivery engine and the shop's server through seven scenarios (an outage, a normal checkout, a duplicate notification, a payment in part, for another amount, too late, and after a cancellation), in the same two views. A simulation with a fixture ledger; a static page that calls nothing |
-| Verified deployment | The release workflow, the deployment manifest and `npm run verify:deployment` are in place and tested offline. No release has been cut: on testnet the command reports `NOT VERIFIED` |
+| Verified deployment | Release `v0.1.0` is cut and attested by the release workflow, and its code is on testnet. No vault in the manifest runs it yet: the command reports `NOT VERIFIED` until one does |
 | Pay widget, npm package | Not built |
 | Live site | [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com) on testnet, set up as `deploy/README.md` describes, with its own reconciler service |
 
