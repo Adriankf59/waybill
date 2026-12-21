@@ -27,7 +27,7 @@
     "record": "tsx packages/reconciler/src/cli.ts record",
     "verify:deployment": "tsx packages/release/src/cli.ts verify",
     "release:manifest": "tsx packages/release/src/cli.ts manifest",
-    "test": "tsx --test --test-reporter=spec packages/*/test/*.test.ts web/test/*.test.ts",
+    "test": "tsx --test --test-timeout=240000 --test-reporter=spec packages/*/test/*.test.ts web/test/*.test.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web"
   },
   "dependencies": {

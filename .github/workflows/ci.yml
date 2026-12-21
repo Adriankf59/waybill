@@ -18,6 +18,9 @@ jobs:
   contract:
     name: Contract (Rust)
     runs-on: ubuntu-latest
+    # A cold cache builds the SDK from source in a few minutes; a run that
+    # hangs is stopped long before GitHub's six hours.
+    timeout-minutes: 20
     env:
       # The compiler the published code was built with. Another version may
       # build the same contract into different bytes.
@@ -56,6 +59,10 @@ jobs:
   node:
     name: SDK, reconciler, shop and web (Node)
     runs-on: ubuntu-latest
+    # npm test also fails a test file still running four minutes after its
+    # process started (--test-timeout; the slowest takes about 80 s), so a
+    # test that hangs, or leaves a server or a process behind, fails the run.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
