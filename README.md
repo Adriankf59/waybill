@@ -337,8 +337,18 @@ check of one invoice is not an audit of the vault, and is not presented as
 one: the reconciler's `audit` is run over that invoice's own settlements and
 the transfers they point at.
 
-Two proofs ship with the site:
+Three proofs ship with the site:
 
+- **An order of the live demo shop**: the Shipping icon set, bought for
+  2.00 test USDC in the shop's vault on release v0.1.0 (invoice 1 of
+  `CAI7…FNM5`, paid and shipped on 21 Dec 2026). Its merchant record was
+  copied from the shop's state that day, the way
+  [`deploy/PROOF.md`](deploy/PROOF.md) describes, and checked against the
+  ledger before it was published: the paid event the shop stored is the
+  vault's own, and the order has one right to its file. The judge page
+  features it. Its ledger side reads `VERIFIED` while the RPC still serves
+  the payment's events, about a week; after that the page reads the
+  service's recording and says `PARTIAL`.
 - A **simulated example**: a payment in two parts, made by running the
   delivery engine and the shop's server over a vault of fixtures. It is
   labelled a simulation, names no network and no transaction, and its
@@ -347,9 +357,8 @@ Two proofs ship with the site:
   alone. No shop order stands behind it, so the page says nothing about a
   webhook or a right to a file.
 
-No order of the live demo shop is published yet. Publishing is a decision,
-so it is a command the shop's operator runs, never something the server does
-by itself. [`deploy/PROOF.md`](deploy/PROOF.md) is the way from a shipped
+Publishing is a decision, so it is a command the shop's operator runs,
+never something the server does by itself. [`deploy/PROOF.md`](deploy/PROOF.md) is the way from a shipped
 order to a proof on the site: made in a private copy of the list, checked
 against the ledger, read, and only then brought into the site's list.
 
@@ -687,7 +696,7 @@ after the payment was confirmed.
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
 | Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download. The order's page shows a customer view and a merchant view of the one order |
 | Judge page | Working: `/judge/` is one screen with three ways in (live checkout in XLM or USDC, the recovery lab, a published order proof), the proof checked live, and the deployment, CI, quick-start and limits beneath. It names the release and shows, as a record, the last strict check that ended VERIFIED; it checks no signature itself |
-| Order proof | Working: `/proof/?id=…` checks one published order without a wallet, in three layers judged apart (ledger, merchant record, deployment), with Verify again, a JSON export and a print view. Ships with a simulated example and a ledger-only proof of an invoice on testnet. No order of the live shop is published yet |
+| Order proof | Working: `/proof/?id=…` checks one published order without a wallet, in three layers judged apart (ledger, merchant record, deployment), with Verify again, a JSON export and a print view. Ships with a shipped order of the live demo shop (invoice 1 of the release vault, 21 Dec 2026), a ledger-only proof of an invoice of an example vault, and a simulated example |
 | Recovery lab | Working: `/recovery/` replays a recording of the delivery engine and the shop's server through seven scenarios (an outage, a normal checkout, a duplicate notification, a payment in part, for another amount, too late, and after a cancellation), in the same two views. A simulation with a fixture ledger; a static page that calls nothing |
 | Verified deployment | Working: release `v0.1.0` is built and attested by the release workflow, and the demo shop's vault runs it. `npm run verify:deployment -- --strict` ends with `VERIFIED on testnet` (21 Dec 2026). The four older vaults run unattested builds and are reported as not covered |
 | Pay widget, npm package | Not built |
