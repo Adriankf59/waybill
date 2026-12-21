@@ -599,6 +599,15 @@ test("E02 the replay shows what the recording holds at each request, and neither
     assert.doesNotMatch(panel, /<input|<textarea|<select|<form|<a |contenteditable/);
     assert.doesNotMatch(panel, /[0-9a-f]{64}/);
   }
+  // The guide says so of the replay, and of no more than the replay: a host may add a script of its own to the page it serves.
+  for (const [lang, words] of [["en", "The replay sends no request and asks for no secret."], ["id", "Putar ulang ini tidak mengirim permintaan apa pun dan tidak meminta secret."]] as const) {
+    const at = section(lang).blocks.findIndex((block) => "replay" in block);
+    const before = section(lang).blocks[at - 1] as Block;
+    assert.ok("p" in before && before.p.endsWith(words), lang);
+    for (const one of GUIDE[lang].sections) {
+      for (const block of one.blocks) assert.doesNotMatch(JSON.stringify(block), /this page sends nothing|halaman ini tidak mengirim/i, one.id);
+    }
+  }
   // The page that holds it asks for nothing either, and the replay's code can reach nothing.
   assert.doesNotMatch(PAGE, /<input|<textarea|<select|<form/);
   const model = readFileSync("web/lib/integration.ts", "utf8");

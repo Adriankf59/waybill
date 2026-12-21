@@ -373,8 +373,12 @@ function timelineNote(t: T, view: LabView, key: StepKey): string {
   }
 }
 
-/** What the banner says for where the order stands. Every figure comes from the step shown. */
-function Banner({ view }: { view: LabView }) {
+/**
+ * What the banner says for where the order stands. Every figure comes from
+ * the step shown, under a name that says what it counts: a sentence about
+ * arrivals at the shop must never be filled with an amount of money.
+ */
+export function Banner({ view }: { view: LabView }) {
   const t = useT();
   const { scenario, step, counts, model, firstReached, lastPayment } = view;
   const asset = scenario.order.currency;
@@ -384,7 +388,8 @@ function Banner({ view }: { view: LabView }) {
     amount: money(model.shop.asked),
     asked: money(model.shop.asked),
     ledgerAsked: money(model.ledger?.asked ?? 0n),
-    received: money(model.ledger?.received ?? 0n),
+    /** What the vault holds or has taken for the invoice, as an amount. */
+    inVault: money(model.ledger?.received ?? 0n),
     paid: lastPayment === null ? "" : money(BigInt(lastPayment.amount)),
     asset,
     net: model.ledger?.settlement == null ? "" : money(model.ledger.settlement.net),
@@ -394,7 +399,8 @@ function Banner({ view }: { view: LabView }) {
     request: firstReached?.request ?? "",
     answer: firstReached?.answer ?? "",
     requests: counts.requests,
-    deliveries: counts.received,
+    /** Webhooks the shop's own record counts, as a whole number. */
+    arrivals: counts.received,
     repeat: counts.repeat,
   };
   // A payment that came after the invoice closed, and was not counted.

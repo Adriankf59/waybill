@@ -251,7 +251,7 @@ export const GUIDE: Record<Language, Guide> = {
           },
           { h3: "Replay: one paid invoice, four requests" },
           {
-            p: "The run above, recorded. Send its requests one at a time and watch what the shop's server answers and what it has on disk. This page sends nothing and asks for no secret.",
+            p: "The run above, recorded. Send its requests one at a time and watch what the shop's server answers and what it has on disk. The replay sends no request and asks for no secret.",
           },
           { replay: true },
           { h3: "1. Create an invoice" },
@@ -529,7 +529,7 @@ export const GUIDE: Record<Language, Guide> = {
           },
           { h3: "Putar ulang: satu invoice lunas, empat permintaan" },
           {
-            p: "Hasil perintah di atas, terekam. Kirim permintaannya satu per satu dan lihat apa jawaban server toko dan apa yang tersimpan di disk-nya. Halaman ini tidak mengirim apa pun dan tidak meminta secret.",
+            p: "Hasil perintah di atas, terekam. Kirim permintaannya satu per satu dan lihat apa jawaban server toko dan apa yang tersimpan di disk-nya. Putar ulang ini tidak mengirim permintaan apa pun dan tidak meminta secret.",
           },
           { replay: true },
           { h3: "1. Buat invoice" },

@@ -118,14 +118,21 @@ export function linksOf(repository: string) {
  * One run of the CI workflow, as GitHub showed it when this was written. It
  * is a record of that commit, not a live status: the page says so and links
  * to the runs themselves.
+ *
+ * It is always behind the page that shows it, because a commit cannot hold
+ * the run of itself. Bring it up to date after the last change to the code
+ * has passed, from what GitHub says and not from a local run:
+ *
+ *   gh run list --workflow CI --limit 1 --json databaseId,headSha,conclusion,createdAt
+ *   gh run view <id> --log | grep -E "ℹ tests|test result"
  */
 export const CI_RUN = {
-  id: "50609736223",
-  commit: "2ea10d9c46331db5db254dce1553f27f15fb5bdd",
+  id: "50658016343",
+  commit: "29c7ec450dee8fc49e89e931561fa6332e5d9ed0",
   conclusion: "success",
-  at: "2026-12-20T09:50:20Z",
-  /** What that run's two jobs did. */
-  tests: { node: 161, contract: 35 },
+  at: "2026-12-20T17:39:46Z",
+  /** What that run's two jobs did, read from its log. */
+  tests: { node: 233, contract: 35 },
 } as const;
 
 export const ciRunUrl = (repository: string) => `https://github.com/${repository}/actions/runs/${CI_RUN.id}`;

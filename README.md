@@ -493,7 +493,7 @@ The page replays a recording of that run
 `npm run trace:integration`), one request at a time. The payloads it shows
 are sanitized and labelled so: the recording holds no signature, no secret,
 no payer and no transaction, so what is shown **cannot be used to check a
-real signature**. The page sends nothing and asks for no secret.
+real signature**. The replay sends no request and asks for no secret.
 
 Not done here: the seven files were run against the fixture vault and the
 real delivery engine, not against testnet. Step 1 makes the same
@@ -503,7 +503,7 @@ which were.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 233 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 235 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run demo:integration   # the integration example, simulated locally; no network
@@ -765,6 +765,10 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
   on testnet the receipt is read from the service's recording of the vault
   and says so; for a vault the service has no recording of, the page then
   shows that the invoice is paid and no more.
+- The replays (the recovery lab and the guide's playground) send no request.
+  The live site is served through Cloudflare, which adds an analytics script
+  and its beacon to every page; that comes from the host, not from this
+  code, and a copy you build yourself has neither.
 - The web app makes invoices in USDC and XLM, on testnet. The contract takes
   any token; the web app knows only these two, and USDC only by its testnet
   issuer.

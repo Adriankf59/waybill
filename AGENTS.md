@@ -360,6 +360,18 @@ vault is a payment.
 - A copy button in the guide never fails in silence: when the clipboard is
   refused the code is selected and the reader is told (`copyText` in
   `web/lib/ui.ts`).
+- A sentence on the lab's page is filled under names that say what they
+  count (`arrivals`, `requests`, `inVault`), never under one two figures
+  could share: `received` once meant the shop's arrivals and then the
+  vault's amount, and a count was shown as money. A test draws the banner
+  at every step of every scenario and reads the figures back.
+- The lab and the guide speak for their replays ("the replay sends
+  nothing"), not for the whole page: a host may add a script of its own to
+  what it serves, as the live site's does.
+- `CI_RUN` in `web/lib/judge.ts` is a record of one run, always behind the
+  page that shows it. Bring it up to date from GitHub (`gh run view`), with
+  the counts from the run's log, after the last change to the code has
+  passed; never from a local run.
 - The lab's page calls no network and keeps nothing in the browser, so it
   cannot touch a shop or another tab. `lab.ts` is Node only and stays out
   of `web/`; a test follows the page's imports to check both.

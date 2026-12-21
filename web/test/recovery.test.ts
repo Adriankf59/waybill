@@ -6,12 +6,28 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { test } from "node:test";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import { PRODUCTS } from "../../packages/shop/src/orders.ts";
-import { begin, loadTrace, reduce, scenarioOf, SCENARIOS, viewOf, type LabAction, type LabState, type Trace } from "../lib/recovery.ts";
+import { money } from "../lib/format.ts";
+import { begin, loadTrace, reduce, scenarioOf, SCENARIOS, viewOf, type LabAction, type LabState, type LabView, type Trace } from "../lib/recovery.ts";
 import { STRINGS } from "../lib/strings.ts";
 
+(globalThis as { React?: unknown }).React = React;
+const { Banner } = (await import(String("../components/recovery.tsx"))) as { Banner: (props: { view: LabView }) => React.ReactNode };
+/** The banner's words at a step, as a reader has them. */
+const said = (view: LabView) =>
+  renderToStaticMarkup(React.createElement(Banner, { view }))
+    .replace(/<[^>]+>/g, " ")
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&")
+    .replace(/\s+/g, " ")
+    .trim();
+
 const SHIPPED = "web/lib/recovery-trace.json";
+const PAGE = "web/components/recovery.tsx";
 const raw = (): any => JSON.parse(readFileSync(SHIPPED, "utf8"));
 
 function trace(): Trace {
@@ -303,9 +319,68 @@ test("every number on the screen is the recording's own, at the step shown", () 
   assert.deepEqual(viewOf(recording, { scenario: "outage", at: outage.recovered, playing: false }).changed, []);
 });
 
-// --- the page's files ------------------------------------------------------------------
+test("the banner's sentences hold the recording's figures under the right name: arrivals are a count, money is money", () => {
+  const recording = trace();
+  const reached = new Set<string>();
+  for (const scenario of recording.scenarios) {
+    scenario.steps.forEach((_step, at) => {
+      const view = viewOf(recording, { scenario: scenario.id, at, playing: false });
+      const text = said(view);
+      const where = `${scenario.id}, step ${at} (${view.phase}): ${text}`;
+      reached.add(view.phase);
+      // Nothing is left unfilled, and nothing is filled with nothing.
+      assert.doesNotMatch(text, /[{}]|\(\s*\)|\(\s+\w+ so far|: \.|undefined|NaN/, where);
+      assert.ok(text.length > 40, where);
+      if (view.phase === "kept") {
+        // Requests at the door and arrivals at the shop are whole numbers, and the recording's at this step.
+        const [, requests, arrivals] = /door: (\S+)\. Through to the shop's server: (\S+)\. /.exec(text) ?? [];
+        assert.deepEqual([requests, arrivals], [String(view.counts.requests), String(view.counts.received)], where);
+      }
+      if (view.phase === "repeated") assert.equal(/\((\S+) so far\)/.exec(text)?.[1], String(view.counts.received), where);
+      // What the vault holds is an amount, with its asset.
+      if (view.phase === "partial") {
+        const held = `${money(view.model.ledger?.received ?? 0n)} of ${money(view.model.shop.asked)} ${scenario.order.currency} is in the vault`;
+        assert.ok(text.includes(held), where);
+      }
+    });
+  }
+  for (const phase of ["kept", "repeated", "partial"]) assert.ok(reached.has(phase), `no step of the recording is ${phase}`);
 
-const PAGE = "web/components/recovery.tsx";
+  // The end of the outage, as the page says it: six requests, four of them through, one right.
+  const outage = scenarioOf(recording, "outage");
+  const end = viewOf(recording, { scenario: "outage", at: outage.steps.length - 1, playing: false });
+  assert.deepEqual([end.counts.requests, end.counts.failed, end.counts.received, end.counts.repeat, end.counts.rights], [6, 2, 4, 3, 1]);
+  assert.ok(said(end).includes("The shop counted every arrival (4 so far) and answered 204 each time."), said(end));
+  const kept = viewOf(recording, { scenario: "outage", at: outage.recovered, playing: false });
+  assert.ok(said(kept).includes("Requests at the receiver's door: 3. Through to the shop's server: 1."), said(kept));
+  // The order was for 10.00, and that figure is nowhere in either sentence.
+  assert.equal(money(end.model.shop.asked), "10.00");
+  for (const view of [end, kept]) assert.ok(!said(view).includes("10.00"), said(view));
+
+  // Every blank a banner sentence has is one the banner fills, in both languages, and no name in it can mean two things.
+  const bag = /export function Banner[\s\S]*?const vars = \{([\s\S]*?)\n  \};/.exec(readFileSync(PAGE, "utf8"))?.[1] ?? "";
+  const filled = new Set([...bag.matchAll(/^ {4}(\w+)[:,]/gm)].map(([, name]) => name));
+  assert.ok(filled.size >= 14, `only ${filled.size} names were read from the banner`);
+  for (const lang of ["en", "id"] as const) {
+    for (const [key, text] of Object.entries(STRINGS[lang])) {
+      if (!key.startsWith("lab.phase.")) continue;
+      for (const [, name] of text.matchAll(/\{(\w+)\}/g)) assert.ok(filled.has(name as string), `${key} (${lang}) has a blank the banner does not fill: {${name}}`);
+    }
+  }
+  for (const vague of ["received", "count", "total", "value"]) assert.ok(!filled.has(vague), `"${vague}" does not say what it counts`);
+});
+
+test("the lab speaks for its replay, not for whatever else a host adds to the page", () => {
+  // The replay's code sends nothing (a test above reads its imports). A host can add a script of its own to a page it serves,
+  // so no line claims the whole page is silent.
+  assert.match(STRINGS.en["lab.about.5"] as string, /^The replay sends nothing: no request goes to a shop, a service or a network/);
+  assert.match(STRINGS.id["lab.about.5"] as string, /^Putar ulang ini tidak mengirim apa pun/);
+  for (const [key, text] of [...Object.entries(STRINGS.en), ...Object.entries(STRINGS.id)]) {
+    assert.doesNotMatch(text, /this page sends nothing|halaman ini tidak mengirim/i, key);
+  }
+});
+
+// --- the page's files ------------------------------------------------------------------
 
 /** Every file of this repository the page pulls in, by following its imports. */
 function reachable(entry: string): string[] {
