@@ -136,9 +136,9 @@ stellar contract build
 
 `.github/workflows/ci.yml` runs the same on every push and pull request, and
 builds the contract and the static site. Keep the two lists in step. The
-contract CI builds on Linux does not hash to `PUBLISHED_WASM_HASH`, which
-came from a build on Windows; do not make CI require that until the
-published code is one a release built.
+contract CI builds is not the released file: the release workflow writes
+`source_repo` into the Wasm, so CI's bytes do not hash to
+`PUBLISHED_WASM_HASH`. CI reports its hash and compares nothing; keep it so.
 
 `npm run verify:deployment` reads testnet and GitHub and sends nothing;
 with `--fixture packages/release/test/fixture.json` it reads no network.
@@ -319,7 +319,13 @@ vault is a payment.
   `web/lib/judge.ts`, which reads them off the published list, the
   recording and the manifest; change those, not the page. It has no state
   called verified: while the manifest lists no release it says so, and with
-  one it names the release and the command that checks it. A CI run is a
+  one it names the release and the command that checks it. The word appears
+  only through `DEPLOYMENT_CHECK`, a record of when
+  `npm run verify:deployment -- --strict` last ended VERIFIED and for which
+  contracts. `checkOf` drops the record as soon as the manifest's contracts
+  on a release are not exactly those, so renew it from the command's own
+  output (`--strict --json`) after every change to the manifest, and never
+  write one for a run that did not end VERIFIED. A CI run is a
   record of a commit and is never shown as evidence of a deployment.
 - Every link on the judge page is a page the build makes or an address made
   from the manifest's repository name, and a test follows them. Do not add a

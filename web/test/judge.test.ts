@@ -14,7 +14,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { parseDeployment } from "../../packages/release/src/deployment.ts";
 import { SimLedger } from "../../packages/shop/src/sim.ts";
 import { GUIDE } from "../lib/docs-content.ts";
-import { CI_RUN, ciRunUrl, featured, firstProof, linksOf, PATHS, proofPath, quickStart, recoveryFacts, releaseOf, VIDEO } from "../lib/judge.ts";
+import { checkOf, CI_RUN, ciRunUrl, DEPLOYMENT_CHECK, featured, firstProof, linksOf, PATHS, proofPath, quickStart, recoveryFacts, releaseOf, VIDEO, type DeploymentCheck } from "../lib/judge.ts";
 import { loadProofs, receiptOf, verifyProof, type LedgerEvidence, type OrderProof, type Proofs, type PublicReceipt, type Verdict } from "../lib/proof.ts";
 import { loadTrace, scenarioOf, viewOf } from "../lib/recovery.ts";
 import { currencyFrom } from "../lib/shop.ts";
@@ -197,11 +197,61 @@ test("J03 the page names the release the manifest lists and the command that che
   assert.ok(release.contracts.filter((contract) => contract.kind === "unattested").length >= 4);
   for (const contract of release.contracts) assert.equal(contract.kind === "release", contract.build === release.current.sha256, contract.id);
   const section = PAGE.slice(PAGE.indexOf('aria-labelledby="judge-dep"'), PAGE.indexOf('aria-labelledby="judge-ci"'));
-  assert.ok(section.includes(en("judge.dep.recorded").replace("{tag}", "v0.1.0")) && section.includes(en("judge.dep.recorded.fine")) && section.includes("npm run verify:deployment"));
-  assert.ok(!section.includes(en("judge.dep.none")));
+  assert.ok(section.includes("npm run verify:deployment -- --strict") && !section.includes(en("judge.dep.none")));
   // The page checks no signature, so nothing on it is drawn as a verdict of its own.
   assert.doesNotMatch(section, /data-v="VERIFIED"/);
   assert.match(en("judge.dep.recorded.fine"), /does not check that signature, and does not call the deployment verified/);
+  assert.match(en("judge.dep.checked.fine"), /a record of that run: the page itself checks no signature, so run the command/);
+
+  // "Verified" is said only as a record of the command's own run, and only while that record is of the manifest as it stands.
+  const shown = checkOf(release, DEPLOYMENT_CHECK);
+  const released = release.contracts.filter((contract) => contract.kind === "release").map((contract) => contract.id);
+  // A record that ships is of the manifest that ships with it. One made for another manifest is renewed or taken out, not left to go quiet.
+  assert.ok(DEPLOYMENT_CHECK === null || shown !== null, "the recorded check is of another manifest than this one");
+  // The page draws it through that one gate, and has no other way to the word.
+  const page = readFileSync("web/components/judge.tsx", "utf8");
+  assert.match(page, /const CHECK = RELEASE === null \? null : checkOf\(RELEASE, DEPLOYMENT_CHECK\);/);
+  assert.match(page, /\) : CHECK !== null \? \(\s*<Message\s+kind="good"\s+title=\{t\("judge\.dep\.checked"/);
+  assert.equal(page.split('"judge.dep.checked').length - 1, 2);
+  assert.equal(page.split('kind="good"').length - 1, 1);
+  if (shown === null) {
+    // No such run is recorded for this manifest: the page names the release and the command, as plain text.
+    assert.ok(section.includes(en("judge.dep.recorded").replace("{tag}", "v0.1.0")) && section.includes(en("judge.dep.recorded.fine")));
+    assert.doesNotMatch(section, /msg--good/);
+    assert.ok(!section.includes("Verified on testnet"));
+  } else {
+    // The record names exactly the contracts the manifest has on a released build, and the demo shop's vault is one of them.
+    assert.deepEqual([...shown.contracts].sort(), [...released].sort());
+    assert.ok(release.contracts.some((contract) => contract.role === "demo-shop" && contract.kind === "release"));
+    assert.match(shown.at, /^2026-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    assert.ok(section.includes("Verified on testnet: release v0.1.0, as the command below printed on") && section.includes(en("judge.dep.checked.fine").replace("{contracts}", String(released.length))));
+    assert.ok(!section.includes(en("judge.dep.recorded.fine")));
+  }
+  // A record goes quiet the moment the manifest it was made for changes: another contract on a release, one fewer, none, or no release.
+  const record: DeploymentCheck = { at: "2026-12-21T00:00:00Z", contracts: [VAULT] };
+  const state = (contracts: { id: string; kind: "release" | "unattested" }[], current: "release" | "unattested" = "release") => ({
+    ...release,
+    state: current === "release" ? ("recorded" as const) : ("none" as const),
+    contracts: contracts.map((contract) => ({ id: contract.id, role: "demo-shop", build: "a".repeat(64), kind: contract.kind })),
+  });
+  const other = DEPLOYMENT.contracts.find((contract) => contract.id !== VAULT)?.id as string;
+  assert.ok(typeof other === "string" && other !== VAULT);
+  assert.equal(checkOf(state([{ id: VAULT, kind: "release" }]), record), record);
+  assert.equal(checkOf(state([{ id: VAULT, kind: "release" }, { id: other, kind: "unattested" }]), record), record);
+  assert.equal(checkOf(state([{ id: VAULT, kind: "release" }, { id: other, kind: "release" }]), record), null);
+  assert.equal(checkOf(state([{ id: other, kind: "release" }]), record), null);
+  assert.equal(checkOf(state([{ id: VAULT, kind: "unattested" }]), record), null);
+  assert.equal(checkOf(state([{ id: VAULT, kind: "release" }], "unattested"), record), null);
+  assert.equal(checkOf(state([{ id: VAULT, kind: "release" }]), null), null);
+  assert.equal(checkOf(state([{ id: VAULT, kind: "release" }]), { ...record, contracts: [] }), null);
+  // A record that names a contract more than the manifest has on a release, or names none where there is none, says nothing either.
+  assert.equal(checkOf(state([{ id: VAULT, kind: "release" }]), { ...record, contracts: [VAULT, other] }), null);
+  // Whichever way the extra one sorts.
+  const later = DEPLOYMENT.contracts.map((contract) => contract.id).find((id) => id > VAULT) as string;
+  assert.ok(typeof later === "string" && later > VAULT);
+  assert.equal(checkOf(state([{ id: VAULT, kind: "release" }]), { ...record, contracts: [VAULT, later] }), null);
+  assert.equal(checkOf(state([{ id: VAULT, kind: "unattested" }]), { ...record, contracts: [] }), null);
+  assert.equal(checkOf(state([]), { ...record, contracts: [] }), null);
   // With no release in the manifest it says so, as a warning. That branch is in the page for a manifest that has none.
   assert.match(readFileSync("web/components/judge.tsx", "utf8"), /RELEASE\.state === "none" \? \(\s*<Message kind="warn" title=\{t\("judge\.dep\.none"\)\}/);
   // Nowhere does the page call a deployment verified, in either language: the only uses of the word say it is not, or how to get there.
@@ -209,7 +259,7 @@ test("J03 the page names the release the manifest lists and the command that che
     for (const key of Object.keys(STRINGS[lang]).filter((one) => one.startsWith("judge."))) {
       const text = STRINGS[lang][key] as string;
       if (/verified deployment|deployment terverifikasi|terverifikasi|verified/i.test(text)) {
-        assert.ok(["judge.dep.none", "judge.dep.recorded.fine", "judge.dep.guide", "judge.limits.4"].includes(key), `${key} speaks of something verified: ${text}`);
+        assert.ok(["judge.dep.none", "judge.dep.recorded.fine", "judge.dep.checked", "judge.dep.guide", "judge.limits.4"].includes(key), `${key} speaks of something verified: ${text}`);
       }
     }
     assert.match(STRINGS[lang]["judge.dep.none"] as string, /^(Not a verified|Bukan deployment terverifikasi)/);

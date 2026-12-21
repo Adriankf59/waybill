@@ -14,7 +14,7 @@ import { useCallback, useEffect, useReducer, useRef } from "react";
 
 import { useLanguage, useT } from "../hooks/language.tsx";
 import { chain, explorerContract } from "../lib/config.ts";
-import { CI_RUN, ciRunUrl, featured, firstProof, linksOf, PATHS, proofPath, quickStart, recoveryFacts, releaseOf, VIDEO, type Featured } from "../lib/judge.ts";
+import { checkOf, CI_RUN, ciRunUrl, DEPLOYMENT_CHECK, featured, firstProof, linksOf, PATHS, proofPath, quickStart, recoveryFacts, releaseOf, VIDEO, type Featured } from "../lib/judge.ts";
 import { checkProof, DEPLOYMENT, PUBLISHED } from "../lib/proof-read.ts";
 import { turn, unchecked, type OrderProof, type PublicReceipt } from "../lib/proof.ts";
 import { loadTrace } from "../lib/recovery.ts";
@@ -26,6 +26,8 @@ import { AppHeader, CopyButton, Message, Spinner } from "./ui.tsx";
 const TRACE = loadTrace(recording);
 const FOUND: Featured = PUBLISHED.ok ? featured(PUBLISHED.proofs) : { order: null, ledger: null, simulated: null };
 const RELEASE = DEPLOYMENT === null ? null : releaseOf(DEPLOYMENT);
+/** The last run of the checker that ended VERIFIED, while it is still of this manifest. A record, not a check made here. */
+const CHECK = RELEASE === null ? null : checkOf(RELEASE, DEPLOYMENT_CHECK);
 const kindOf = (proof: OrderProof) => (proof.basis === "fixture" ? "fixture" : proof.merchant === null ? "ledger" : "order");
 
 const Arrow = () => (
@@ -165,6 +167,12 @@ export function JudgePage() {
               <>
                 {RELEASE.state === "none" ? (
                   <Message kind="warn" title={t("judge.dep.none")} detail={t("judge.dep.none.fine")} />
+                ) : CHECK !== null ? (
+                  <Message
+                    kind="good"
+                    title={t("judge.dep.checked", { tag: RELEASE.current.tag ?? "", time: when(lang, Date.parse(CHECK.at), true) })}
+                    detail={t("judge.dep.checked.fine", { contracts: CHECK.contracts.length })}
+                  />
                 ) : (
                   <Message title={t("judge.dep.recorded", { tag: RELEASE.current.tag ?? "" })} detail={t("judge.dep.recorded.fine")} />
                 )}
@@ -201,7 +209,7 @@ export function JudgePage() {
                 </dl>
                 <p className="lab__cmd">
                   <span>{t("judge.dep.check")}</span>
-                  <code className="mono">npm run verify:deployment</code>
+                  <code className="mono">{RELEASE.state === "none" ? "npm run verify:deployment" : "npm run verify:deployment -- --strict"}</code>
                 </p>
                 <p className="judge__links">
                   <Out href={links.manifest}>{t("judge.dep.manifest")}</Out>

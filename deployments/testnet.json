@@ -38,8 +38,14 @@
   ],
   "contracts": [
     {
-      "id": "CA5VSIYZNF72MA5UP5YGMO3GHGYVXGWZWZPVLYAB4MSJALCFB4NW6YLQ",
+      "id": "CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5",
       "role": "demo-shop",
+      "build": "3604827f7b29efb8e3c22fc2a202f6a7618c1aa736005a0970b71cf0e411c9e0",
+      "transaction": "c4c09ee71ff84898d51c6d25f582a0fcec3666ceaf59cb3d50d147abbf5d4cb6"
+    },
+    {
+      "id": "CA5VSIYZNF72MA5UP5YGMO3GHGYVXGWZWZPVLYAB4MSJALCFB4NW6YLQ",
+      "role": "legacy",
       "build": "2f528de74b0204e5668ec0af88e4ccbe3c370a6fc78f2e905e3060c5bb1ad3a0",
       "transaction": "ad4a26fe5ba6e90d445648ac6f9a2a93d8acef1b9c01755ac2c65f256e17205b"
     },

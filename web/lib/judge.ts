@@ -81,6 +81,43 @@ export function releaseOf(deployment: Deployment): ReleaseState {
   };
 }
 
+/**
+ * What `npm run verify:deployment -- --strict` ended with, the last time it
+ * ended VERIFIED: when, and which contracts it found on a released build.
+ * A record of that run, like `CI_RUN`, and not a check this page makes: no
+ * browser checks the signature of an attestation. Null until the command
+ * has ended that way.
+ *
+ * Bring it up to date from the command's own output (`--strict --json`)
+ * after the manifest changes. Until then `checkOf` leaves it out.
+ */
+export interface DeploymentCheck {
+  /** When the command was run. */
+  at: string;
+  /** The contracts it reported as running a released, attested build. */
+  contracts: string[];
+}
+
+export const DEPLOYMENT_CHECK: DeploymentCheck | null = {
+  at: "2026-12-21T03:18:55Z",
+  contracts: ["CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5"],
+};
+
+/**
+ * The record of the last check, but only while it is of the manifest as it
+ * stands: new vaults are made from a release, and the contracts on released
+ * builds are exactly the ones the command reported. After any other change
+ * to the manifest the record says nothing, and the page goes back to naming
+ * the release and the command.
+ */
+export function checkOf(release: ReleaseState, record: DeploymentCheck | null): DeploymentCheck | null {
+  if (record === null || release.state !== "recorded") return null;
+  const released = release.contracts.filter((contract) => contract.kind === "release").map((contract) => contract.id).sort();
+  const reported = [...record.contracts].sort();
+  if (released.length === 0 || released.length !== reported.length || released.some((id, at) => id !== reported[at])) return null;
+  return record;
+}
+
 /** What the recorded outage came to, read from its last step. */
 export function recoveryFacts(trace: Trace) {
   const outage = scenarioOf(trace, "outage");

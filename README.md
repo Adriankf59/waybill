@@ -277,10 +277,12 @@ quick-start that needs no network, and the known limits.
 What it says is worked out from what the repository holds
 ([`web/lib/judge.ts`](web/lib/judge.ts)), not written in: which proof to
 show comes from the published list, the recovery figures from the lab's
-recording, and the release status from the deployment manifest. So it shows
-**"Not a verified deployment: no release has been cut"** for as long as the
-manifest lists no release, and it has no state called verified at all: who
-built a vault's code is a signature's to say, and no browser checks one. A
+recording, and the release status from the deployment manifest. With no
+release in the manifest it says **"Not a verified deployment: no release has
+been cut"**; with one it names the release and the command that checks it.
+"Verified" appears only as a record of that command's own run, with its
+date, and only while the record still matches the manifest: who built a
+vault's code is a signature's to say, and no browser checks one. A
 passing CI run is shown as a record of one commit, and is said not to be
 evidence of what is deployed. There is no video button, because there is no
 video.
@@ -566,10 +568,11 @@ that Wasm names this repository, GitHub holds a build attestation for it,
 the certificate names the manifest's commit and tag. Each layer is PASS,
 FAIL or BLOCKED; one that could not be read is BLOCKED, never passed.
 
-Release `v0.1.0` has been cut, attested and uploaded to testnet, and its
-layers pass. Today the command still ends with `NOT VERIFIED`: no vault in
-the manifest runs that release yet, so every vault listed runs a build that
-no workflow made (see Known limits).
+Today it ends with `VERIFIED on testnet`: the demo shop's vault runs
+release `v0.1.0`, which the release workflow built and attested and which
+was uploaded as released. The four older vaults run builds no workflow
+made, and the command says so: it lists them as not covered (see Known
+limits).
 [`deploy/RELEASE.md`](deploy/RELEASE.md) has the steps from a tag to a
 verified deployment, and what an attestation does and does not prove.
 
@@ -623,7 +626,11 @@ Its two invoices were opened by the checkout key and paid with
 [`e2ec34ee…78ce2e`](https://stellar.expert/explorer/testnet/tx/e2ec34ee78d3d5d347c98cfcce49157a694e7d0bb638428f4d54fcaa5278ce2e) and
 [`561a2344…667af5`](https://stellar.expert/explorer/testnet/tx/561a23445721f5d1fda2f22d8f8351275fe388a5d3c478b290f5c5e07e667af5).
 
-The live demo shop's vault:
+The live demo shop's vault, created from release `v0.1.0` in
+[`c4c09ee7…5d4cb6`](https://stellar.expert/explorer/testnet/tx/c4c09ee71ff84898d51c6d25f582a0fcec3666ceaf59cb3d50d147abbf5d4cb6):
+[`CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5`](https://stellar.expert/explorer/testnet/contract/CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5).
+
+The vault the shop ran on until 21 Dec 2026, now `legacy` in the manifest:
 [`CA5VSIYZNF72MA5UP5YGMO3GHGYVXGWZWZPVLYAB4MSJALCFB4NW6YLQ`](https://stellar.expert/explorer/testnet/contract/CA5VSIYZNF72MA5UP5YGMO3GHGYVXGWZWZPVLYAB4MSJALCFB4NW6YLQ).
 Its first order: invoice 1 opened by the shop's checkout key in
 [`a92397b3…b63f54`](https://stellar.expert/explorer/testnet/tx/a92397b3f2930eb48a61cb3612ca3d7b24865b4804f4d5c2ee6f8e72fcb63f54),
@@ -653,10 +660,10 @@ after the payment was confirmed.
 | Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
 | Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download. The order's page shows a customer view and a merchant view of the one order |
-| Judge page | Working: `/judge/` is one screen with three ways in (live checkout in XLM or USDC, the recovery lab, a published order proof), the proof checked live, and the deployment, CI, quick-start and limits beneath. It claims no verified deployment |
+| Judge page | Working: `/judge/` is one screen with three ways in (live checkout in XLM or USDC, the recovery lab, a published order proof), the proof checked live, and the deployment, CI, quick-start and limits beneath. It names the release and shows, as a record, the last strict check that ended VERIFIED; it checks no signature itself |
 | Order proof | Working: `/proof/?id=…` checks one published order without a wallet, in three layers judged apart (ledger, merchant record, deployment), with Verify again, a JSON export and a print view. Ships with a simulated example and a ledger-only proof of an invoice on testnet. No order of the live shop is published yet |
 | Recovery lab | Working: `/recovery/` replays a recording of the delivery engine and the shop's server through seven scenarios (an outage, a normal checkout, a duplicate notification, a payment in part, for another amount, too late, and after a cancellation), in the same two views. A simulation with a fixture ledger; a static page that calls nothing |
-| Verified deployment | Release `v0.1.0` is cut and attested by the release workflow, and its code is on testnet. No vault in the manifest runs it yet: the command reports `NOT VERIFIED` until one does |
+| Verified deployment | Working: release `v0.1.0` is built and attested by the release workflow, and the demo shop's vault runs it. `npm run verify:deployment -- --strict` ends with `VERIFIED on testnet` (21 Dec 2026). The four older vaults run unattested builds and are reported as not covered |
 | Pay widget, npm package | Not built |
 | Live site | [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com) on testnet, set up as `deploy/README.md` describes, with its own reconciler service |
 
@@ -816,15 +823,16 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
 - Webhook delivery is in order, so a shop that keeps refusing one event with
   an error holds back the ones after it until it takes that one. Only an
   event the service itself cannot read is set aside.
-- No vault on testnet runs an attested build yet. `deployments/testnet.json`
-  says what each runs: the demo shop's vault `2f528de7…`, and the three
-  example vaults two older builds (`d4ae5d2e…`, from before the checkout
-  key, and `9d785424…`). All three were built on a Windows machine. CI
-  builds the same source on Linux with the same compiler and Stellar CLI
-  and gets other bytes (`74c8bc0c…` on 20 Dec 2026), so nothing but our
-  word ties the code on testnet to a commit. The release workflow attests
-  the next build; until a release is cut, uploaded and recorded,
-  `npm run verify:deployment -- --strict` fails, as it should.
+- Only the demo shop's vault runs an attested build: release `v0.1.0`
+  (`3604827f…`), which `npm run verify:deployment -- --strict` traces from
+  the ledger to the workflow run and its commit. `deployments/testnet.json`
+  says what every other vault runs: the vault the shop used before 21 Dec
+  2026 `2f528de7…`, and the three example vaults two older builds
+  (`d4ae5d2e…`, from before the checkout key, and `9d785424…`). Those were
+  built on a Windows machine, and nothing but our word ties them to a
+  commit; the command reports their vaults as not covered. Orders the shop
+  took before it moved are in its old state folder and are no longer
+  served; what was paid for them is on the ledger.
 - A build attestation is provenance, not a reproducible build: it says
   which workflow run made the bytes from which commit, on GitHub's word and
   Sigstore's log. Nobody else has rebuilt those bytes, and it says nothing
