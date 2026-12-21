@@ -47,7 +47,7 @@ export interface LabState {
   scenario: ScenarioId;
   /** The last step that has happened. */
   at: number;
-  /** Moving on by itself, one step per tick, up to the end of the story. */
+  /** Moving on by itself, one step per tick, up to the end of the story (resume) or of the recording (replay all). */
   playing: boolean;
 }
 
@@ -62,6 +62,8 @@ export type LabAction =
   | { type: "back" }
   /** One more arrival of the same request, once the story is over. */
   | { type: "replay" }
+  /** Every recorded repeat left, one per beat, to the end of the recording. */
+  | { type: "replayAll" }
   | { type: "reset" };
 
 /** The scenarios a recording holds, in the order the lab offers them. */
@@ -78,7 +80,13 @@ export function begin(trace: Trace, scenario: ScenarioId = scenariosOf(trace)[0]
   return { scenario, at: scenarioOf(trace, scenario).open, playing: false };
 }
 
-/** The lab's whole behaviour: a state and a button in, a state out. */
+/**
+ * The lab's whole behaviour: a state and a button in, a state out.
+ *
+ * A replay that plays by itself stops where it was headed, and the state
+ * keeps no note of where that is: before the end of the story it is the end
+ * of the story (resume), after it the end of the recording (replay all).
+ */
 export function reduce(trace: Trace, state: LabState, action: LabAction): LabState {
   const scenario = scenarioOf(trace, state.scenario);
   const end = scenario.steps.length - 1;
@@ -92,15 +100,20 @@ export function reduce(trace: Trace, state: LabState, action: LabAction): LabSta
     case "resume":
       if (state.playing || state.at >= scenario.recovered) return state;
       return { ...state, at: state.at + 1, playing: state.at + 1 < scenario.recovered };
-    case "tick":
-      if (!state.playing || state.at >= scenario.recovered) return state.playing ? { ...state, playing: false } : state;
-      return { ...state, at: state.at + 1, playing: state.at + 1 < scenario.recovered };
+    case "tick": {
+      const goal = state.at < scenario.recovered ? scenario.recovered : end;
+      if (!state.playing || state.at >= goal) return state.playing ? { ...state, playing: false } : state;
+      return { ...state, at: state.at + 1, playing: state.at + 1 < goal };
+    }
     case "next":
       return state.at >= end ? state : { ...state, at: state.at + 1, playing: false };
     case "back":
       return state.at <= 0 ? state : { ...state, at: state.at - 1, playing: false };
     case "replay":
       return state.at < scenario.recovered || state.at >= end ? state : { ...state, at: state.at + 1, playing: false };
+    case "replayAll":
+      if (state.playing || state.at < scenario.recovered || state.at >= end) return state;
+      return { ...state, at: state.at + 1, playing: state.at + 1 < end };
   }
 }
 
@@ -165,7 +178,7 @@ export interface LabView {
   };
   /** What the last step changed, as before and after. */
   changed: { key: ChangeKey; from: string; to: string }[];
-  can: { resume: boolean; pause: boolean; replay: boolean; back: boolean; next: boolean; reset: boolean };
+  can: { resume: boolean; pause: boolean; replay: boolean; replayAll: boolean; back: boolean; next: boolean; reset: boolean };
 }
 
 const isDelivery = (step: Step): step is Delivery => step.kind === "delivery";
@@ -251,6 +264,7 @@ export function viewOf(trace: Trace, state: LabState): LabView {
       resume: story && !state.playing,
       pause: state.playing,
       replay: !story && !atEnd,
+      replayAll: !story && !atEnd && !state.playing,
       back: index > 0,
       next: !atEnd,
       reset: index !== scenario.open || state.playing,

@@ -335,7 +335,7 @@ export function Landing({ home }: { home: Home }) {
                 <span className="hero__sr">. </span>
                 <b>{t("hero.state")}</b>
                 <span className="hero__sr">. </span>
-                <span>{t("hero.state.after", { received: home.opening.received, rights: home.opening.rights })}</span>
+                <span>{t("hero.state.after", { repeats: home.opening.repeats, received: home.opening.received, rights: home.opening.rights })}</span>
                 <span className="hero__note">{t("hero.state.rights")}</span>
               </p>
             )}

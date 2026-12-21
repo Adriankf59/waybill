@@ -9,9 +9,41 @@ webhook, so it can ship. The money never passes through that server.
 
 Built for Stellar Hacks: Full Orbit.
 
-**Try it:** the [demo shop](https://waybill.adrianfirmansyah.com/shop/) takes
-one order from checkout to download in about a minute (Stellar testnet; pick
-the testnet demo wallet, no extension needed). The rest of the app is at
+## For judges: start here
+
+No wallet, no login. Open **[/judge/](https://waybill.adrianfirmansyah.com/judge/)**,
+which puts the project on one screen, or go straight to one of its ways in:
+
+1. **[Recovery lab](https://waybill.adrianfirmansyah.com/recovery/)**, two
+   presses. A real Stellar testnet payment (2.00 USDC, invoice 1 of the demo
+   shop's release vault), replayed through a merchant outage simulated on one
+   machine, and labelled so: *Recorded testnet payment · Simulated merchant
+   outage*. It opens with the vault paid out, the first try answered 503 and
+   the buyer's file Locked (402). Press **Resume delivery**: a second 503, the
+   shop and the sender are restarted, the third try gets through, and the file
+   is Released (200). Press **Replay notification 3 times**: the lab sends the
+   same notification three more times. The count ends at 6 requests, 4
+   arrivals and still 1 right to the file, and the buyer has paid once.
+2. **[Order proof](https://waybill.adrianfirmansyah.com/proof/?id=occ6d7d8d9a61b9d7333b169c)**:
+   the demo shop's first shipped order on release v0.1.0, read again from
+   testnet as the page opens (payment, settlement 1.99 + 0.01 USDC, paid
+   event), held against the shop's own record of it.
+3. **[Live checkout](https://waybill.adrianfirmansyah.com/shop/?currency=XLM)**:
+   one order from checkout to download on Stellar testnet in about a minute,
+   with the testnet demo wallet (no extension needed).
+
+From a clone: after `npm install`, these need no network and no key.
+
+```sh
+npm install
+npm run demo:recovery:testnet   # Recorded testnet payment · Simulated merchant outage
+npm run demo:recovery           # the same outage over a simulated ledger, to compare
+npm test
+```
+
+What is real and what is simulated, the CI runs, the deployment check and
+the known limits are on [/judge/](https://waybill.adrianfirmansyah.com/judge/)
+and under [For judges](#for-judges) below. The rest of the app is at
 [waybill.adrianfirmansyah.com](https://waybill.adrianfirmansyah.com).
 
 ## Who it is for
@@ -244,6 +276,9 @@ drawn switched off: there is no file to serve.
 - **Resume delivery** plays the sender's retries, the restart and the
   delivery that gets through, then starts the shop's server once more to
   show that the one right to the file is on disk.
+- **Replay notification 3 times** plays every recorded repeat, one per
+  beat, so two presses take the order from Locked to the end of the
+  recording.
 - **Replay notification** brings the same request again, one recorded
   repeat at a time. The shop counts it, answers 204, and still holds one
   right.
@@ -649,7 +684,7 @@ which were.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 355 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 362 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run demo:recovery:testnet   # the same, around a recorded testnet payment; no network

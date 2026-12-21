@@ -490,7 +490,11 @@ test("J03 every link leads somewhere that is there, the video has no button whil
   assert.ok(commands.includes("npm test") && scripts.test !== undefined);
   assert.ok(existsSync("packages/release/test/fixture.json") && commands.some((one) => one.includes("packages/release/test/fixture.json")));
   // The integration example is one of them, and the guide's playground is linked beside the commands, by its section.
-  assert.ok(commands.includes("npm run demo:integration") && commands.includes("npm run demo:recovery"));
+  assert.ok(commands.includes("npm run demo:integration"));
+  // The recovery replay of the recorded testnet payment comes first, under its label; the fixtures' replay follows, to compare.
+  const runs = commands.filter((one) => one.startsWith("npm run "));
+  assert.match(runs[0] ?? "", /^npm run demo:recovery:testnet +# Recorded testnet payment · Simulated merchant outage$/);
+  assert.match(runs[1] ?? "", /^npm run demo:recovery +# the same outage over a simulated ledger$/);
   assert.equal(PATHS.playground, "/docs/#playground");
   assert.ok(all.includes(PATHS.playground) && all.includes(PATHS.docs) && PAGE.includes(en("judge.dev.playground")));
   // None of them sends a transaction: the two that do are named apart, as going further.
@@ -611,8 +615,14 @@ test("H01 the first screen says the buyer's problem, shows the lab's opening und
   assert.deepEqual([open.phase, open.counts.rights, open.step.after.shop.download, open.step.after.ledger.status, open.step.after.sender.owed], ["undelivered", 0, 402, "Paid", true]);
   assert.deepEqual([opening.net, opening.fee, opening.failed, opening.currency], [open.lastPayment?.net, open.lastPayment?.fee, open.counts.failed, outage.order.currency]);
   // How the same recording ends: every number from its last step, and for this recording the spec's own figures.
-  assert.deepEqual([opening.received, opening.rights, opening.requests], [end.counts.received, end.counts.rights, end.counts.requests]);
-  assert.deepEqual([opening.received, opening.rights, opening.requests], [4, 1, 6]);
+  assert.deepEqual([opening.received, opening.rights, opening.requests, opening.repeats], [end.counts.received, end.counts.rights, end.counts.requests, end.counts.repeat]);
+  assert.deepEqual([opening.received, opening.rights, opening.requests, opening.repeats], [4, 1, 6, 3]);
+  // The way there is the lab's two presses, named as its buttons are, with the count of repeats from the same recording.
+  for (const lang of ["en", "id"] as const) {
+    const after: string = (STRINGS[lang]["judge.state.after"] as string).replace("{repeats}", String(opening.repeats));
+    assert.ok(after.includes(STRINGS[lang]["lab.resume"] as string) && after.includes((STRINGS[lang]["lab.replayAll"] as string).replace("{n}", "3")), `${lang}: ${after}`);
+  }
+  assert.ok(top.includes(en("judge.state.after").replace("{repeats}", "3")));
   assert.ok(top.includes(`${en("lab.src.recorded")} · ${en("lab.src.merchantOutage")}`));
   assert.ok(top.includes(`<h2 id="judge-state">${en("judge.state.title")}</h2>`));
   assert.ok(top.includes(en("judge.state.paid.fine").replace("{net}", money(BigInt(opening.net))).replaceAll("{currency}", opening.currency).replace("{fee}", money(BigInt(opening.fee)))));

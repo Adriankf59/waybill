@@ -27,6 +27,7 @@ import {
   type LabAction,
   type LabState,
   type LabView,
+  type Step,
   type Trace,
 } from "../lib/recovery.ts";
 import { STRINGS } from "../lib/strings.ts";
@@ -111,7 +112,7 @@ test("the lab opens on the problem: paid, a try made, nothing at the shop", () =
     view.model.timeline.map((item) => item.mark),
     ["done", "done", "done", "fail", "todo"],
   );
-  assert.deepEqual(view.can, { resume: true, pause: false, replay: false, back: true, next: true, reset: false });
+  assert.deepEqual(view.can, { resume: true, pause: false, replay: false, replayAll: false, back: true, next: true, reset: false });
 });
 
 test("A04 the buttons: resume plays to the end of the story, replay adds one repeat at a time, reset starts over", () => {
@@ -149,11 +150,87 @@ test("A04 the buttons: resume plays to the end of the story, replay adds one rep
     [6, 7, 8, 9, 9, 9],
   );
   const last = afterRepeats[afterRepeats.length - 1] as LabState;
-  assert.deepEqual(viewOf(recording, last).can, { resume: false, pause: false, replay: false, back: true, next: false, reset: true });
+  assert.deepEqual(viewOf(recording, last).can, { resume: false, pause: false, replay: false, replayAll: false, back: true, next: false, reset: true });
 
   // Reset is the opening state again, exactly.
   assert.deepEqual(reduce(recording, last, { type: "reset" }), open);
   assert.deepEqual(reduce(recording, resumed, { type: "reset" }), open);
+});
+
+/** Plays a press until the replay stops by itself, and returns every state on the way. */
+function pressAndPlay(recording: Trace, from: LabState, type: "resume" | "replayAll"): LabState[] {
+  const states = [reduce(recording, from, { type })];
+  for (let beats = 0; (states[states.length - 1] as LabState).playing; beats++) {
+    assert.ok(beats < 50, "the replay stops");
+    states.push(reduce(recording, states[states.length - 1] as LabState, { type: "tick" }));
+  }
+  return states;
+}
+
+test("two presses show the whole result: resume plays to the end of the story, replay all plays every recorded repeat", () => {
+  for (const [name, recording] of [["fixtures", trace()], ["recorded testnet payment", recordedTrace()]] as const) {
+    for (const id of ["outage", "duplicate"] as const) {
+      const scenario = scenarioOf(recording, id);
+      const end = scenario.steps.length - 1;
+      const open = begin(recording, id);
+      // Before the story ends there is nothing to replay, all at once or one at a time.
+      assert.equal(reduce(recording, open, { type: "replayAll" }), open, `${name} ${id}`);
+      assert.equal(viewOf(recording, open).can.replayAll, false, `${name} ${id}`);
+
+      const story = pressAndPlay(recording, open, "resume");
+      const recovered = story[story.length - 1] as LabState;
+      assert.deepEqual(recovered, { scenario: id, at: scenario.recovered, playing: false }, `${name} ${id}`);
+      assert.equal(viewOf(recording, recovered).can.replayAll, true, `${name} ${id}`);
+
+      // One step at once, then one per beat, through every recorded repeat and no further: each step of the recording is shown on the way.
+      const repeats = pressAndPlay(recording, recovered, "replayAll");
+      assert.deepEqual(
+        repeats.map((state) => state.at),
+        Array.from({ length: end - scenario.recovered }, (_, n) => scenario.recovered + 1 + n),
+        `${name} ${id}`,
+      );
+      const last = repeats[repeats.length - 1] as LabState;
+      assert.deepEqual(last, { scenario: id, at: end, playing: false }, `${name} ${id}`);
+      // The counts at the end are the recording's last step's, whichever buttons brought it there.
+      const byOne = press(recording, recovered, ...Array.from({ length: end - scenario.recovered }, () => "replay" as const));
+      assert.deepEqual(viewOf(recording, last).counts, viewOf(recording, byOne[byOne.length - 1] as LabState).counts, `${name} ${id}`);
+      const step = scenario.steps[end] as Step;
+      const counts = viewOf(recording, last).counts;
+      assert.deepEqual([counts.requests, counts.received, counts.rights], [step.after.requests, step.after.shop.received, step.after.shop.rights], `${name} ${id}`);
+      assert.equal(counts.rights, 1, `${name} ${id}`);
+      // At the end of the recording there is nothing left to replay, and a beat does nothing.
+      assert.equal(reduce(recording, last, { type: "replayAll" }), last);
+      assert.equal(reduce(recording, last, { type: "tick" }), last);
+      assert.deepEqual(viewOf(recording, last).can, { resume: false, pause: false, replay: false, replayAll: false, back: true, next: false, reset: true });
+    }
+  }
+  // Around the recorded payment's outage the two presses end on 6 requests, 4 arrivals and 1 right.
+  const recording = recordedTrace();
+  const story = pressAndPlay(recording, begin(recording, "outage"), "resume");
+  const repeats = pressAndPlay(recording, story[story.length - 1] as LabState, "replayAll");
+  const end = viewOf(recording, repeats[repeats.length - 1] as LabState);
+  assert.deepEqual([end.counts.requests, end.counts.received, end.counts.repeat, end.counts.rights, end.model.access], [6, 4, 3, 1, "released"]);
+});
+
+test("replay all can be paused, overtaken by a single replay or reset, and keeps no state of its own", () => {
+  const recording = trace();
+  const outage = scenarioOf(recording, "outage");
+  const recovered = pressAndPlay(recording, begin(recording), "resume").pop() as LabState;
+  const playing = reduce(recording, recovered, { type: "replayAll" });
+  assert.deepEqual(playing, { scenario: "outage", at: outage.recovered + 1, playing: true });
+  // While it plays the first button pauses it, and a second press is not a second replay.
+  assert.deepEqual(viewOf(recording, playing).can, { resume: false, pause: true, replay: true, replayAll: false, back: true, next: true, reset: true });
+  assert.equal(reduce(recording, playing, { type: "replayAll" }), playing);
+  const paused = reduce(recording, playing, { type: "pause" });
+  assert.deepEqual(paused, { ...playing, playing: false });
+  assert.equal(reduce(recording, paused, { type: "tick" }), paused);
+  // A single replay while it plays moves one step and stops the play.
+  assert.deepEqual(reduce(recording, playing, { type: "replay" }), { scenario: "outage", at: outage.recovered + 2, playing: false });
+  // Stepping back below the end of the story and resuming plays to the end of the story again, never past it.
+  const back = reduce(recording, reduce(recording, recovered, { type: "back" }), { type: "resume" });
+  assert.deepEqual(back, { scenario: "outage", at: outage.recovered, playing: false });
+  assert.deepEqual(reduce(recording, playing, { type: "reset" }), begin(recording));
+  assert.deepEqual(Object.keys(playing).sort(), ["at", "playing", "scenario"]);
 });
 
 test("A04 reset and run again, twice: every run goes through the same states and counts", () => {
@@ -660,6 +737,74 @@ test("G04 a missing recording is named in the reader's language, and the page dr
     Object.assign(console, plain);
   }
   assert.deepEqual(said, []);
+});
+
+test("the scoreboard and the buttons as drawn: every figure from the step shown, one blue button at most, replay-all only where repeats were recorded", async () => {
+  const replays = shelfOf({ recorded: loadTrace(recordedRaw()), fixture: loadTrace(raw()) }).replays;
+  const en = (key: string, n?: number) => (STRINGS.en[key] as string).replace("{n}", String(n));
+  let drawnSteps = 0;
+  for (const { source, trace: recording } of replays) {
+    for (const scenario of recording.scenarios) {
+      const repeats = scenario.steps.length - 1 - scenario.recovered;
+      const states: LabState[] = scenario.steps.map((_, at) => ({ scenario: scenario.id, at, playing: false }));
+      // A replay-all in the middle of its play, where there are repeats to play.
+      if (repeats > 1) states.push(reduce(recording, { scenario: scenario.id, at: scenario.recovered, playing: false }, { type: "replayAll" }));
+      for (const state of states) {
+        const { html } = await drawn({ source, lab: state }, [], replays);
+        const view = viewOf(recording, state);
+        const step = view.step;
+        const where = `${source} ${scenario.id} at ${state.at}${state.playing ? " playing" : ""}`;
+        // The scoreboard: the file's status and the three counts, each the recording's own at this step.
+        const score = /<dl class="lab__score"[^>]*>([\s\S]*?)<\/dl>/.exec(html)?.[1] ?? "";
+        const figures = [...score.matchAll(/<dd>([^<]*)<\/dd>/g)].map(([, text]) => text ?? "");
+        const released = step.after.shop.download === 200;
+        assert.deepEqual(figures, [en(released ? "lab.shop.released" : "lab.shop.locked"), String(step.after.requests), String(step.after.shop.received), String(step.after.shop.rights)], where);
+        assert.ok(score.includes(`data-access="${released ? "released" : "locked"}"`), where);
+        // The buttons: blue only while they can act, so never two at once.
+        const controls = /<div class="lab__controls"[\s\S]*?<span class="lab__steps">/.exec(html)?.[0] ?? "";
+        const buttons = [...controls.matchAll(/<button type="button" class="(btn[^"]*)" aria-disabled="(true|false)">([^<]*)<\/button>/g)].map(([, cls, disabled, label]) => ({ cls: cls ?? "", disabled: disabled === "true", label: label ?? "" }));
+        assert.ok(buttons.filter((button) => button.cls.includes("btn--blue")).length <= 1, where);
+        const first = buttons[0];
+        assert.ok(first !== undefined && first.disabled === !(view.can.resume || view.can.pause), where);
+        const all = buttons.find((button) => /^(Replay notification \d+ times|Replay the last repeat|Replayed \d+ times)$/.test(button.label));
+        // The first button and replay-all are blue exactly while they can act; one replay and reset are always secondary.
+        for (const button of buttons) {
+          const primary: boolean = button === first || button === all;
+          assert.equal(button.cls.includes("btn--blue"), primary && !button.disabled, `${where}: ${button.label}`);
+        }
+        if (repeats < 2) {
+          assert.equal(all, undefined, where);
+        } else {
+          assert.ok(all !== undefined, where);
+          assert.equal(all.disabled, !view.can.replayAll, where);
+          const left = view.counts.repeatsLeft;
+          const label =
+            left === 0 && state.at > scenario.recovered ? en("lab.replayAll.done", view.counts.repeat) : left === 1 ? en("lab.replayAll.one") : en("lab.replayAll", left > 0 ? left : repeats);
+          assert.equal(all.label, label, where);
+        }
+        drawnSteps++;
+      }
+    }
+  }
+  // Every step of every scenario of both recordings, and one replay-all in play per scenario with repeats.
+  const expected = replays.flatMap(({ trace: one }) => one.scenarios).reduce((sum, one) => sum + one.steps.length + (one.steps.length - 1 - one.recovered > 1 ? 1 : 0), 0);
+  assert.equal(drawnSteps, expected);
+  assert.ok(expected > 50);
+  // A rendering holds no handler: the page's source says what each of the two primary buttons does.
+  const page = readFileSync(PAGE, "utf8");
+  assert.match(page, /aria-disabled=\{!can\.replayAll\} onClick=\{\(\) => dispatch\(\{ type: "replayAll" \}\)\}/);
+  assert.match(page, /aria-disabled=\{!can\.resume && !can\.pause\} onClick=\{\(\) => dispatch\(\{ type: can\.pause \? "pause" : "resume" \}\)\}/);
+  // The states a judge passes through, as the button reads at each.
+  const recording = recordedTrace();
+  const outage = scenarioOf(recording, "outage");
+  const label = async (at: number) => {
+    const { html } = await drawn({ source: "recorded-testnet", lab: { scenario: "outage", at, playing: false } });
+    return /class="btn[^"]*" aria-disabled="(true|false)">(Replay notification \d+ times|Replay the last repeat|Replayed \d+ times)</.exec(html)?.slice(1, 3);
+  };
+  assert.deepEqual(await label(outage.open), ["true", "Replay notification 3 times"]);
+  assert.deepEqual(await label(outage.recovered), ["false", "Replay notification 3 times"]);
+  assert.deepEqual(await label(outage.recovered + 2), ["false", "Replay the last repeat"]);
+  assert.deepEqual(await label(outage.steps.length - 1), ["true", "Replayed 3 times"]);
 });
 
 test("G05 the page links a published proof only when it names the same paid event of the same invoice", () => {

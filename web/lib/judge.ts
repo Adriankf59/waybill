@@ -168,6 +168,8 @@ export interface Opening {
   received: number;
   requests: number;
   rights: 0 | 1;
+  /** The repeats the lab sent after the story's end: what the lab's "Replay notification {n} times" button plays. */
+  repeats: number;
 }
 
 export function openingOf(replays: readonly Replay[]): Opening | null {
@@ -180,7 +182,7 @@ export function openingOf(replays: readonly Replay[]): Opening | null {
   const paid = open.lastPayment;
   if (open.phase !== "undelivered" && open.phase !== "paid") return null;
   if (paid === null || paid.net === null || paid.fee === null || shop.ledger.status !== "Paid" || shop.shop.rights !== 0 || shop.shop.download !== 402 || !shop.sender.owed) return null;
-  return { source: first.source, currency: outage.order.currency, net: paid.net, fee: paid.fee, failed: open.counts.failed, received: end.counts.received, requests: end.counts.requests, rights: end.counts.rights };
+  return { source: first.source, currency: outage.order.currency, net: paid.net, fee: paid.fee, failed: open.counts.failed, received: end.counts.received, requests: end.counts.requests, rights: end.counts.rights, repeats: end.counts.repeat };
 }
 
 /**
@@ -337,7 +339,9 @@ export function quickStart(repository: string): string[] {
   return [
     `git clone https://github.com/${repository}.git`,
     "cd waybill && npm install",
-    "npm run demo:recovery",
+    // The lab's opening from a terminal: the recorded payment first, under the label it has everywhere; the fixtures after it, to compare.
+    "npm run demo:recovery:testnet   # Recorded testnet payment · Simulated merchant outage",
+    "npm run demo:recovery           # the same outage over a simulated ledger",
     "npm run demo:integration",
     "npm test",
     "npm run verify:deployment -- --fixture packages/release/test/fixture.json",

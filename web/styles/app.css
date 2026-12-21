@@ -2345,9 +2345,12 @@ td.desc.is-missing {
 /* A recording, replayed. Same cards and type as the shop's order page; the
    only new pieces are the labels that say what is simulated, the controls
    and the four counts. */
+.lab.shop {
+  padding-top: 32px;
+}
 .lab .shop__head {
-  max-width: 760px;
-  margin-bottom: 20px;
+  max-width: 880px;
+  margin-bottom: 16px;
 }
 .lab__tag {
   display: inline-flex;
@@ -2406,7 +2409,7 @@ td.desc.is-missing {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-bottom: 32px;
+  margin-bottom: 12px;
   font-size: 13px;
   color: var(--body);
 }
@@ -2418,21 +2421,34 @@ td.desc.is-missing {
   display: inline;
   font-size: inherit;
 }
+/* The ledger part and the scenario, side by side while they fit. */
+.lab__picks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 32px;
+  margin-bottom: 16px;
+}
 .lab__pick {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 12px 16px;
-  margin-bottom: 16px;
   font-size: 13px;
   color: var(--body);
 }
 .lab__pick .seg {
   flex-wrap: wrap;
 }
-.lab__pick p {
-  flex: 1 1 100%;
+/* What the scenario on screen is, under what its ledger part is. */
+.lab__about {
+  margin-bottom: 16px;
   font-size: 14px;
+  color: var(--body);
+}
+.lab__about b {
+  font-weight: 500;
+  color: var(--ink);
 }
 .lab__status .msg {
   padding: 18px 20px;
@@ -2451,12 +2467,68 @@ td.desc.is-missing {
   margin-top: 4px;
   font-size: 14px;
 }
+/* Where the order stands, right above the buttons: the buyer's file and the
+   three counts a press changes, so a press and what it did are in one view.
+   The cards further down say what each one counts. */
+/* The banner and the scoreboard: one above the other, side by side where
+   the screen is wide, so the buttons under them stay in the first screen of
+   a laptop. */
+.lab__console {
+  display: grid;
+  gap: 12px;
+}
+@media (min-width: 1100px) {
+  .lab__console {
+    grid-template-columns: minmax(0, 1fr) minmax(360px, 400px);
+    align-items: stretch;
+  }
+  .lab__console .lab__score {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lab__console .msg {
+    height: 100%;
+  }
+}
+.lab__score {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--line);
+  overflow: hidden;
+}
+.lab__score > div {
+  padding: 10px 16px 12px;
+  background: var(--paper);
+}
+.lab__score dt {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--body);
+}
+.lab__score dd {
+  margin-top: 2px;
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lab__score [data-access="locked"] dd {
+  color: var(--amber-ink);
+}
+.lab__score [data-access="released"] dd,
+.lab__score [data-rights="1"] dd {
+  color: var(--green);
+}
 .lab__controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  margin-top: 20px;
+  margin-top: 16px;
 }
 .lab .btn--ghost,
 .lab__nudge {
@@ -2672,6 +2744,13 @@ td.desc.is-missing {
   .lab__meter {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  /* The file across the top, the three counts under it: four in a row leave the file's status too little room. */
+  .lab__score {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .lab__score > div:first-child {
+    grid-column: 1 / -1;
+  }
   .lab__steps {
     flex-basis: 100%;
     justify-content: space-between;
@@ -2684,8 +2763,13 @@ td.desc.is-missing {
   .lab .shop__head p {
     font-size: 15px;
   }
-  .lab__sources {
-    margin-bottom: 24px;
+  .lab__picks {
+    gap: 10px;
+  }
+  /* Each choice takes the row, and its buttons scroll inside it rather than widen the page. */
+  .lab__pick {
+    flex: 1 1 100%;
+    min-width: 0;
   }
   .lab__pick > span {
     position: absolute;
@@ -2708,6 +2792,12 @@ td.desc.is-missing {
   }
   .lab__controls .btn {
     flex: 1 1 100%;
+  }
+  .lab__score > div {
+    padding: 8px 12px 10px;
+  }
+  .lab__score dd {
+    font-size: 20px;
   }
   .lab__meter {
     gap: 12px;

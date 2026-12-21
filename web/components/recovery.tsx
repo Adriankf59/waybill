@@ -152,6 +152,13 @@ export function Lab({ replays, missing, start }: { replays: Replay[]; missing: M
         : counts.repeatsLeft > 0
           ? t("lab.replay.left", { n: counts.repeatsLeft })
           : t("lab.replay.done");
+  // The replay-all button in the words of the step shown: how many repeats are left, or, once they have all been played, how many were.
+  const replayAllLabel =
+    counts.repeatsLeft === 0 && view.index > scenario.recovered
+      ? t("lab.replayAll.done", { n: counts.repeat })
+      : counts.repeatsLeft === 1
+        ? t("lab.replayAll.one")
+        : t("lab.replayAll", { n: counts.repeatsLeft > 0 ? counts.repeatsLeft : repeatsRecorded });
   // What the first button does next, in the scenario's own words.
   const go = can.pause ? "lab.pause" : view.lastDelivery !== null ? "lab.resume" : model.stage === "paid_pending" ? "lab.send" : "lab.play";
 
@@ -168,18 +175,31 @@ export function Lab({ replays, missing, start }: { replays: Replay[]; missing: M
         />
       ))}
 
-      {replays.length > 1 ? (
+      {/* The two choices on one row, so the buttons and the counts above them fit the first screen; what each choice is follows below. */}
+      <div className="lab__picks">
+        {replays.length > 1 ? (
+          <div className="lab__pick">
+            <span id="lab-source">{t("lab.source")}</span>
+            <div className="seg" role="group" aria-labelledby="lab-source">
+              {replays.map((one) => (
+                <button key={one.source} type="button" aria-pressed={desk.source === one.source} onClick={() => dispatch({ type: "source", source: one.source })}>
+                  {t(one.source === "recorded-testnet" ? "lab.src.recorded" : "lab.src.ledger")}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
         <div className="lab__pick">
-          <span id="lab-source">{t("lab.source")}</span>
-          <div className="seg" role="group" aria-labelledby="lab-source">
-            {replays.map((one) => (
-              <button key={one.source} type="button" aria-pressed={desk.source === one.source} onClick={() => dispatch({ type: "source", source: one.source })}>
-                {t(one.source === "recorded-testnet" ? "lab.src.recorded" : "lab.src.ledger")}
+          <span id="lab-scenario">{t("lab.scenario")}</span>
+          <div className="seg" role="group" aria-labelledby="lab-scenario">
+            {scenariosOf(trace).map((id) => (
+              <button key={id} type="button" aria-pressed={state.scenario === id} onClick={() => dispatch({ type: "pick", scenario: id })}>
+                {t(`lab.scenario.${id}`)}
               </button>
             ))}
           </div>
         </div>
-      ) : null}
+      </div>
 
       {recorded === null ? (
         <p className="lab__sources">
@@ -211,26 +231,48 @@ export function Lab({ replays, missing, start }: { replays: Replay[]; missing: M
         </p>
       )}
 
-      <div className="lab__pick">
-        <span id="lab-scenario">{t("lab.scenario")}</span>
-        <div className="seg" role="group" aria-labelledby="lab-scenario">
-          {scenariosOf(trace).map((id) => (
-            <button key={id} type="button" aria-pressed={state.scenario === id} onClick={() => dispatch({ type: "pick", scenario: id })}>
-              {t(`lab.scenario.${id}`)}
-            </button>
-          ))}
-        </div>
-        <p>{t(`lab.about.${state.scenario}`)}</p>
-      </div>
+      <p className="lab__about">
+        <b>{t(`lab.scenario.${state.scenario}`)}.</b> {t(`lab.about.${state.scenario}`)}
+      </p>
 
-      <div className="lab__status" aria-live="polite">
-        <Banner view={view} />
+      {/* What happened in words, and beside it where the order stands, right above the buttons that move it: the buyer's
+          file and the three counts a press changes. The cards further down say what each one counts. */}
+      <div className="lab__console">
+        <div className="lab__status" aria-live="polite">
+          <Banner view={view} />
+        </div>
+
+        <dl className="lab__score" aria-label={t("lab.score")}>
+          <div data-access={after.shop.download === 200 ? "released" : "locked"}>
+            <dt>{t("lab.score.file")}</dt>
+            <dd>{after.shop.download === 200 ? t("lab.shop.released") : t("lab.shop.locked")}</dd>
+          </div>
+          <div>
+            <dt>{t("lab.m.requests")}</dt>
+            <dd>{counts.requests}</dd>
+          </div>
+          <div>
+            <dt>{t("lab.m.received")}</dt>
+            <dd>{counts.received}</dd>
+          </div>
+          <div data-rights={counts.rights}>
+            <dt>{t("lab.m.rights")}</dt>
+            <dd>{counts.rights}</dd>
+          </div>
+        </dl>
       </div>
 
       <div className="lab__controls" role="group" aria-label={t("lab.controls")} onKeyDown={stepWithKeys}>
-        <button type="button" className="btn btn--blue" aria-disabled={!can.resume && !can.pause} onClick={() => dispatch({ type: can.pause ? "pause" : "resume" })}>
+        {/* Blue only while it can act, so one blue button at most stands for the next press. */}
+        <button type="button" className={`btn ${can.resume || can.pause ? "btn--blue" : "btn--ghost"}`} aria-disabled={!can.resume && !can.pause} onClick={() => dispatch({ type: can.pause ? "pause" : "resume" })}>
           {t(go)}
         </button>
+        {/* Every recorded repeat with one press, played one per beat; the buttons beside it still step one at a time. */}
+        {repeatsRecorded > 1 ? (
+          <button type="button" className={`btn ${can.replayAll ? "btn--blue" : "btn--ghost"}`} aria-disabled={!can.replayAll} onClick={() => dispatch({ type: "replayAll" })}>
+            {replayAllLabel}
+          </button>
+        ) : null}
         <button type="button" className="btn btn--ghost" aria-disabled={!can.replay} onClick={() => dispatch({ type: "replay" })}>
           {t("lab.replay")}
         </button>

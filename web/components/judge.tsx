@@ -192,7 +192,7 @@ export function JudgeView({ data }: { data: JudgeData }) {
                   </div>
                 </dl>
                 <p className="judge__result">
-                  {t("judge.state.after")} <b>{t("judge.state.result", { received: opening.received, rights: opening.rights })}</b>
+                  {t("judge.state.after", { repeats: opening.repeats })} <b>{t("judge.state.result", { received: opening.received, rights: opening.rights })}</b>
                 </p>
                 <p className="invoice__fine">{t("judge.state.rights")}</p>
               </>

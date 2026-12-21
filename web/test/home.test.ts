@@ -46,13 +46,15 @@ test("H01 the landing page's first screen says the buyer's problem and shows the
   assert.equal(HOME.source, "recorded-testnet");
   assert.ok(HOME.opening !== null);
   assert.ok(hero.includes(site("hero.src.recorded-testnet")) && hero.includes(site("hero.state")));
-  assert.ok(hero.includes(site("hero.state.after").replace("{received}", String(HOME.opening.received)).replace("{rights}", String(HOME.opening.rights))));
-  assert.deepEqual([HOME.opening.received, HOME.opening.rights], [4, 1]);
+  assert.ok(hero.includes(site("hero.state.after").replace("{repeats}", String(HOME.opening.repeats)).replace("{received}", String(HOME.opening.received)).replace("{rights}", String(HOME.opening.rights))));
+  assert.deepEqual([HOME.opening.repeats, HOME.opening.received, HOME.opening.rights], [3, 4, 1]);
   // The four arrivals are the sender's retry that got through and three repeats sent by the lab: the line names the two
   // buttons that bring them, as the lab calls them, and never calls them all a retry. A right is not a download.
   for (const lang of ["en", "id"] as const) {
     const after = SITE_STRINGS[lang]["hero.state.after"] as string;
-    assert.ok(after.includes(STRINGS[lang]["lab.resume"] as string) && after.includes(STRINGS[lang]["lab.replay"] as string), `${lang}: ${after}`);
+    // The two presses that bring them, named as the lab's buttons are, with the count the button shows at the end of the story.
+    const all = (STRINGS[lang]["lab.replayAll"] as string).replace("{n}", "3");
+    assert.ok(after.includes(STRINGS[lang]["lab.resume"] as string) && after.replace("{repeats}", "3").includes(all), `${lang}: ${after}`);
     assert.doesNotMatch(after, /retry|dikirim ulang/i, lang);
   }
   assert.ok(hero.includes(site("hero.state.rights")) && /several downloads/.test(site("hero.state.rights")));
