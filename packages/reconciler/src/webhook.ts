@@ -22,8 +22,8 @@ import type { Invoice, RawEvent } from "../../sdk/src/index.ts";
 const MAX_URL_LENGTH = 300;
 const TIMEOUT_MS = 5000;
 
-/** Addresses that are not on the public internet: this machine, private networks, link-local, and the like. */
-const NOT_PUBLIC = new BlockList();
+/** IPv4 addresses that are not on the public internet: this machine, private networks, link-local, and the like. */
+const NOT_PUBLIC_IPV4 = new BlockList();
 for (const [network, prefix] of [
   ["0.0.0.0", 8],
   ["10.0.0.0", 8],
@@ -33,38 +33,45 @@ for (const [network, prefix] of [
   ["172.16.0.0", 12],
   ["192.0.0.0", 24],
   ["192.0.2.0", 24],
+  ["192.88.99.0", 24], // 6to4 relays, deprecated
   ["192.168.0.0", 16],
   ["198.18.0.0", 15],
   ["198.51.100.0", 24],
   ["203.0.113.0", 24],
   ["224.0.0.0", 3],
 ] as const) {
-  NOT_PUBLIC.addSubnet(network, prefix, "ipv4");
+  NOT_PUBLIC_IPV4.addSubnet(network, prefix, "ipv4");
 }
-for (const [network, prefix] of [
-  ["::", 127], // unspecified and loopback
-  ["64:ff9b::", 96], // IPv4 reached through NAT64
-  ["2001:db8::", 32],
-  ["fc00::", 7],
-  ["fe80::", 10],
-  ["ff00::", 8],
-] as const) {
-  NOT_PUBLIC.addSubnet(network, prefix, "ipv6");
-}
+
 /**
- * IPv4 written as IPv6 (`::ffff:a.b.c.d`). Kept apart from the list above,
- * because a list with this range in it matches every IPv4 address too.
+ * IPv6 is checked the other way round: an address is public only inside
+ * global unicast, 2000::/3. Everything outside it is refused without a list:
+ * loopback, link-local, unique-local, site-local, multicast, and every form
+ * that carries an IPv4 address (mapped, translated, compatible, NAT64 at the
+ * well-known or a local-use prefix), whatever the IPv4 address inside is.
+ * No shop's server is reached at an IPv4 address in IPv6 clothing, so none is
+ * unwrapped. Each list holds one family only: a list with an IPv6 range over
+ * IPv4 in it matches every IPv4 address too.
  */
-const IPV4_AS_IPV6 = new BlockList();
-IPV4_AS_IPV6.addSubnet("::ffff:0:0", 96, "ipv6");
+const GLOBAL_UNICAST = new BlockList();
+GLOBAL_UNICAST.addSubnet("2000::", 3, "ipv6");
+/** The special-purpose blocks inside global unicast that are no shop's server. */
+const NOT_PUBLIC_IPV6 = new BlockList();
+for (const [network, prefix] of [
+  ["2001::", 23], // IETF protocol assignments: Teredo, benchmarking, ORCHID, and the like
+  ["2001:db8::", 32], // documentation
+  ["2002::", 16], // 6to4, which carries an IPv4 address
+  ["3fff::", 20], // documentation
+] as const) {
+  NOT_PUBLIC_IPV6.addSubnet(network, prefix, "ipv6");
+}
 
 /** Whether `address` is an IP address on the public internet. */
 export function isPublicAddress(address: string): boolean {
   const family = isIP(address);
   if (family === 0) return false;
-  if (family === 4) return !NOT_PUBLIC.check(address, "ipv4");
-  // No shop's server is reached at an IPv4 address in IPv6 clothing; refuse rather than unwrap it.
-  return !IPV4_AS_IPV6.check(address, "ipv6") && !NOT_PUBLIC.check(address, "ipv6");
+  if (family === 4) return !NOT_PUBLIC_IPV4.check(address, "ipv4");
+  return GLOBAL_UNICAST.check(address, "ipv6") && !NOT_PUBLIC_IPV6.check(address, "ipv6");
 }
 
 /**

@@ -511,7 +511,12 @@ vault is a payment.
   is added.
 - A webhook goes only where `webhookUrlProblem` and the guarded lookup in
   `packages/reconciler/src/webhook.ts` allow. Do not add a way around them,
-  and do not return a delivery's error text over HTTP.
+  and do not return a delivery's error text over HTTP. IPv6 is allowed, not
+  blocked: public means inside global unicast (`2000::/3`) and outside the
+  special blocks listed there. Never unwrap an IPv4 address from an IPv6 form
+  to check it; refuse the form. Every address that was found to slip through
+  is a test in `reconciler.test.ts`. Caught errors reach the log through
+  `errorText` (`errors.ts`): the RPC client throws plain objects too.
 - The service listens on 127.0.0.1 by default and answers unexpected errors
   with a generic 500; only `BadRequest` messages go back to the caller. Any
   new endpoint that makes the service call the network or sign is a POST or

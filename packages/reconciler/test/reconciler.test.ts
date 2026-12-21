@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import { decide } from "../src/decide.ts";
 import { clientKey, Nonces, RateLimiter } from "../src/guard.ts";
 import { pendingTransfers, resumeScan, type Carry } from "../src/reconcile.ts";
 import { formatUnits, recordedOnly, verifyLines } from "../src/report.ts";
+import { errorText } from "../src/errors.ts";
 import { loadRecordings, maxVaults, parseState } from "../src/service.ts";
 import { isPublicAddress, paidEvent, post, signatureHeader, webhookUrlProblem } from "../src/webhook.ts";
 import { audit, reachesBack, type AuditInput, type VerifyReport } from "../src/verify.ts";
@@ -363,6 +364,7 @@ test("only addresses on the public internet count as public", () => {
     "172.16.0.1",
     "172.31.255.255",
     "192.168.1.10",
+    "192.88.99.1", // 6to4 relays, deprecated
     "169.254.169.254", // cloud metadata
     "100.64.0.1",
     "0.0.0.0",
@@ -376,6 +378,68 @@ test("only addresses on the public internet count as public", () => {
     "shop.example", // a name is not an address
   ];
   for (const address of notPublic) assert.equal(isPublicAddress(address), false, address);
+});
+
+// Reported on 2026-12-21: IPv6 forms that carry an IPv4 address, or that are
+// special-purpose, passed as public. Public IPv6 is global unicast (2000::/3)
+// less its special blocks; nothing else is unwrapped or let through.
+test("an IPv6 form that carries or hides an address is not public", () => {
+  const notPublic = [
+    "64:ff9b::a9fe:a9fe", // NAT64, well-known prefix
+    "64:ff9b:1::a9fe:a9fe", // NAT64, local-use prefix, to 169.254.169.254
+    "64:ff9b:1::7f00:1", // ... and to 127.0.0.1
+    "::ffff:0:a9fe:a9fe", // SIIT (IPv4-translated), to 169.254.169.254
+    "::ffff:0:7f00:1", // ... and to 127.0.0.1
+    "::7f00:1", // IPv4-compatible, deprecated
+    "fec0::1", // site-local, deprecated but still routed by some networks
+    "5f00::1", // SRv6 SIDs
+    "100::1", // discard-only
+    "2001::1", // Teredo
+    "2001:2::1", // benchmarking
+    "2001:10::1", // ORCHID
+    "2001:20::1", // ORCHIDv2
+    "2001:db8::1", // documentation
+    "3fff::1", // documentation
+    "2002:7f00:1::1", // 6to4, to 127.0.0.1
+    "2002:a9fe:a9fe::1", // 6to4, to 169.254.169.254
+    "4000::1", // not allocated
+    "ff02::1", // multicast
+  ];
+  for (const address of notPublic) assert.equal(isPublicAddress(address), false, address);
+  // Global unicast stays public, including the 2001: blocks outside the special /23.
+  for (const address of ["2606:4700:4700::1111", "2001:4860:4860::8888", "2a00:1450:4001:80b::200e", "2400:cb00:2049:1::a29f:1804", "2001:200:dff:fff1:216:3eff:feb1:44d7"]) {
+    assert.equal(isPublicAddress(address), true, address);
+  }
+});
+
+test("a webhook address written as one of those IPv6 forms is refused before any connection", async () => {
+  for (const url of ["https://[64:ff9b:1::a9fe:a9fe]/hook", "https://[::ffff:0:7f00:1]/hook", "https://[fec0::1]/hook", "https://[2002:7f00:1::1]/hook", "https://[5f00::1]/hook"]) {
+    assert.equal(webhookUrlProblem(url, false), "must be reachable from the internet", url);
+    await assert.rejects(post(url, {}, "{}", false), /must be reachable from the internet/, url);
+  }
+});
+
+test("errorText says what went wrong, also when the RPC throws a plain object", () => {
+  assert.equal(errorText(new Error("socket hang up")), "socket hang up");
+  // An error with no message (a failed connect can be one) is named rather than left blank.
+  assert.equal(errorText(new AggregateError([], "")), "AggregateError");
+  // A JSON-RPC error arrives as an object with a code and a message, not as an Error.
+  assert.equal(errorText({ code: -32001, message: "request too large" }), "request too large (code -32001)");
+  assert.equal(errorText({ message: "no code here" }), "no code here");
+  assert.equal(errorText({ status: 503 }), '{"status":503}');
+  assert.equal(errorText("text"), "text");
+  assert.equal(errorText(undefined), "undefined");
+  // An object that does not turn into JSON is still named, and a long one is cut.
+  const loop: Record<string, unknown> = {};
+  loop.self = loop;
+  for (const odd of [{}, loop, { big: 1n }, Object.create(null) as object]) assert.equal(errorText(odd), "an error object without a message");
+  assert.ok(errorText({ text: "a".repeat(1000) }).length <= 301);
+  // Every log line of the service and the delivery engine that reports a caught error goes through it.
+  for (const file of ["packages/reconciler/src/service.ts", "packages/reconciler/src/delivery.ts"]) {
+    const source = readFileSync(file, "utf8");
+    assert.doesNotMatch(source, /String\(error\)/, file);
+    assert.ok(source.includes("errorText(error)"), file);
+  }
 });
 
 test("a webhook address must be public https, unless local ones are allowed", () => {

@@ -543,7 +543,15 @@ service sends one POST per paid invoice:
   from the service, and that cannot be submitted (its sequence number is 0).
   The service checks it against the owner in the vault's on-chain config.
 - The service sends only to public `https` addresses. It checks what a name
-  resolves to at the moment it connects, and does not follow redirects.
+  resolves to at the moment it connects, and does not follow redirects. An
+  IPv6 address counts as public only inside global unicast (`2000::/3`),
+  less the blocks for documentation, 6to4 and protocol assignments such as
+  Teredo. So the forms that carry an IPv4 address at a fixed place (mapped,
+  SIIT, compatible, 6to4, and NAT64 at the well-known or a local-use prefix)
+  are refused, never unwrapped. A NAT64 prefix that a network picks inside
+  global unicast, or an ISATAP address, cannot be told from a public one: a
+  host behind such a network adds its prefix to `NOT_PUBLIC_IPV6` in
+  `packages/reconciler/src/webhook.ts`.
   `npm run dev` also allows local addresses, as does
   `WAYBILL_WEBHOOK_ALLOW_LOCAL=1` for the service on its own; neither belongs
   on a public host.

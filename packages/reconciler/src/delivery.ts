@@ -35,6 +35,7 @@ import {
   type LedgerRange,
   type RawEvent,
 } from "../../sdk/src/index.ts";
+import { errorText } from "./errors.ts";
 import { paidEvent, signatureHeader, type PaidEvent } from "./webhook.ts";
 
 /** With nothing new settled here, how often a vault's events are still read for paid invoices to tell the shop about. */
@@ -264,7 +265,7 @@ export class Deliveries {
       const failures = health.failures + 1;
       const wait = Math.min(HOOK_RETRY_MS * 2 ** (failures - 1), HOOK_RETRY_MAX_MS);
       this.health.set(id, { failures, nextAt: deps.now() + wait });
-      if (failures === 1) deps.log(`${short(id)} webhook not delivered (${error instanceof Error ? error.message : String(error)}); trying again`);
+      if (failures === 1) deps.log(`${short(id)} webhook not delivered (${errorText(error)}); trying again`);
     }
   }
 

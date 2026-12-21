@@ -82,6 +82,22 @@ function world(hooks: Record<string, StoredWebhook>) {
 
 const hook = (after = idAt(100, 9)): StoredWebhook => ({ url: "https://shop.example/hook", secret: "s".repeat(64), after });
 
+test("a round that fails on the RPC is logged with the RPC's own words, not [object Object]", async () => {
+  const hooks = { [VAULT_A]: hook() };
+  const { state, deps } = world(hooks);
+  // The Stellar SDK's JSON-RPC client throws the error object of the answer as it is: a code and a message, not an Error.
+  const engine = new Deliveries(hooks, {
+    ...deps,
+    ownEvents: async () => {
+      throw { code: -32001, message: "request too large" };
+    },
+  });
+  await engine.deliver(VAULT_A, false);
+  assert.equal(state.logs.length, 1);
+  assert.match(state.logs[0] as string, /webhook not delivered \(request too large \(code -32001\)\); trying again$/);
+  assert.equal(state.posts.length, 0);
+});
+
 test("a paid invoice is posted once, signed with the time of the clock, and the checkpoint moves", async () => {
   const hooks = { [VAULT_A]: hook() };
   const { state, engine } = world(hooks);

@@ -57,6 +57,7 @@ import { clientKey, Nonces, RateLimiter } from "./guard.ts";
 import { NotReconciler, reconcileOnce, type Carry, type InTurn } from "./reconcile.ts";
 import { reconcileLines } from "./report.ts";
 import { backupOf, writeFileAtomic } from "./store.ts";
+import { errorText } from "./errors.ts";
 import { post, webhookUrlProblem } from "./webhook.ts";
 
 const ROUND_INTERVAL_MS = 3000;
@@ -176,7 +177,7 @@ function loadState(file: string, max: number): StoredState {
   try {
     return parseState(readFileSync(file, "utf8"), max);
   } catch (error) {
-    const why = error instanceof Error ? error.message : String(error);
+    const why = errorText(error);
     const backup = existsSync(backupOf(file)) ? ` The file from before its last save is at ${backupOf(file)}.` : "";
     throw new Error(`${file} is ${why}.${backup} Repair it, or move it away to start with a new key and an empty watch list.`);
   }
@@ -501,7 +502,7 @@ export async function startService(
     } catch (error) {
       if (error instanceof BadRequest) return send(response, 400, { error: error.message });
       // Network and RPC trouble stays in the log: its text is no business of the caller's.
-      log(`Request ${request.method} ${request.url ?? ""} failed: ${error instanceof Error ? error.message : String(error)}`);
+      log(`Request ${request.method} ${request.url ?? ""} failed: ${errorText(error)}`);
       if (!response.headersSent) send(response, 500, { error: "Something went wrong; try again" });
     }
   });
@@ -570,7 +571,7 @@ export async function startService(
         log(`${id.slice(0, 8)}… names another reconciler now; no longer watching it`);
         return;
       }
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorText(error);
       if (status.lastError !== message) log(`${id.slice(0, 8)}… pass failed: ${message}`);
       status.lastError = message;
     }
