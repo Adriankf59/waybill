@@ -146,6 +146,7 @@ export function audit(input: AuditInput): Finding[] {
 export interface VerifyReport {
   scannedFrom: number;
   scannedTo: number;
+  /** The whole history was in view, and so was the transfer each settlement reports. */
   complete: boolean;
   invoices: Map<bigint, Invoice>;
   transfers: number;
@@ -254,11 +255,14 @@ async function snapshot(
   const complete = nextId === 1n || reachesBack(ranges, firstInvoice, scannedTo);
   const scannedFrom = ranges[0]?.[0] ?? live[0];
   const findings = audit({ transfers, settlements, invoices, allocated, cursor, scannedFrom, ranges, complete });
+  // The transfers can end before the vault's own events do. The totals still
+  // add up then, but not every settlement was held against its transfer.
+  const allChecked = settlements.every((settlement) => covers(ranges, ledgerOf(settlement.reported)));
 
   return {
     scannedFrom: recording === null ? own.startLedger : scannedFrom,
     scannedTo,
-    complete,
+    complete: complete && allChecked,
     invoices,
     transfers: transfers.length,
     settlements: settlements.length,

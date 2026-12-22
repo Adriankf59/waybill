@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Address, extractBaseAddress, Keypair, nativeToScVal, Networks, xdr } from "@stellar/stellar-sdk";
+import { Address, extractBaseAddress, Keypair, nativeToScVal, Networks, type rpc, xdr } from "@stellar/stellar-sdk";
 
 import {
   addToRecording,
@@ -9,6 +9,7 @@ import {
   covers,
   depositAddress,
   emptyRecording,
+  fetchEvents,
   firstInvoiceLedger,
   ledgerOf,
   MAX_INVOICE_ID,
@@ -22,9 +23,12 @@ import {
   rawOf,
   recordedEvents,
   recordedOf,
+  recordVault,
+  transfersTo,
   webhookProof,
   type RawEvent,
   type RecordedEvent,
+  type Recording,
 } from "../src/index.ts";
 
 const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
@@ -305,4 +309,136 @@ test("events from the RPC and from a recording make one list, and the RPC's copy
   const merged = mergeEvents([fromRpc, fresh], [both, old]);
   assert.deepEqual(merged.map((entry) => entry.ledger), [100, 120, 150]);
   assert.equal(merged[2]?.txHash, "ff".repeat(32));
+});
+
+// --- recording from the network ----------------------------------------------
+
+/**
+ * An RPC that holds `transfers` and no event of the vault's own. `health`
+ * is what it answers to each question about its ledgers, oldest and latest;
+ * the last answer is given from then on. Behind one address there can be
+ * several nodes, so two answers in a row need not agree. `reach` is the
+ * newest ledger of the node that answers each request for events, in turn;
+ * from then on no node is behind. One that is gives what it has, and no error.
+ */
+function rpcOf(health: [oldest: number, latest: number][], transfers: RecordedEvent[] = [], reach: number[] = []): rpc.Server {
+  const answers = [...health];
+  const nodes = [...reach];
+  return {
+    getHealth: async () => {
+      const [oldestLedger, latestLedger] = (answers.length > 1 ? answers.shift() : answers[0]) as [number, number];
+      return { oldestLedger, latestLedger };
+    },
+    getEvents: async (ask: { filters: { contractIds?: string[] }[]; startLedger: number; endLedger: number; limit: number }) => {
+      const latestLedger = nodes.shift() ?? ask.endLedger;
+      const events = (ask.filters[0]?.contractIds === undefined ? transfers : [])
+        .filter((one) => one.ledger >= ask.startLedger && one.ledger < ask.endLedger && one.ledger <= latestLedger)
+        .slice(0, ask.limit)
+        .map((one) => ({
+          ...one,
+          contractId: { contractId: () => one.contractId },
+          topic: one.topics.map((topic) => xdr.ScVal.fromXDR(topic, "base64")),
+          value: xdr.ScVal.fromXDR(one.value, "base64"),
+        }));
+      return { events, latestLedger };
+    },
+  } as unknown as rpc.Server;
+}
+
+const written = (recording: Recording) => parseRecording(JSON.parse(JSON.stringify(recording)));
+
+// Reported on 2026-12-22 (R3HV-01): an RPC that was just rebuilt holds fewer
+// ledgers than the reader stays clear of. The range added then ended before it
+// began, and from there on the whole recording was refused.
+test("an RPC with no ledger to read yet leaves a recording as it was", async () => {
+  const held = addToRecording(
+    emptyRecording(VAULT, Networks.TESTNET),
+    { range: [90, 200], own: [], transfers: [rawOf(recordedTransfer(100))] },
+    NOON,
+  );
+  const sixLedgers = await recordVault(rpcOf([[5000, 5005]]), Networks.TESTNET, VAULT, held);
+  assert.deepEqual(sixLedgers.ranges, [[90, 200]]);
+  assert.deepEqual(written(sixLedgers), held, "it still reads, with every event it had");
+
+  // Once there is something to read it is carried on, and the stretch in between shows.
+  const later = await recordVault(rpcOf([[5000, 5020]]), Networks.TESTNET, VAULT, sixLedgers);
+  assert.deepEqual(written(later)?.ranges, [[90, 200], [5010, 5020]]);
+  assert.equal(later.transfers.length, 1);
+
+  // A vault nobody recorded before: no ledger is claimed.
+  assert.deepEqual((await recordVault(rpcOf([[5000, 5005]]), Networks.TESTNET, VAULT)).ranges, []);
+});
+
+// Reported on 2026-12-22 (R3HV-02): the vault's events and the transfers are two
+// reads, and the second can be answered by a node that is behind the first.
+test("a recording claims only the ledgers that both of its reads covered", async () => {
+  const held = addToRecording(emptyRecording(VAULT, Networks.TESTNET), { range: [90, 1000], own: [], transfers: [] }, NOON);
+  const paid = recordedTransfer(1095);
+  const behind = await recordVault(rpcOf([[1, 1100], [1, 1080]], [paid]), Networks.TESTNET, VAULT, held);
+  assert.deepEqual(behind.ranges, [[90, 1080]]);
+  assert.equal(covers(behind.ranges, paid.ledger), false, "its transfers were not read");
+
+  // So the next round reads that ledger, and finds the transfer.
+  const next = await recordVault(rpcOf([[1, 1112]], [paid]), Networks.TESTNET, VAULT, behind);
+  assert.deepEqual(next.ranges, [[90, 1112]]);
+  assert.deepEqual(next.transfers, [paid]);
+
+  // A node behind the whole of the first read covered none of it, and its own
+  // latest ledger lies in a stretch where the vault's events were not read.
+  const short = addToRecording(held, { range: [2000, 2003], own: [], transfers: [] }, NOON);
+  assert.deepEqual(await recordVault(rpcOf([[1990, 2010], [1970, 1990]]), Networks.TESTNET, VAULT, short), short);
+});
+
+// Found on 2026-12-22 (R3HX-01): asked for ledgers it does not have yet, a node
+// answers with what it has and says how far that goes. The read was taken for
+// whole all the same, and nobody came back for the rest.
+test("a read ends at the ledger where an answer stopped short", async () => {
+  const paid = [recordedTransfer(1070), recordedTransfer(1095)];
+  const read = async (reach: number) => {
+    const scan = await fetchEvents(rpcOf([[1, 1100]], paid, [reach]), [transfersTo(VAULT)], 1000);
+    return { from: scan.startLedger, to: scan.latestLedger, found: scan.events.map((one) => one.ledger) };
+  };
+  assert.deepEqual(await read(1100), { from: 1000, to: 1100, found: [1070, 1095] });
+  assert.deepEqual(await read(1112), { from: 1000, to: 1100, found: [1070, 1095] }, "a node that is ahead changes nothing");
+  assert.deepEqual(await read(1099), { from: 1000, to: 1099, found: [1070, 1095] }, "one ledger behind is behind");
+  assert.deepEqual(await read(1080), { from: 1000, to: 1080, found: [1070] });
+});
+
+test("a long read leaves out what lies after the window that stopped short", async () => {
+  // Five windows, three at a time, and the node asked for the second is
+  // behind. A caller that acted on 21000 or 45000 would move the vault's
+  // cursor, or a webhook's checkpoint, past 18000, which it was never shown.
+  const paid = [12_000, 18_000, 21_000, 45_000].map((ledger) => recordedTransfer(ledger));
+  const scan = await fetchEvents(rpcOf([[1, 50_000]], paid, [50_000, 15_000]), [transfersTo(VAULT)], 0);
+  assert.deepEqual([scan.startLedger, scan.latestLedger], [11, 15_000]);
+  assert.deepEqual(scan.events.map((one) => one.ledger), [12_000]);
+});
+
+test("a window the RPC gave in halves ends where the second half stopped short", async () => {
+  const server = rpcOf([[1, 9000]], [recordedTransfer(6500)], [7000, 7000]);
+  const answer = server.getEvents.bind(server);
+  server.getEvents = async (ask) => {
+    if ((ask.endLedger ?? 0) - (ask.startLedger ?? 0) > 5000) throw Object.assign(new Error("too much at once"), { code: -32001 });
+    return answer(ask);
+  };
+  const scan = await fetchEvents(server, [transfersTo(VAULT)], 0);
+  assert.deepEqual([scan.latestLedger, scan.events.map((one) => one.ledger)], [7000, [6500]]);
+});
+
+test("a full page from a node that is behind is read on from, not taken for all it has", async () => {
+  const paid = Array.from({ length: 250 }, (_, n) => recordedTransfer(1001 + n));
+  const scan = await fetchEvents(rpcOf([[1, 1300]], paid, [1280, 1280]), [transfersTo(VAULT)], 1000);
+  assert.deepEqual([scan.latestLedger, scan.events.length], [1280, 250]);
+});
+
+test("a recording claims no ledger that an answer about its events did not reach", async () => {
+  const held = addToRecording(emptyRecording(VAULT, Networks.TESTNET), { range: [90, 1000], own: [], transfers: [] }, NOON);
+  const paid = recordedTransfer(1095);
+  // The first answer is about the vault's events, the second about the transfers.
+  for (const reach of [[1100, 1080], [1080, 1100]]) {
+    const behind = await recordVault(rpcOf([[1, 1100]], [paid], reach), Networks.TESTNET, VAULT, held);
+    assert.deepEqual(behind.ranges, [[90, 1080]]);
+    const next = await recordVault(rpcOf([[1, 1112]], [paid]), Networks.TESTNET, VAULT, behind);
+    assert.deepEqual([next.ranges, next.transfers], [[[90, 1112]], [paid]]);
+  }
 });

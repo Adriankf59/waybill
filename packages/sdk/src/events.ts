@@ -171,6 +171,11 @@ const SCANS_AT_ONCE = 3;
  * the ledger actually used is returned. A range that ends before that window
  * reads nothing. The range is read in windows, a few at a time, and a window
  * the RPC finds too expensive is retried at half the size.
+ *
+ * Behind one address there can be several nodes, and one that is behind
+ * answers with what it has, without an error. The read then ends where that
+ * answer stopped: `latestLedger` says so, and no event after it is returned,
+ * so a caller never acts on a later event before an earlier one was read.
  */
 export async function fetchEvents(
   server: rpc.Server,
@@ -192,18 +197,26 @@ export async function fetchEvents(
   const found: RawEvent[][] = [];
   for (let index = 0; index < windows.length; index += SCANS_AT_ONCE) {
     const batch = windows.slice(index, index + SCANS_AT_ONCE);
-    found.push(...(await Promise.all(batch.map(([first, last]) => scanWindow(server, filters, first, last)))));
+    const scans = await Promise.all(batch.map(([first, last]) => scanWindow(server, filters, first, last)));
+    for (const { events, stoppedAt } of scans) {
+      found.push(events);
+      if (stoppedAt !== null) return { events: found.flat(), startLedger, latestLedger: stoppedAt };
+    }
   }
   return { events: found.flat(), startLedger, latestLedger };
 }
 
-/** Every matching event in ledgers `first` to `last`, both of which the RPC serves, oldest first. */
+/**
+ * Every matching event in ledgers `first` to `last`, both of which the RPC
+ * serves, oldest first. `stoppedAt` is the ledger they end at when a node
+ * that had not got to `last` answered, and null when all of them were read.
+ */
 async function scanWindow(
   server: rpc.Server,
   filters: rpc.Api.EventFilter[],
   first: number,
   last: number,
-): Promise<RawEvent[]> {
+): Promise<{ events: RawEvent[]; stoppedAt: number | null }> {
   const seen = new Set<string>();
   const events: RawEvent[] = [];
   let start = first;
@@ -238,6 +251,7 @@ async function scanWindow(
 
     const newest = page.events.at(-1);
     if (page.events.length < PAGE_SIZE || newest === undefined) {
+      if (page.latestLedger < end - 1) return { events, stoppedAt: page.latestLedger };
       start = end;
       size = Math.min(MAX_WINDOW, size * 2);
     } else if (newest.ledger > start) {
@@ -248,7 +262,7 @@ async function scanWindow(
       throw new Error(`More than ${PAGE_SIZE} matching events in ledger ${start}`);
     }
   }
-  return events;
+  return { events, stoppedAt: null };
 }
 
 /** Matches token `transfer` events whose destination is `vaultId`, from any token. */

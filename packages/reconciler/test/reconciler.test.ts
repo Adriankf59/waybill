@@ -1,22 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
-import { Networks } from "@stellar/stellar-sdk";
+import { test, type TestContext } from "node:test";
+import { setTimeout as wait } from "node:timers";
+import { Address, Keypair, nativeToScVal, Networks } from "@stellar/stellar-sdk";
 
 import type { Invoice, Position, RawEvent, Settlement, Transfer } from "../../sdk/src/index.ts";
 import { decide } from "../src/decide.ts";
 import { clientKey, Nonces, RateLimiter } from "../src/guard.ts";
-import { pendingTransfers, resumeScan, type Carry } from "../src/reconcile.ts";
+import { pendingTransfers, reconcileOnce, resumeScan, type Carry } from "../src/reconcile.ts";
 import { formatUnits, recordedOnly, verifyLines } from "../src/report.ts";
 import { errorText } from "../src/errors.ts";
-import { loadRecordings, maxVaults, parseState } from "../src/service.ts";
+import { loadRecordings, maxVaults, parseState, servedText, startService } from "../src/service.ts";
 import { isPublicAddress, paidEvent, post, signatureHeader, webhookUrlProblem } from "../src/webhook.ts";
-import { audit, reachesBack, type AuditInput, type VerifyReport } from "../src/verify.ts";
-import { emptyRecording } from "../../sdk/src/index.ts";
+import { audit, reachesBack, verify, type AuditInput, type VerifyReport } from "../src/verify.ts";
+import { addToRecording, emptyRecording, parseRecording, type Chain, type Recording, type Vault } from "../../sdk/src/index.ts";
 
 const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
 const XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -289,6 +290,125 @@ test("recordings are served only for the vault they are named after, on this net
   }
 });
 
+// Reported on 2026-12-22 (V3H-01): the service read on every minute, and went on
+// serving the text from the last round that had found an event. A week after
+// that event its ranges no longer met what the RPC serves, and a proof said
+// nobody had read ledgers the service had read.
+test("the recording the service serves says how far it has read, also after rounds that found nothing new", () => {
+  const start = loadRecordings("history", Networks.TESTNET).get(VAULT) as Recording;
+  const [from, end] = start.ranges.at(-1) as [number, number];
+  // A round reads a few ledgers again and the ones that closed since. Nothing happened in them.
+  const quiet = (held: Recording, to: number, at: string, max?: number) =>
+    addToRecording(held, { range: [to - 15, to], own: [], transfers: [] }, new Date(at), max);
+  const first = quiet(start, end + 12, "2026-12-22T00:01:00.000Z");
+  const second = quiet(first, end + 24, "2026-12-22T00:02:00.000Z");
+
+  let text = servedText(null, start, undefined);
+  assert.deepEqual(parseRecording(JSON.parse(text)), start);
+  text = servedText(start, first, text);
+  text = servedText(first, second, text);
+  const served = parseRecording(JSON.parse(text)) as Recording;
+  assert.deepEqual(served.ranges, [...start.ranges.slice(0, -1), [from, end + 24]]);
+  assert.equal(served.recordedAt, "2026-12-22T00:02:00.000Z");
+  assert.deepEqual([served.own, served.transfers], [start.own, start.transfers]);
+
+  // A recording that is full says so and claims no ledger more; from then on a round changes nothing.
+  const full = quiet(second, end + 36, "2026-12-22T00:03:00.000Z", 1);
+  text = servedText(second, full, text);
+  assert.deepEqual(parseRecording(JSON.parse(text)), { ...second, truncated: true });
+  assert.equal(servedText(full, quiet(full, end + 48, "2026-12-22T00:04:00.000Z", 1), text), text);
+});
+
+/** How often the service carries a recording on. */
+const ROUND_MS = 60_000;
+
+/**
+ * The service watching VAULT, over an RPC that has a height and no event. The
+ * wait between two rounds of recording is held here and ended by `round`, so
+ * a test moves from one to the next without sleeping.
+ */
+async function recordingService(t: TestContext, held: Recording | null, network: { oldest: number; latest: number }) {
+  const dir = mkdtempSync(join(tmpdir(), "waybill-service-"));
+  const file = join(dir, "history", `${VAULT}.json`);
+  mkdirSync(join(dir, "history"));
+  writeFileSync(join(dir, "service.json"), JSON.stringify({ secret: Keypair.random().secret(), vaults: [VAULT], webhooks: {} }));
+  if (held !== null) writeFileSync(file, JSON.stringify(held));
+
+  const waiting: (() => void)[] = [];
+  t.mock.method(globalThis, "setTimeout", ((run: () => void, ms?: number, ...rest: unknown[]) =>
+    // Any other wait is a real one, and does not keep this process open.
+    ms === ROUND_MS ? waiting.push(run) : (wait(run, ms, ...rest) as unknown as NodeJS.Timeout).unref()) as unknown as typeof setTimeout);
+  const recorded = async () => {
+    for (const late = Date.now() + 10_000; waiting.length === 0; ) {
+      assert.ok(Date.now() < late, "the service did not finish a round of recording");
+      await new Promise((resolve) => wait(resolve, 1));
+    }
+  };
+
+  const chain = {
+    networkPassphrase: Networks.TESTNET,
+    rpcUrl: "none",
+    trustline: async () => ({ balance: 0n, limit: 1n }),
+    read: async (_id: string, method: string) => {
+      if (method === "next_invoice_id") return nativeToScVal(2n, { type: "u64" });
+      throw new Error("the passes are no part of this test");
+    },
+    server: {
+      getHealth: async () => ({ oldestLedger: network.oldest, latestLedger: network.latest }),
+      getEvents: async () => ({ events: [] }),
+    },
+  } as unknown as Chain;
+  const service = await startService({ port: 0, stateDir: dir, chain, log: () => {} });
+  t.after(() => {
+    service.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await recorded(); // the round it starts with
+
+  return {
+    file,
+    /** `ledgers` close, and the service records again. */
+    round: async (ledgers: number) => {
+      network.latest += ledgers;
+      waiting.shift()?.();
+      await recorded();
+    },
+    history: async () => {
+      const { port } = service.server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${port}/api/vaults/${VAULT}/history`, { headers: { Connection: "close" } });
+      const body: unknown = await response.json();
+      return { status: response.status, recording: parseRecording(body) };
+    },
+  };
+}
+
+// The same report (R3HV-03): the test above holds `servedText`, and nothing held
+// that a round of recording uses it.
+test("a running service answers with how far its last round read, when no round found an event", async (t) => {
+  const start = loadRecordings("history", Networks.TESTNET).get(VAULT) as Recording;
+  const [from, end] = start.ranges.at(-1) as [number, number];
+  const service = await recordingService(t, start, { oldest: end - 1000, latest: end + 12 });
+  for (const read of [end + 24, end + 36]) {
+    await service.round(12);
+    const { recording } = await service.history();
+    assert.deepEqual(recording?.ranges, [...start.ranges.slice(0, -1), [from, read]]);
+    assert.deepEqual([recording?.own, recording?.transfers], [start.own, start.transfers]);
+  }
+});
+
+test("a vault without a recording gets one from the first round that read a ledger, and none before", async (t) => {
+  // Six ledgers: fewer than the reader stays clear of.
+  const service = await recordingService(t, null, { oldest: 5000, latest: 5005 });
+  assert.equal((await service.history()).status, 404);
+  assert.equal(existsSync(service.file), false);
+
+  await service.round(12);
+  const { status, recording } = await service.history();
+  assert.equal(status, 200);
+  assert.deepEqual(recording?.ranges, [[5010, 5017]]);
+  assert.deepEqual(parseRecording(JSON.parse(readFileSync(service.file, "utf8"))), recording);
+});
+
 // --- resuming a scan -------------------------------------------------------
 
 const carry = (overrides: Partial<Carry> = {}): Carry => ({ wanted: 100, from: 100, to: 500, transfers: [], ...overrides });
@@ -328,6 +448,105 @@ test("carried and newly read transfers make one list: each once, after the curso
   assert.deepEqual(pendingTransfers([early, late], [later, late], null), [early, late, later]);
   assert.deepEqual(pendingTransfers([early, late], [later], at(200)), [late, later], "the cursor's own transfer is done");
   assert.deepEqual(pendingTransfers([early, late], [later], at(600)), []);
+});
+
+// Found on 2026-12-22 (R3HX-01). The height came from one node and the events
+// from another that was behind it, which stops at its newest ledger without an
+// error. What was carried on said those ledgers were read, so a payment in them
+// was not looked for again; and once a later one was settled, the vault's
+// cursor had passed it for good.
+test("a payment past the ledger where the RPC's answer stopped is settled by the next pass, before a later one", async () => {
+  const key = Keypair.random();
+  const payer = new Address(transfer().from).toScVal();
+  const payment = (ledger: number, invoiceId: bigint) => ({
+    id: `${BigInt(ledger) << 32n}-0`,
+    ledger,
+    ledgerClosedAt: "2026-12-22T00:00:00Z",
+    txHash: "ab".repeat(32),
+    contractId: { contractId: () => XLM },
+    topic: [nativeToScVal("transfer", { type: "symbol" }), payer, new Address(VAULT).toScVal()],
+    value: nativeToScVal(
+      { amount: 100n, to_muxed_id: invoiceId },
+      { type: { amount: ["symbol", "i128"], to_muxed_id: ["symbol", "u64"] } },
+    ),
+  });
+  const payments = [payment(1090, 1n), payment(1105, 2n)];
+
+  const node = { height: 1100, reach: 1080 };
+  let cursor: Position | null = at(1000);
+  const settled: bigint[] = [];
+  const vault = {
+    id: VAULT,
+    chain: {
+      now: async () => NOW,
+      server: {
+        getHealth: async () => ({ oldestLedger: 1, latestLedger: node.height }),
+        getEvents: async (ask: { startLedger: number; endLedger: number }) => ({
+          events: payments.filter((one) => one.ledger >= ask.startLedger && one.ledger < ask.endLedger && one.ledger <= node.reach),
+          latestLedger: node.reach,
+        }),
+      },
+    },
+    config: async () => ({ reconciler: key.publicKey() }),
+    cursor: async () => cursor,
+    invoice: async () => invoice(),
+    settle: async (_key: Keypair, position: Position, invoiceId: bigint) => {
+      cursor = position;
+      settled.push(invoiceId);
+      return { status: "Paid", receipt: { hash: "cd".repeat(32) } };
+    },
+  } as unknown as Vault;
+
+  const first = await reconcileOnce(vault, key);
+  assert.deepEqual([first.scannedTo, first.carry?.to], [1080, 1080]);
+  assert.deepEqual(settled, []);
+
+  node.height = node.reach = 1106;
+  await reconcileOnce(vault, key, 0, { carry: first.carry });
+  assert.deepEqual(settled, [1n, 2n]);
+});
+
+// The same fault seen by "Run verify": the vault's events were read to 1100, the
+// transfers to 1080. A settlement whose transfer nobody looked for is no match.
+test("verify does not say every settlement matches when it could not look for a transfer", async () => {
+  const symbol = (name: string) => nativeToScVal(name, { type: "symbol" });
+  const number = (value: bigint) => nativeToScVal(value, { type: "u64" });
+  const own = (ledger: number, name: string, value: unknown) => ({
+    id: `${BigInt(ledger) << 32n}-0`,
+    ledger,
+    ledgerClosedAt: "2026-12-22T00:00:00Z",
+    txHash: "ab".repeat(32),
+    contractId: { contractId: () => VAULT },
+    topic: [symbol(name), number(1n)],
+    value,
+  });
+  // It reports a transfer in ledger 1090 that never happened.
+  const settled = nativeToScVal(
+    { amount: 100n, event: 0, toid: at(1090).toid },
+    { type: { amount: ["symbol", "i128"], event: ["symbol", "u32"], toid: ["symbol", "u64"] } },
+  );
+  const emitted = [own(1000, "invoice_created", number(1n)), own(1092, "invoice_settled", settled)];
+  const verified = async (transfersReadTo: number) => {
+    const vault = {
+      id: VAULT,
+      chain: {
+        networkPassphrase: Networks.TESTNET,
+        server: {
+          getHealth: async () => ({ oldestLedger: 1, latestLedger: 1100 }),
+          getEvents: async (ask: { filters: { contractIds?: string[] }[] }) =>
+            ask.filters[0]?.contractIds === undefined ? { events: [], latestLedger: transfersReadTo } : { events: emitted, latestLedger: 1100 },
+        },
+      },
+      cursor: async () => at(1090),
+      nextInvoiceId: async () => 2n,
+      invoice: async () => invoice({ received: 100n, paidOut: 100n, status: "Paid" }),
+      allocated: async () => 0n,
+    } as unknown as Vault;
+    const made = await verify(vault);
+    return { ok: made.ok, complete: made.complete, says: verifyLines(made).at(-1) };
+  };
+  assert.deepEqual(await verified(1100), { ok: false, complete: true, says: "1 mismatch found." });
+  assert.deepEqual(await verified(1080), { ok: true, complete: false, says: "No mismatches in the settlements that could be checked." });
 });
 
 test("amounts print with up to seven decimals", () => {

@@ -248,8 +248,15 @@ vault is a payment.
   (see `snapshot` in `verify.ts` and `History.refresh`), and says so when a
   result rests on recorded events alone. `parseRecording` checks every
   field, because a recording comes from a file or a server.
+  The service answers with its recording as the last round left it
+  (`servedText`), also when that round found no event: a reader takes the
+  ledgers `ranges` leaves out for ones nobody read.
 - `fetchEvents` reads a long range several windows at a time. Keep the
   windows from overlapping, or events are found twice.
+  It ends at the first answer that stops short, from a node behind the one
+  that gave the height, and leaves out every event after that: the vault's
+  cursor and a webhook's checkpoint must never pass a ledger nobody read.
+  Carry a scan on from its `latestLedger`, never from the RPC's height.
 - State files (`service.json`, the shop's orders and inbox, recordings) go
   through `store.ts`: written as a whole with the old file kept as `.bak`,
   and a file that does not read stops the start. Do not add a fallback to

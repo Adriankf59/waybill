@@ -200,6 +200,18 @@ export function loadRecordings(dir: string, networkPassphrase: string): Map<stri
   return found;
 }
 
+/**
+ * What `GET /api/vaults/<id>/history` answers after a round of recording:
+ * `held` and `text` are the recording and the answer before it, `next` is the
+ * recording after it. A round that found no event still read more ledgers, so
+ * it changes the answer too: a reader takes the ledgers that `ranges` leaves
+ * out for ones nobody read. The answer stays only when the recording does: it
+ * is full, or the round could read no ledger.
+ */
+export function servedText(held: Recording | null, next: Recording, text: string | undefined): string {
+  return next === held && text !== undefined ? text : JSON.stringify(next);
+}
+
 /** Most vaults the service watches, from WAYBILL_MAX_VAULTS when that is a whole number above zero. */
 export function maxVaults(setting: string | undefined): number {
   const wanted = Number(setting);
@@ -331,9 +343,12 @@ export async function startService(
       if (held === null && (await new Vault(chain, id).nextInvoiceId()) === 1n) return;
       const next = await recordVault(chain.server, chain.networkPassphrase, id, held);
       if (!statuses.has(id)) return; // dropped from the watch list meanwhile
+      // No ledger read yet: nothing to keep or to answer with. A first read
+      // too large to hold is kept as full, so it is not made again.
+      if (next.ranges.length === 0 && !next.truncated) return;
       const grew = next.own.length + next.transfers.length !== (held === null ? 0 : held.own.length + held.transfers.length);
       recordings.set(id, next);
-      if (grew || held === null) served.set(id, JSON.stringify(next));
+      served.set(id, servedText(held, next, served.get(id)));
       if (grew || held === null || Date.now() - (savedAt.get(id) ?? 0) > RECORD_SAVE_MS) {
         writeFileAtomic(join(historyDir, `${id}.json`), `${JSON.stringify(next)}\n`, 0o644);
         savedAt.set(id, Date.now());

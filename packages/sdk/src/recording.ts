@@ -229,7 +229,8 @@ export function recordedEvents(recording: Recording): { own: RawEvent[]; transfe
  * The first read goes back to the vault's first invoice, or as far as the
  * RPC serves. Later ones read only what closed since. A recording that was
  * not carried on for longer than the RPC keeps events gets a gap, which its
- * ranges show.
+ * ranges show. When no ledger could be read, the recording comes back as it
+ * was; a new one then has no ranges.
  */
 export async function recordVault(
   server: rpc.Server,
@@ -246,10 +247,15 @@ export async function recordVault(
   // transfers starts there when that ledger is in view.
   const transfersFrom = last === undefined ? (firstInvoiceLedger(own.events) ?? own.startLedger) : own.startLedger;
   const incoming = await fetchEvents(server, [transfersTo(vaultId)], transfersFrom, own.latestLedger);
+  // Only the ledgers both reads covered. The second can be answered by a node
+  // that is behind the first, and an RPC that was just built serves none yet.
+  const from = Math.max(own.startLedger, incoming.startLedger);
+  const to = Math.min(own.latestLedger, incoming.latestLedger);
+  if (to < from) return base;
   return addToRecording(
     base,
     {
-      range: [incoming.startLedger, own.latestLedger],
+      range: [from, to],
       own: own.events,
       transfers: incoming.events.filter((event) => parseTransfer(event)?.to === vaultId),
     },
