@@ -49,7 +49,9 @@ import {
   PUBLISHED_WASM_HASH,
   recordedEvents,
   recordVault,
+  storeCode,
   Vault,
+  VAULT_EXTENDS_BELOW_DAYS,
   type Recording,
 } from "../../sdk/src/index.ts";
 import { Deliveries, parseWebhook, type StoredWebhook } from "./delivery.ts";
@@ -301,8 +303,13 @@ export async function startService(
 
   let wasmHash = PUBLISHED_WASM_HASH;
   if (options.wasmPath !== undefined && existsSync(options.wasmPath)) {
-    wasmHash = (await Vault.upload(chain, reconciler, readFileSync(options.wasmPath))).toString("hex");
-    log(`Uploaded the local contract build (${wasmHash.slice(0, 12)}…)`);
+    // Kept past the point where a vault would pay for it out of its next caller's account.
+    const stored = await storeCode(chain, readFileSync(options.wasmPath), VAULT_EXTENDS_BELOW_DAYS + 1, log);
+    if (stored === null) log("The local contract build is not used: storing it costs more test XLM than the faucet gives an account right now");
+    else {
+      wasmHash = stored.toString("hex");
+      log(`Uploaded the local contract build (${wasmHash.slice(0, 12)}…)`);
+    }
   }
 
   const statuses = new Map<string, VaultStatus>();

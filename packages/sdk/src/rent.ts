@@ -7,9 +7,11 @@
 //
 // Extending an entry and paying into an account need nobody's permission, so
 // nothing here takes a key. The money is the testnet faucet's.
+import { Buffer } from "buffer";
 import { Address, Asset, Contract, Keypair, Networks, Operation, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 import { type Chain, ContractError } from "./chain.ts";
+import { Vault } from "./vault.ts";
 
 /** Ledgers in a day at five seconds each, as the contract counts them. */
 export const LEDGERS_PER_DAY = 17_280;
@@ -33,6 +35,15 @@ export interface Lifetime {
   left: number;
 }
 
+const codeEntry = (hash: xdr.Hash) => xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash }));
+
+async function lifetimeOfEntries(chain: Chain, entries: xdr.LedgerKey[]): Promise<Lifetime> {
+  const { entries: live, latestLedger } = await chain.server.getLedgerEntries(...entries);
+  const until = live.map((entry) => entry.liveUntilLedgerSeq ?? 0);
+  // An archived entry is not served at all, which leaves nothing of its time.
+  return { entries, left: until.length < entries.length ? 0 : Math.max(0, Math.min(...until) - latestLedger) };
+}
+
 /** How long `contractId`'s instance and code are paid for. */
 export async function lifetimeOf(chain: Chain, contractId: string): Promise<Lifetime> {
   const instance = new Contract(contractId).getFootprint();
@@ -43,13 +54,7 @@ export async function lifetimeOf(chain: Chain, contractId: string): Promise<Life
   }
   const { executable } = value.contractData.val.instance;
   if (executable.type !== "contractExecutableWasm") throw new Error(`${contractId} runs no uploaded code`);
-  const code = xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: executable.wasmHash }));
-
-  const entries = [instance, code];
-  const { entries: live, latestLedger } = await chain.server.getLedgerEntries(...entries);
-  const until = live.map((entry) => entry.liveUntilLedgerSeq ?? 0);
-  // An archived entry is not served at all, which leaves nothing of its time.
-  return { entries, left: until.length < entries.length ? 0 : Math.max(0, Math.min(...until) - latestLedger) };
+  return lifetimeOfEntries(chain, [instance, codeEntry(executable.wasmHash)]);
 }
 
 /**
@@ -79,14 +84,35 @@ export async function extensionPrice(chain: Chain, lifetime: Lifetime, days: num
   return chain.price(Keypair.random().publicKey(), Operation.extendFootprintTtl({ extendTo: target }), lifetime.entries);
 }
 
-/** Pays for a vault's instance and code up to `days` from now, out of new faucet accounts. */
-export async function extendLifetime(chain: Chain, contractId: string, days: number, log: (line: string) => void = () => undefined): Promise<void> {
-  const lifetime = await lifetimeOf(chain, contractId);
+type Log = (line: string) => void;
+const quiet: Log = () => undefined;
+
+async function carryOn(chain: Chain, what: string, lifetime: Lifetime, days: number, log: Log): Promise<void> {
   const cost = await extensionPrice(chain, lifetime, days);
   for (const extendTo of extensionSteps(lifetime.left, days * LEDGERS_PER_DAY, cost, FAUCET_BUDGET)) {
     const receipt = await chain.submit(await faucetAccount(chain), Operation.extendFootprintTtl({ extendTo }), lifetime.entries);
-    log(`Extended ${contractId} to ${(extendTo / LEDGERS_PER_DAY).toFixed(1)} days: ${receipt.hash}`);
+    log(`Extended ${what} to ${(extendTo / LEDGERS_PER_DAY).toFixed(1)} days: ${receipt.hash}`);
   }
+}
+
+/** Pays for a vault's instance and code up to `days` from now, out of new faucet accounts. */
+export async function extendLifetime(chain: Chain, contractId: string, days: number, log: Log = quiet): Promise<void> {
+  await carryOn(chain, contractId, await lifetimeOf(chain, contractId), days, log);
+}
+
+/**
+ * Puts a build of the contract on testnet and pays for its storage up to
+ * `days` from now, out of new faucet accounts, so that neither falls to the
+ * first vault made from it. Null, with nothing sent, when the upload alone
+ * asks more than one account can pay: it cannot be paid for in parts.
+ */
+export async function storeCode(chain: Chain, wasm: Buffer, days: number, log: Log = quiet): Promise<Buffer | null> {
+  const cost = await chain.price(Keypair.random().publicKey(), Operation.uploadContractWasm({ wasm }));
+  if (cost > FAUCET_BUDGET) return null;
+  const wasmHash = await Vault.upload(chain, await faucetAccount(chain), wasm);
+  const code = codeEntry(xdr.Hash.fromXDR(wasmHash));
+  await carryOn(chain, `the code ${wasmHash.toString("hex").slice(0, 12)}…`, await lifetimeOfEntries(chain, [code]), days, log);
+  return wasmHash;
 }
 
 /** XLM that `account` holds, in stroops. */
@@ -101,7 +127,7 @@ export async function xlmOf(chain: Chain, account: string): Promise<bigint> {
 }
 
 /** Brings `account` up to at least `keep` stroops by merging new faucet accounts into it. */
-export async function topUp(chain: Chain, account: string, keep: bigint, log: (line: string) => void = () => undefined): Promise<void> {
+export async function topUp(chain: Chain, account: string, keep: bigint, log: Log = quiet): Promise<void> {
   for (let held = await xlmOf(chain, account); held < keep; held += FAUCET) {
     const receipt = await chain.submitClassic(await faucetAccount(chain), [Operation.accountMerge({ destination: account })]);
     log(`Added 10,000 test XLM to ${account}: ${receipt.hash}`);

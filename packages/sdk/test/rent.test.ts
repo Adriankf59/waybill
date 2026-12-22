@@ -2,9 +2,9 @@
 // No network: the ledger, the prices and the faucet are stand-ins.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Contract, Keypair, nativeToScVal, Networks, Operation, xdr } from "@stellar/stellar-sdk";
+import { Contract, hash, Keypair, nativeToScVal, Networks, Operation, xdr } from "@stellar/stellar-sdk";
 
-import { Chain, ContractError, extendLifetime, extensionSteps, LEDGERS_PER_DAY, lifetimeOf, topUp, xlmOf } from "../src/index.ts";
+import { Chain, ContractError, extendLifetime, extensionSteps, LEDGERS_PER_DAY, lifetimeOf, storeCode, topUp, xlmOf } from "../src/index.ts";
 
 const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
 const XLM = 10_000_000n;
@@ -126,4 +126,51 @@ test("nothing is paid for off testnet, where there is no faucet", async () => {
   Object.assign(chain, { read: async () => nativeToScVal(0n, { type: "i128" }) });
   await assert.rejects(topUp(chain, Keypair.random().publicKey(), XLM), /Only testnet has a faucet/);
   assert.deepEqual([calls.funded.length, calls.extended.length, calls.merged.length], [0, 0, 0]);
+});
+
+/** A chain that asks `upload` for storing `wasm`, which it then keeps for seven days, as testnet does. */
+function ledgerTaking(wasm: Buffer, upload: bigint, passphrase?: string) {
+  const { chain, calls } = ledgerWith({ instance: 45, code: 45 }, passphrase);
+  const key = xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: xdr.Hash.fromXDR(Buffer.from(hash(wasm))) }));
+  const uploads: string[] = [];
+  Object.assign(chain.server, {
+    getLedgerEntries: async (...keys: xdr.LedgerKey[]) => ({
+      latestLedger: LEDGER,
+      entries: keys.filter((asked) => uploads.length > 0 && b64(asked) === b64(key)).map((asked) => ({ key: asked, liveUntilLedgerSeq: LEDGER + 7 * LEDGERS_PER_DAY })),
+    }),
+  });
+  const isUpload = (operation: xdr.Operation) => (Operation.fromXDRObject(operation) as { type: string }).type === "invokeHostFunction";
+  const { submit } = chain as unknown as { submit: (source: Keypair, operation: xdr.Operation, entries: xdr.LedgerKey[]) => Promise<unknown> };
+  Object.assign(chain, {
+    price: async (_source: string, operation: xdr.Operation) =>
+      isUpload(operation) ? upload : ((BigInt((Operation.fromXDRObject(operation) as unknown as { extendTo: number }).extendTo) / BigInt(LEDGERS_PER_DAY)) - 7n) * 750n * XLM,
+    submit: async (source: Keypair, operation: xdr.Operation, entries: xdr.LedgerKey[]) => {
+      if (!isUpload(operation)) return submit(source, operation, entries);
+      uploads.push(source.publicKey());
+      return { hash: "cd".repeat(32), ledger: LEDGER, returnValue: undefined };
+    },
+  });
+  return { chain, calls, uploads, key };
+}
+
+test("a build is stored and paid for up front, each part by a faucet account of its own", async () => {
+  const wasm = Buffer.from("a build of the contract");
+  const { chain, calls, uploads, key } = ledgerTaking(wasm, 5_897n * XLM);
+  const stored = await storeCode(chain, wasm, 30); // from 7 days to 30 at 750 XLM: 17,250 XLM
+  assert.equal(stored?.toString("hex"), Buffer.from(hash(wasm)).toString("hex"));
+  assert.deepEqual(calls.extended.map(({ entries }) => entries), Array.from({ length: 3 }, () => [b64(key)]));
+  assert.equal(calls.extended.at(-1)?.to, 30 * LEDGERS_PER_DAY);
+  assert.deepEqual([...uploads, ...calls.extended.map(({ by }) => by)], calls.funded);
+  assert.equal(new Set(calls.funded).size, 4);
+});
+
+test("a build whose upload one account cannot pay for is not stored, and nothing is spent on it", async () => {
+  const wasm = Buffer.from("a build of the contract");
+  const { chain, calls, uploads } = ledgerTaking(wasm, 9_000n * XLM);
+  assert.equal(await storeCode(chain, wasm, 30), null);
+  assert.deepEqual([calls.funded.length, uploads.length, calls.extended.length], [0, 0, 0]);
+
+  const elsewhere = ledgerTaking(wasm, 1n, Networks.PUBLIC);
+  await assert.rejects(storeCode(elsewhere.chain, wasm, 30), /Only testnet has a faucet/);
+  assert.equal(elsewhere.uploads.length, 0);
 });

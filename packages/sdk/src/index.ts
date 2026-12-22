@@ -56,6 +56,7 @@ export {
   extensionSteps,
   LEDGERS_PER_DAY,
   lifetimeOf,
+  storeCode,
   topUp,
   VAULT_EXTENDS_BELOW_DAYS,
   xlmOf,

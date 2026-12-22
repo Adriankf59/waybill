@@ -20,9 +20,12 @@ import {
   Chain,
   ContractError,
   depositAddress,
+  extendLifetime,
   PUBLISHED_WASM_HASH,
+  storeCode,
   Vault,
   VAULT_ERRORS,
+  VAULT_EXTENDS_BELOW_DAYS,
   type Position,
   type Receipt,
 } from "../packages/sdk/src/index.ts";
@@ -91,14 +94,23 @@ for (const [role, keypair] of Object.entries(roles)) {
 }
 
 step("2. Vault");
-let wasmHash: Buffer;
-if (existsSync(WASM_PATH)) {
-  wasmHash = await Vault.upload(chain, owner, readFileSync(WASM_PATH));
+// Storage is paid for up front, from accounts of its own. Otherwise a vault
+// carries itself on out of the account of whoever calls it next, and while
+// testnet's rent is high that is more than the owner here has.
+const PAID_DAYS = VAULT_EXTENDS_BELOW_DAYS + 1;
+const say = (line: string) => console.log(`  ${line}`);
+const local = existsSync(WASM_PATH);
+const stored = local ? await storeCode(chain, readFileSync(WASM_PATH), PAID_DAYS, say) : null;
+const wasmHash = stored ?? Buffer.from(PUBLISHED_WASM_HASH, "hex");
+if (stored !== null) {
   console.log(`  code: built locally, uploaded (hash ${wasmHash.toString("hex")})`);
 } else {
-  wasmHash = Buffer.from(PUBLISHED_WASM_HASH, "hex");
-  console.log(`  code: no local build found, using the copy already on testnet`);
-  console.log(`        (hash ${PUBLISHED_WASM_HASH}; run \`stellar contract build\` to use your own)`);
+  console.log(
+    local
+      ? `  code: storing your local build costs more test XLM than the faucet gives an account right now, so using the copy already on testnet`
+      : `  code: no local build found, using the copy already on testnet`,
+  );
+  console.log(`        (hash ${PUBLISHED_WASM_HASH}${local ? "" : "; run `stellar contract build` to use your own"})`);
 }
 const { vault, receipt: deployed } = await Vault.deploy(chain, owner, wasmHash, {
   owner: owner.publicKey(),
@@ -108,6 +120,7 @@ const { vault, receipt: deployed } = await Vault.deploy(chain, owner, wasmHash, 
   feeBps: FEE_BPS,
 });
 done(`deployed ${vault.id}`, deployed);
+await extendLifetime(chain, vault.id, PAID_DAYS, say);
 const payoutBefore = await balance(payout.publicKey());
 const feeBefore = await balance(feeRecipient.publicKey());
 

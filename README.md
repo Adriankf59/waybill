@@ -617,8 +617,10 @@ plain transfers to their `W` addresses, lets the reconciler settle them, shows
 the vault refusing two forged reports, and audits the result. Every
 transaction hash is printed with an explorer link.
 
-If the contract has been built locally the demo uploads that build. Otherwise
-it deploys from the copy of the code already on testnet and says so.
+If the contract has been built locally the demo uploads that build and pays
+for its storage from faucet accounts of its own. When there is no build, or
+storing it costs more than the faucet gives an account, it deploys from the
+copy of the code already on testnet and says so.
 
 ### Integrate it
 
@@ -684,7 +686,7 @@ which were.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 390 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 392 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run demo:recovery:testnet   # the same, around a recorded testnet payment; no network
