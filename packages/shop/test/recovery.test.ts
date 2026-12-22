@@ -131,6 +131,13 @@ async function rig(t: TestContext, options: { issue?: Issue; seed?: Order[]; rec
     const response = await fetchOnce(`${shopUrl()}${path}`, init);
     return { status: response.status, body: (response.status === 204 ? null : await response.json()) as T };
   };
+  /** Places an order over HTTP, as the shop page does. */
+  const place = (product = "icons", currency = "XLM") =>
+    json<OrderView & { error?: string }>("/shop-api/orders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ product, currency }),
+    });
   return {
     dir,
     clock,
@@ -158,13 +165,9 @@ async function rig(t: TestContext, options: { issue?: Issue; seed?: Order[]; rec
     },
     stopShop: () => shop.stop(),
     openShop: open,
-    /** Places an order over HTTP, as the shop page does. */
+    place,
     order: async (product = "icons", currency = "XLM") => {
-      const made = await json<OrderView>("/shop-api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ product, currency }),
-      });
+      const made = await place(product, currency);
       assert.equal(made.status, 201);
       return made.body;
     },
@@ -585,4 +588,24 @@ test("orders written by the version before this one are read as they are, and th
   const after = JSON.parse(readFileSync(world.ordersFile, "utf8")) as Order[];
   assert.ok(Array.isArray(after) && after.length === 2 && after.every((entry) => entry.fulfilledAt !== null));
   assert.equal(readFileSync(backupOf(world.ordersFile), "utf8"), old, "and what was there before is kept beside it");
+});
+
+test("an invoice that Stellar does not open makes no order, and the buyer is told so without the reason", async (t) => {
+  let down = true;
+  const world: Awaited<ReturnType<typeof rig>> = await rig(t, {
+    issue: async (invoice) => {
+      if (down) throw new Error("Transaction was not accepted: ERROR txInsufficientBalance AAAA\nat https://rpc.internal");
+      return world.ledger.issue(invoice);
+    },
+  });
+  const refused = await world.place();
+  assert.equal(refused.status, 503);
+  assert.match(refused.body.error ?? "", /Stellar did not open an invoice .* nothing to pay/);
+  assert.doesNotMatch(JSON.stringify(refused.body), /txInsufficientBalance|rpc\.internal/);
+  // Whoever runs the shop reads the reason in its log.
+  assert.ok(world.logs.some((line) => /^No invoice was opened for Shipping icon set, XLM: .*txInsufficientBalance/.test(line)));
+  assert.deepEqual(world.disk().orders, []);
+
+  down = false;
+  assert.equal((await world.order()).state, "pending", "the next order goes through");
 });

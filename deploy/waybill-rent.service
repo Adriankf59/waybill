@@ -1,0 +1,34 @@
+# Keeps a vault's storage paid for and the accounts that pay for its calls
+# topped up, all from the testnet faucet. It holds no key. Started by
+# waybill-rent.timer; both go in /etc/systemd/system/, see deploy/README.md.
+
+[Unit]
+Description=Waybill storage rent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=waybill
+Group=waybill
+WorkingDirectory=/srv/waybill/app
+# Replace with the shop's vault, the address of its checkout key and the
+# reconciler's address (/shop-api/catalog and /api/info show all three).
+ExecStart=/usr/bin/node node_modules/tsx/dist/cli.mjs scripts/rent.ts --vault C... --account G... --account G... --keep 8000 --send
+TimeoutStartSec=10min
+Environment=NODE_ENV=production
+UMask=0077
+
+# What the process may touch: nothing on disk.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=

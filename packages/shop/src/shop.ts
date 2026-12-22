@@ -109,6 +109,8 @@ export interface ShopOptions {
   log?: (line: string) => void;
 }
 
+const firstLine = (error: unknown) => (error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error));
+
 /** A request the client got wrong. Its message is safe to send back. */
 class BadRequest extends Error {
   constructor(
@@ -241,7 +243,11 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
     // The details stay off-chain. The vault stores their hash, and the pay
     // page shows them only if the text it is given hashes to the same value.
     const details = JSON.stringify({ v: 1, merchant, description: product.name });
-    const opened = await inTurn(() => issue({ asset, amount, metaHash: createHash("sha256").update(details).digest() }));
+    const metaHash = createHash("sha256").update(details).digest();
+    const opened = await inTurn(() => issue({ asset, amount, metaHash })).catch((error: unknown) => {
+      log(`No invoice was opened for ${product.name}, ${body.currency}: ${firstLine(error)}`);
+      throw new BadRequest("Stellar did not open an invoice for this order, so there is nothing to pay. Try again in a minute", 503);
+    });
 
     const order: Order = {
       id: randomBytes(16).toString("hex"),
@@ -357,7 +363,7 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
     } catch (error) {
       if (error instanceof BadRequest) return send(response, error.status, { error: error.message });
       // Network, RPC and disk trouble stays in the log: its text is no business of the caller's.
-      log(`Request ${request.method} ${request.url ?? ""} failed: ${error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error)}`);
+      log(`Request ${request.method} ${request.url ?? ""} failed: ${firstLine(error)}`);
       if (!response.headersSent) send(response, 500, { error: "Something went wrong; try again" });
     }
   });

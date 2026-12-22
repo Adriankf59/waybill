@@ -39,7 +39,7 @@ by that user only.
 
 ## 2. Code and build
 
-Node.js 20 or newer. As the `waybill` user:
+Node.js 22.12 or newer. As the `waybill` user:
 
 ```sh
 cd /srv/waybill/app
@@ -119,6 +119,25 @@ sudo systemctl enable --now waybill-shop
 The webhook goes to `https://your.domain/shop-api/webhook`, so nginx (next
 step) has to be in place before an order can complete. Running the set-up
 again changes nothing that is already there.
+
+### Storage rent
+
+Testnet charges steeply for contract storage while it holds more than its
+target. This timer keeps the shop's vault paid for ahead of time and tops up
+the two accounts that pay for its calls, all from the testnet faucet. It
+holds no key:
+
+```sh
+sudo cp deploy/waybill-rent.service deploy/waybill-rent.timer /etc/systemd/system/
+# put the vault and the two addresses into the service
+sudo systemctl daemon-reload
+sudo systemctl enable --now waybill-rent.timer
+sudo systemctl start waybill-rent        # and once now
+journalctl -u waybill-rent -n 20
+```
+
+To look without sending anything, from any machine:
+`npm run rent -- --vault C… --account G… --account G…`.
 
 ## 5. nginx and TLS
 

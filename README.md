@@ -123,7 +123,7 @@ payout address, and `verify` (below) detects it.
 
 ### The web app
 
-Needs Node 20 or newer.
+Needs Node 22.12 or newer, as the Stellar SDK does.
 
 ```sh
 npm install
@@ -684,7 +684,7 @@ which were.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 362 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 390 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run demo:recovery:testnet   # the same, around a recorded testnet payment; no network
@@ -728,6 +728,30 @@ add up. Anyone can run it against anyone's vault.
 
 `WAYBILL_RPC_URL` and `WAYBILL_NETWORK_PASSPHRASE` select another network; the
 default is testnet.
+
+### Storage rent on testnet
+
+Stellar charges rent for what contracts store, and the price climbs steeply
+once a network holds more than its target. Testnet has since 22 December
+2026: opening one invoice went from 0.15 XLM to over 1,000. Two things keep
+Waybill working through that:
+
+- A transaction's own fee field holds at most 429 XLM. A larger fee goes into
+  a fee bump from the same account, which the network allows for exactly this.
+  A wallet then asks twice, the demo wallet once. On the public network such a
+  fee is refused instead: nothing is signed or sent.
+- Most of that price is the vault's code, which a vault carries on by itself
+  when it has less than 29 days left, at the cost of whoever calls it next.
+  This carries it on ahead of time, and tops up the accounts that pay for
+  calls, from the testnet faucet. It takes no key, for any vault:
+
+```sh
+npm run rent -- --vault <contract id> --account <G…>          # reads only; exits 1 when something runs low
+npm run rent -- --vault <contract id> --account <G…> --send   # testnet only: puts it right
+```
+
+Vaults that run the same code share that entry, so doing it for one does it
+for all of them.
 
 ### Check what is deployed
 
@@ -873,6 +897,7 @@ history/                   recordings of the example vaults' events, by vault id
 examples/                  small scripts the integration guide shows; integration/ is the playground's seven steps
 scripts/demo.ts            the one-command demo
 scripts/dev.ts             web app, reconciler service and demo shop together
+scripts/rent.ts            what a vault's storage costs, and keeping it paid for
 deploy/                    nginx and systemd set-up for a server
 ```
 
@@ -973,6 +998,10 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
 - The web app makes invoices in USDC and XLM, on testnet. The contract takes
   any token; the web app knows only these two, and USDC only by its testnet
   issuer.
+- While testnet holds more contract data than its target, every call that
+  stores something costs far more test XLM than usual, a payment into a vault
+  included, and the price moves by the hour. An account that runs out makes
+  the call fail; `npm run rent` shows the price and tops accounts up.
 - USDC needs a trustline on every account it reaches. The dashboard checks
   the payout address before it opens a USDC invoice, the pay page checks the
   payer's wallet, and the reconciler service opens one for the fee account

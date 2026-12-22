@@ -175,7 +175,7 @@ shop is served again.
 
 ## Checking as anyone
 
-From a clean clone, with Node.js 20 or newer:
+From a clean clone, with Node.js 22.12 or newer:
 
 ```sh
 git clone https://github.com/Adriankf59/waybill.git && cd waybill

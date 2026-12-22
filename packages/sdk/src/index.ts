@@ -4,8 +4,11 @@ export {
   Chain,
   ContractError,
   contractErrorCode,
+  isFeeBump,
+  MAX_PLAIN_FEE,
   TESTNET_RPC_URL,
   type Receipt,
+  type Signable,
   type Signer,
   type Source,
 } from "./chain.ts";
@@ -47,6 +50,17 @@ export {
   type RecordedEvent,
   type Recording,
 } from "./recording.ts";
+export {
+  extendLifetime,
+  extensionPrice,
+  extensionSteps,
+  LEDGERS_PER_DAY,
+  lifetimeOf,
+  topUp,
+  VAULT_EXTENDS_BELOW_DAYS,
+  xlmOf,
+  type Lifetime,
+} from "./rent.ts";
 export { provesWebhook, webhookProof, type WebhookRequest } from "./webhook.ts";
 export {
   held,

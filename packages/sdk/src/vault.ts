@@ -1,6 +1,6 @@
 // The npm package, not Node's builtin, so the same code runs in a browser.
 import { Buffer } from "buffer";
-import { Address, hash, nativeToScVal, Operation, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { Address, Contract, hash, nativeToScVal, Operation, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 import { Chain, ContractError, type Receipt, type Source } from "./chain.ts";
 import type { Position } from "./events.ts";
@@ -230,6 +230,21 @@ export class Vault {
       xdr.ScVal.scvBytes(invoice.metaHash),
     );
     return { invoiceId: BigInt(returned(receipt) as bigint), receipt };
+  }
+
+  /** What opening one more invoice costs in network fees now, in stroops. Sends nothing. */
+  async invoicePrice(asset: string): Promise<bigint> {
+    const invoicer = (await this.invoicer()) ?? null;
+    return this.chain.price(
+      invoicer ?? (await this.config()).owner,
+      new Contract(this.id).call(
+        invoicer === null ? "create_invoice" : "issue_invoice",
+        address(asset),
+        i128(1n),
+        u64(0n),
+        xdr.ScVal.scvBytes(Buffer.alloc(32)),
+      ),
+    );
   }
 
   /** Names the invoicer, or removes it with null. Signed by the owner. */

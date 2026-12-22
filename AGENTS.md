@@ -13,7 +13,8 @@ TypeScript reconciler that reports incoming payments to it. See
 - `contracts/invoice_vault/src/test.rs` — host-side unit tests
 - `packages/sdk/src/` — `address.ts` (W addresses), `chain.ts` (simulate, sign,
   send), `vault.ts` (contract client), `events.ts` (event reader and parsers),
-  `recording.ts` (a vault's events kept past the RPC's seven days)
+  `recording.ts` (a vault's events kept past the RPC's seven days),
+  `rent.ts` (carrying a vault's storage on, and topping up who pays)
 - `history/` — recordings of the example vaults, by vault id, made with
   `npm run record`; the service serves them, and tests read one as a fixture.
   `history/replay/` holds the copy of a recording the recovery lab's testnet
@@ -116,6 +117,8 @@ TypeScript reconciler that reports incoming payments to it. See
   (the recording), `web/components/integration.tsx` (the replay in the
   guide's playground section)
 - `scripts/dev.ts` — web app plus reconciler service plus demo shop
+- `scripts/rent.ts` — what a vault's storage costs and how long it is paid
+  for; with `--send` it extends and tops up from the testnet faucet
 
 ## Quick check
 
@@ -587,5 +590,15 @@ vault is a payment.
   vault that has no invoices; it takes minutes. `reconcileOnce` returns early
   in that case.
 - No secrets, private keys or `.env` files in the repo.
+- Every contract call goes through `Chain.submit`, which alone knows what to
+  do with a fee past `MAX_PLAIN_FEE` (429 XLM, all a transaction's fee field
+  holds): it wraps the transaction in a fee bump from the same account. Never
+  on the public network, where that is real money. A `Signer` is then asked
+  twice and returns the kind of transaction it was given; the demo wallet
+  asks its user about the payment only, since a fee bump moves nothing else.
+- The vault carries its own instance and code on below 29 days
+  (`TTL_THRESHOLD`), at the cost of whoever calls it next. `rent.ts` does it
+  before that, with money from the testnet faucet. It needs no key, and must
+  not be given one.
 - Compute transaction time bounds from the ledger close time, not the local
   clock.

@@ -5,7 +5,7 @@
 // browser, for trying the app with no extension installed.
 import { Keypair, TransactionBuilder, type Transaction } from "@stellar/stellar-sdk";
 
-import type { Signer } from "../../packages/sdk/src/index.ts";
+import { isFeeBump, type Signable, type Signer } from "../../packages/sdk/src/index.ts";
 import { chain } from "./config.ts";
 
 /** The user said no in their wallet. Nothing was signed. */
@@ -60,7 +60,9 @@ async function demoWallet(role: Role, name: string, approve?: Approval): Promise
     publicKey: () => keypair.publicKey(),
     networkPassphrase: async () => chain.networkPassphrase,
     signTransaction: async (tx) => {
-      if (approve !== undefined && !(await approve(tx))) throw new Declined();
+      // A fee bump moves nothing: it pays the network, in test XLM, for the
+      // transaction the customer has just approved. That is asked once.
+      if (!isFeeBump(tx) && approve !== undefined && !(await approve(tx))) throw new Declined();
       tx.sign(keypair);
       return tx;
     },
@@ -102,10 +104,10 @@ async function kitWallet(id: string, name: string): Promise<Wallet> {
         return null; // not every wallet reports its network
       }
     },
-    signTransaction: async (tx, networkPassphrase) => {
+    signTransaction: async <T extends Signable>(tx: T, networkPassphrase: string) => {
       try {
         const { signedTxXdr } = await kit.signTransaction(tx.toXDR(), { networkPassphrase, address });
-        return TransactionBuilder.fromXDR(signedTxXdr, networkPassphrase) as Transaction;
+        return TransactionBuilder.fromXDR(signedTxXdr, networkPassphrase) as T;
       } catch (error) {
         if (looksDeclined(error)) throw new Declined();
         throw error instanceof Error ? error : new Error(JSON.stringify(error));

@@ -1,0 +1,12 @@
+# Runs waybill-rent.service every six hours. Goes in /etc/systemd/system/;
+# see deploy/README.md.
+
+[Unit]
+Description=Check Waybill's storage rent every six hours
+
+[Timer]
+OnCalendar=*-*-* 00/6:17:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
