@@ -42,6 +42,8 @@ export interface ShopRecord extends OrderIdentity {
   rights: 0 | 1;
   /** How often an event about this order reached the shop's server, repeats and failed tries included. */
   received: number;
+  /** How many of those the server turned away because the order's buyer had switched it off. */
+  refused: number;
   /** An event about this order is on the shop's disk: the one that shipped it, or one held for a person. */
   taken: boolean;
   review: ReviewReason | null;
@@ -64,7 +66,7 @@ export interface SenderReading {
  * Where the order stands, for both sides.
  * - `paid_pending`: the vault has paid the shop out, and the shop has not
  *   been told yet. Nothing is released.
- * - `recovered`: shipped, after deliveries that did not get through.
+ * - `recovered`: shipped, after deliveries that did not get through or were turned away.
  * - `review`: the shop was told something that does not match its order.
  * - `reading`: nothing is released, and the first reading of the ledger has
  *   not come back yet.
@@ -100,7 +102,7 @@ const sameInvoice = (a: OrderIdentity, b: OrderIdentity) => a.network === b.netw
 
 function stageOf(shop: ShopRecord, ledger: LedgerReading | null, sender: SenderReading | null, gap: OrderModel["ledgerGap"]): Stage {
   // The shop's record decides what is released; the ledger never does.
-  if (shop.rights === 1) return sender !== null && sender.missed > 0 ? "recovered" : "fulfilled";
+  if (shop.rights === 1) return shop.refused > 0 || (sender !== null && sender.missed > 0) ? "recovered" : "fulfilled";
   if (shop.state === "needs_review") return "review";
   if (ledger === null) return gap === "reading" ? "reading" : "unknown";
   switch (ledger.status) {
@@ -200,6 +202,8 @@ export function modelOfStep(scenario: Scenario, index: number): OrderModel {
       state: after.shop.state,
       rights: after.shop.rights,
       received: after.shop.received,
+      // A recording's outage is made in front of the shop, so its server turns nothing away itself.
+      refused: 0,
       taken: after.shop.received > 0,
       review: after.shop.review,
       told: null,
@@ -221,7 +225,7 @@ export function modelOfStep(scenario: Scenario, index: number): OrderModel {
 /* ----------------------------------------------------------------- a live order */
 
 /** The fields of the shop's answer the model reads. All of them are in what the shop tells any holder of the order's link. */
-export type PublicOrder = Pick<OrderView, "vault" | "invoice" | "amount" | "address" | "state" | "entitlements" | "attempts" | "review" | "paid" | "fulfilledAt"> & {
+export type PublicOrder = Pick<OrderView, "vault" | "invoice" | "amount" | "address" | "state" | "entitlements" | "attempts" | "outage" | "review" | "paid" | "fulfilledAt"> & {
   delivery: unknown;
 };
 
@@ -236,6 +240,7 @@ export function shopRecordOf(order: PublicOrder, network: string): ShopRecord {
     state: order.state ?? (shipped ? "fulfilled" : "pending"),
     rights: order.entitlements ?? (shipped ? 1 : 0),
     received: order.attempts ?? (order.delivery !== null ? 1 : 0),
+    refused: order.outage?.refused.length ?? 0,
     taken: order.delivery !== null || (order.review ?? null) !== null,
     review: order.review?.reason ?? null,
     told: order.paid == null ? null : { asked: BigInt(order.paid.asked), received: BigInt(order.paid.received) },
@@ -267,6 +272,58 @@ export function ledgerReadingOf(
   };
 }
 
+/* -------------------------------------------------- the shop, down for one order */
+
+/**
+ * Where an outage stands that the buyer can switch on for their own order.
+ * - `offer`: nothing is paid yet, and the server can be taken offline.
+ * - `off`: it is offline, and nothing is paid yet.
+ * - `paying`: it is offline, and the payment is on its way through the ledger.
+ * - `unheard`: it is offline, the invoice is paid, and the shop does not know.
+ * - `back`: it takes webhooks again, and the sender's next try is still to come.
+ * - `recovered`: the order shipped, after tries the server turned away.
+ */
+export type OutageStage = "offer" | "off" | "paying" | "unheard" | "back" | "recovered";
+
+/**
+ * The stage, from the same model both views are drawn from and the shop's own
+ * word on the outage. Null when there is nothing to show: a payment that went
+ * through with no outage, an invoice that closed, an order held for a person,
+ * or a shop's server from before it could be switched off.
+ */
+export function outageStage(model: OrderModel, outage: OrderView["outage"] | undefined): OutageStage | null {
+  if (outage === undefined) return null;
+  const turnedAway = outage.refused.length > 0;
+  switch (model.stage) {
+    case "fulfilled":
+    case "recovered":
+      return turnedAway ? "recovered" : null;
+    case "review":
+    case "expired":
+    case "cancelled":
+      return null;
+  }
+  const mark = (key: StepKey) => model.timeline.find((step) => step.key === key)?.mark;
+  // A webhook is sent for a paid invoice only, so one that was turned away says as much as the ledger does.
+  const paid = turnedAway || mark("settled") === "done";
+  const arrived = mark("payment") === "done" && model.stage !== "partial";
+  if (outage.on) return paid ? "unheard" : arrived ? "paying" : "off";
+  if (turnedAway) return "back";
+  // With the payment on its way, the webhook is too: the switch would come too late to show anything.
+  return paid || arrived ? null : "offer";
+}
+
+/**
+ * Each webhook about the order as the shop's server answered it, oldest
+ * first: the ones it turned away and the one it took. `after` is how many
+ * seconds after the one before it came, by the server's own clock.
+ */
+export function triesOf(order: Pick<OrderView, "outage" | "delivery">): { answer: 503 | 204; after: number | null }[] {
+  const tries = (order.outage?.refused ?? []).map((at) => ({ answer: 503 as 503 | 204, at: Date.parse(at) }));
+  if (order.delivery !== null) tries.push({ answer: 204, at: Date.parse(order.delivery.receivedAt) });
+  return tries.map((one, index) => ({ answer: one.answer, after: index === 0 ? null : Math.max(0, Math.round((one.at - (tries[index - 1]?.at ?? one.at)) / 1000)) }));
+}
+
 /* ------------------------------------------------------- which order is on screen */
 
 /**
@@ -278,19 +335,23 @@ export interface Loaded {
   order: OrderView | null | undefined;
   /** The last try to ask the shop failed; what was read before is kept. */
   offline: boolean;
+  /** Which of the page's questions the order on screen answers. They are numbered as they are asked, from 1. */
+  asked: number;
 }
 
-export type Answer = { id: string; order: OrderView | null } | { id: string; failed: true };
+export type Answer = { id: string; asked: number; order: OrderView | null } | { id: string; asked: number; failed: true };
 
-export const opened = (id: string): Loaded => ({ id, order: undefined, offline: false });
+export const opened = (id: string): Loaded => ({ id, order: undefined, offline: false, asked: 0 });
 
 /**
  * Takes an answer of the shop's. One that is for another order than the one
  * on screen, because it was asked before the page moved on and came late,
- * changes nothing.
+ * changes nothing. Neither does one to a question asked before the one that
+ * is answered on screen: a poll and a press of a button can overtake each
+ * other, and the earlier of the two knows less.
  */
 export function receive(state: Loaded, answer: Answer): Loaded {
-  if (answer.id !== state.id) return state;
+  if (answer.id !== state.id || answer.asked < state.asked) return state;
   if ("failed" in answer) return state.offline ? state : { ...state, offline: true };
-  return { id: state.id, order: answer.order, offline: false };
+  return { id: state.id, order: answer.order, offline: false, asked: answer.asked };
 }

@@ -116,7 +116,8 @@ function varsOf(model: OrderModel, asset: string) {
     asset,
     asked: money(model.shop.asked),
     received: money(model.ledger?.received ?? 0n),
-    missed: model.sender?.missed ?? 0,
+    // In a replay the tries that stopped in front of the shop; on a live order the ones its server turned away.
+    missed: model.sender?.missed ?? model.shop.refused,
   };
 }
 
@@ -260,7 +261,7 @@ export function MerchantView({
   const { ledger, shop, stage } = model;
   const vars = varsOf(model, asset);
   const kind = stage === "fulfilled" || stage === "recovered" ? "good" : stage === "paid_pending" || stage === "review" || stage === "unknown" ? "warn" : "";
-  const hook = shop.state === "retrying" ? "retrying" : shop.review !== null ? "review" : shop.taken ? "received" : "none";
+  const hook = shop.state === "retrying" ? (shop.refused > 0 ? "refused" : "retrying") : shop.review !== null ? "review" : shop.taken ? "received" : "none";
   const chip = ledger === null ? null : CHIPS[ledger.status];
   return (
     <section className="card panel view view--merchant" aria-labelledby="view-merchant" aria-live="polite">
@@ -326,7 +327,7 @@ export function MerchantView({
             <dd className="mono">{shop.received}</dd>
           </div>
         </dl>
-        {shop.state === "retrying" ? <Message kind="warn" className="panel__note" title={t("shop.retrying")} /> : null}
+        {shop.state === "retrying" ? <Message kind="warn" className="panel__note" title={t(shop.refused > 0 ? "shop.refused" : "shop.retrying")} /> : null}
         {shop.review !== null ? <Message kind="warn" className="panel__note" title={t(`shop.review.${shop.review}`)} /> : null}
       </Group>
 

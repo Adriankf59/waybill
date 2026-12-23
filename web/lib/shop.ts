@@ -58,6 +58,20 @@ export async function loadOrder(id: string): Promise<OrderView | null> {
 }
 
 /**
+ * Takes the shop's server offline for one order, or brings it back. Resolves
+ * with the order as the shop then has it; rejects with the shop's reason.
+ */
+export async function switchShop(id: string, offline: boolean): Promise<OrderView> {
+  const { status, body } = await call<OrderView>(`/shop-api/orders/${id}/outage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ on: offline }),
+  });
+  if (status !== 200 || body === null) throw new Error(body?.error ?? `HTTP ${status}`);
+  return body;
+}
+
+/**
  * The currency a link asks the storefront to start on: `?currency=XLM`.
  * USDC unless it names XLM. A link only chooses; no order is placed and
  * nothing is sent until someone presses a button.

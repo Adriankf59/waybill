@@ -21,8 +21,10 @@ import {
   ledgerReadingOf,
   modelOf,
   opened,
+  outageStage,
   receive,
   shopRecordOf,
+  triesOf,
   type LedgerReading,
   type LedgerStatus,
   type Loaded,
@@ -32,7 +34,7 @@ import {
   type Stage,
 } from "../lib/order.ts";
 import { loadTrace, scenarioOf, viewOf, type ScenarioId, type Trace } from "../lib/recovery.ts";
-import { currencyFrom, loadCatalog, loadOrder, placeOrder } from "../lib/shop.ts";
+import { currencyFrom, loadCatalog, loadOrder, placeOrder, switchShop } from "../lib/shop.ts";
 import { STRINGS } from "../lib/strings.ts";
 
 // The views are React components. This file has no JSX of its own, and the
@@ -45,6 +47,7 @@ const { CustomerView, MerchantView, OrderTimeline, OrderViews } = (await import(
   "CustomerView" | "MerchantView" | "OrderTimeline" | "OrderViews",
   View
 >;
+const { OutageCard } = (await import(String("../components/outage.tsx"))) as Record<"OutageCard", View>;
 
 const en = (key: string) => STRINGS.en[key] as string;
 /** The markup with what React escapes put back, so a line of copy can be looked for as it is written. */
@@ -147,9 +150,9 @@ const held = (reason: InboxEntry["reason"], paid: PaidEvent): InboxEntry => ({
 
 const answer = (one: Order, extras: Parameters<typeof orderView>[3] = {}): OrderView => orderView(one, VAULT, SITE, extras);
 /** The model the order page makes: the shop's answer, and what this browser read of the invoice. */
-function live(shop: OrderView, ledger: Invoice | null, record: { net: bigint; fee: bigint } | null | undefined = undefined, at: { vault?: string; id?: bigint } = {}): OrderModel {
+function live(shop: OrderView, ledger: Invoice | null, record: { net: bigint; fee: bigint } | null | undefined = undefined, at: { vault?: string; id?: bigint; sent?: boolean } = {}): OrderModel {
   const view = ledger === null ? null : toView(at.vault ?? VAULT, at.id ?? 7n, ledger, null, NOW);
-  return modelOf(shopRecordOf(shop, NETWORK), ledgerReadingOf(shop, NETWORK, view, record), null);
+  return modelOf(shopRecordOf(shop, NETWORK), ledgerReadingOf(shop, NETWORK, view, record), null, at.sent ?? false);
 }
 const marks = (model: OrderModel) => model.timeline.map((item) => item.mark);
 
@@ -238,27 +241,37 @@ test("S01 changing the order drops what was read for the one before, and an answ
 
   // A page opened on an order knows nothing yet: not even what the order before it was.
   const fresh = opened(second.id);
-  assert.deepEqual(fresh, { id: second.id, order: undefined, offline: false });
+  assert.deepEqual(fresh, { id: second.id, order: undefined, offline: false, asked: 0 });
 
   // The first order's answer arrives after the page moved on. Nothing changes, not even the object.
-  assert.equal(receive(fresh, { id: first.id, order: first }), fresh);
-  assert.equal(receive(fresh, { id: first.id, order: null }), fresh);
-  assert.equal(receive(fresh, { id: first.id, failed: true }), fresh);
+  assert.equal(receive(fresh, { id: first.id, asked: 9, order: first }), fresh);
+  assert.equal(receive(fresh, { id: first.id, asked: 9, order: null }), fresh);
+  assert.equal(receive(fresh, { id: first.id, asked: 9, failed: true }), fresh);
 
   // The second order's own answer is taken, and a late one for the first still cannot replace it.
-  const shown = receive(fresh, { id: second.id, order: second });
+  const shown = receive(fresh, { id: second.id, asked: 1, order: second });
   assert.equal(shown.order, second);
-  assert.equal(receive(shown, { id: first.id, order: first }), shown);
-  assert.equal(receive(shown, { id: first.id, failed: true }).offline, false);
+  assert.equal(receive(shown, { id: first.id, asked: 9, order: first }), shown);
+  assert.equal(receive(shown, { id: first.id, asked: 9, failed: true }).offline, false);
 
   // For the order on screen: a failed try keeps what was read and says so; the next answer clears it.
-  const offline = receive(shown, { id: second.id, failed: true });
+  const offline = receive(shown, { id: second.id, asked: 2, failed: true });
   assert.deepEqual([offline.order, offline.offline], [second, true]);
-  assert.equal(receive(offline, { id: second.id, failed: true }), offline);
-  const back: Loaded = receive(offline, { id: second.id, order: { ...second, attempts: 1 } });
+  assert.equal(receive(offline, { id: second.id, asked: 3, failed: true }), offline);
+  const back: Loaded = receive(offline, { id: second.id, asked: 4, order: { ...second, attempts: 1 } });
   assert.deepEqual([back.offline, back.order?.attempts], [false, 1]);
   // An order the shop does not know is an answer too.
-  assert.equal(receive(shown, { id: second.id, order: null }).order, null);
+  assert.equal(receive(shown, { id: second.id, asked: 2, order: null }).order, null);
+
+  // The page polls, and a press of the outage switch asks in between. Whichever answer comes last, the later question's stays:
+  // a poll from before the press does not undo it, and the press's answer does not take back what a later poll already read.
+  const pressed = receive(back, { id: second.id, asked: 6, order: { ...second, outage: { on: true, refused: [], most: 3 } } });
+  assert.equal(pressed.order?.outage.on, true);
+  assert.equal(receive(pressed, { id: second.id, asked: 5, order: second }), pressed);
+  assert.equal(receive(pressed, { id: second.id, asked: 5, failed: true }), pressed, "nor does an earlier one that failed");
+  const shippedSince = receive(pressed, { id: second.id, asked: 8, order: { ...second, entitlements: 1 } });
+  assert.equal(receive(shippedSince, { id: second.id, asked: 7, order: second }).order?.entitlements, 1);
+  assert.equal(receive(shippedSince, { id: second.id, asked: 9, order: second }).order?.entitlements, 0, "a later one is always taken");
 
   // The ledger's side of the first order, still in hand when the second is on screen, is not shown as the second's.
   const stale = ledgerReadingOf(first, NETWORK, toView(VAULT, 7n, PAID, null, NOW), null);
@@ -269,16 +282,20 @@ test("S01 changing the order drops what was read for the one before, and an answ
   const page = readFileSync("web/components/shop.tsx", "utf8");
   assert.match(page, /<OrderPage key=\{orderId\} id=\{orderId\} \/>/);
   assert.match(page, /useReducer\(receive, id, opened\)/);
-  assert.match(page, /dispatch\(\{ id, order: await loadOrder\(id\) \}\)/);
-  assert.match(page, /dispatch\(\{ id, failed: true \}\)/);
-  assert.equal(page.match(/dispatch\(/g)?.length, 2);
+  assert.match(page, /dispatch\(\{ id, asked, order: await loadOrder\(id\) \}\)/);
+  assert.match(page, /dispatch\(\{ id, asked, failed: true \}\)/);
+  // The outage switch answers with the order too, and goes the same way. Each question takes its number before it is asked.
+  assert.match(page, /const asked = \(questions\.current \+= 1\);\s+dispatch\(\{ id, asked, order: await switchShop\(id, down\) \}\)/);
+  assert.match(page, /const asked = \(questions\.current \+= 1\);\s+try \{\s+dispatch\(\{ id, asked, order: await loadOrder/);
+  assert.equal(page.match(/dispatch\(/g)?.length, 3);
+  assert.equal(page.match(/questions\.current/g)?.length, 2);
   assert.equal(page.match(/usePayFlow\(/g)?.length, 1);
   assert.ok(page.indexOf("usePayFlow(") > page.indexOf("function OrderBoard("));
-  // Both views, and the steps above them, are handed the one model made there.
+  // Both views, the steps above them and the outage between are handed the one model made there.
   assert.equal(page.match(/modelOf\(/g)?.length, 1);
   // "Being read" is said only until the vault has answered once, and never of a read that failed.
   assert.match(page, /const pending = !flow\.data\.loaded && !flow\.data\.offline;/);
-  assert.equal(page.match(/model=\{model\}/g)?.length, 3);
+  assert.equal(page.match(/model=\{model\}/g)?.length, 4);
   const lab = readFileSync("web/components/recovery.tsx", "utf8");
   assert.equal(lab.match(/model=\{model\}/g)?.length, 3);
 });
@@ -327,7 +344,7 @@ test("S02 partial, paid-but-pending, recovered, review, expired and cancelled ea
   // Recovered is the merchant's word. To the customer an order that took three tries is an order that arrived.
   const recovered = recorded("outage", 6).model;
   assert.equal(recovered.sender?.missed, 2);
-  assert.ok(merchantOf(recovered).includes("Shipped, after 2 deliveries that did not get through."));
+  assert.ok(merchantOf(recovered).includes("Shipped. Deliveries that did not get through before that: 2."));
   assert.ok(customerOf(recovered, { replay: true }).includes(en("order.c.fulfilled")));
   assert.ok(!customerOf(recovered, { replay: true }).includes("did not get through"));
 
@@ -355,6 +372,7 @@ test("S02 a settlement alone opens nothing: the file follows the shop's record, 
     state: "pending",
     rights: 0,
     received: 0,
+    refused: 0,
     taken: false,
     review: null,
     told: null,
@@ -487,13 +505,13 @@ test("S02 the customer's view holds nothing of the shop's own, and the merchant'
   });
   shopRecordOf(watched, NETWORK);
   ledgerReadingOf(watched, NETWORK, toView(VAULT, 7n, PAID, null, NOW), null);
-  assert.deepEqual([...read].sort(), ["address", "amount", "attempts", "delivery", "entitlements", "fulfilledAt", "invoice", "paid", "review", "state", "vault"]);
+  assert.deepEqual([...read].sort(), ["address", "amount", "attempts", "delivery", "entitlements", "fulfilledAt", "invoice", "outage", "paid", "review", "state", "vault"]);
 
   // A shop's server from before it reported `state` and its neighbours is read off what it always said.
-  const { state, entitlements, attempts, review, paid, ...old } = answer(shippedOrder());
-  void [state, entitlements, attempts, review, paid];
+  const { state, entitlements, attempts, outage, review, paid, ...old } = answer(shippedOrder());
+  void [state, entitlements, attempts, outage, review, paid];
   const before = shopRecordOf(old as OrderView, NETWORK);
-  assert.deepEqual([before.state, before.rights, before.received, before.taken, before.review, before.told], ["fulfilled", 1, 1, true, null, null]);
+  assert.deepEqual([before.state, before.rights, before.received, before.refused, before.taken, before.review, before.told], ["fulfilled", 1, 1, 0, true, null, null]);
   const { state: s, entitlements: e, attempts: a, review: r, paid: p, ...oldPending } = answer(order());
   void [s, e, a, r, p];
   assert.deepEqual([shopRecordOf(oldPending as OrderView, NETWORK).state, shopRecordOf(oldPending as OrderView, NETWORK).rights], ["pending", 0]);
@@ -502,6 +520,180 @@ test("S02 the customer's view holds nothing of the shop's own, and the merchant'
   for (const file of ["web/components/pay.tsx", "web/app/(app)/pay/page.tsx"]) {
     assert.doesNotMatch(readFileSync(file, "utf8"), /order-views|lib\/order\.ts|MerchantView|order\.m\.|order\.hook\.|entitlements|attempts/, file);
   }
+});
+
+// --- S04: the shop, taken offline for one order --------------------------------------------
+
+/** An outage as the shop reports it: refused at these seconds after the hour. */
+const outage = (on: boolean, ...seconds: number[]) => ({ on, refused: seconds.map((at) => new Date(NOW + at * 1000).toISOString()) });
+const cardOf = (more: Record<string, unknown>) => draw(OutageCard, { stage: "offer", tries: [], most: 3, next: null, busy: null, error: "", onPress: () => undefined, ...more });
+
+test("S04 the outage is offered before a payment, shown while the shop does not know, and summed up once the order shipped", () => {
+  const down = outage(true);
+  const twice = outage(true, 40, 46);
+  const back = outage(false, 40, 46);
+  const shippedLate = answer(shippedOrder(), { outage: back });
+  const cases: [string, OrderView, Invoice | null, { sent?: boolean }, ReturnType<typeof outageStage>][] = [
+    ["unpaid", answer(order()), invoice(), {}, "offer"],
+    ["unpaid, and the ledger cannot be read", answer(order()), null, {}, "offer"],
+    ["paid in part", answer(order()), invoice({ status: "Partial", received: PRICE / 2n }), {}, "offer"],
+    // The webhook is on its way with the payment: a switch now would come too late to show anything.
+    ["the payment was just sent", answer(order()), invoice(), { sent: true }, null],
+    ["paid, the shop about to be told", answer(order()), PAID, {}, null],
+    ["shipped", answer(shippedOrder()), PAID, {}, null],
+
+    ["switched off", answer(order(), { outage: down }), invoice(), {}, "off"],
+    ["switched off, paid in part", answer(order(), { outage: down }), invoice({ status: "Partial", received: PRICE / 2n }), {}, "off"],
+    ["switched off, the payment just sent", answer(order(), { outage: down }), invoice(), { sent: true }, "paying"],
+    ["switched off and paid, before the first try", answer(order(), { outage: down }), PAID, {}, "unheard"],
+    ["turned away twice", answer(order(), { outage: twice }), PAID, {}, "unheard"],
+    // A webhook goes out for a paid invoice only, so one that was turned away says it is paid even with the ledger out of reach.
+    ["turned away twice, and the ledger cannot be read", answer(order(), { outage: twice }), null, {}, "unheard"],
+    ["back, and the next try still to come", answer(order(), { outage: back }), PAID, {}, "back"],
+    ["back before anything was paid", answer(order(), { outage: outage(false) }), invoice(), {}, "offer"],
+    ["shipped after two refusals", shippedLate, PAID, {}, "recovered"],
+    ["the same, and the ledger cannot be read", shippedLate, null, {}, "recovered"],
+
+    ["expired while switched off", answer(order(), { outage: down }), invoice({ expiresAt: 1n }), {}, null],
+    ["cancelled while switched off", answer(order(), { outage: down }), invoice({ status: "Cancelled" }), {}, null],
+    ["held for a person after a refusal", answer(order(), { outage: outage(false, 40), review: held("other-amount", event({ amount: "1" })) }), PAID, {}, null],
+  ];
+  for (const [what, shop, ledger, at, stage] of cases) {
+    const model = live(shop, ledger, undefined, at);
+    assert.equal(outageStage(model, shop.outage), stage, what);
+    // Whatever the outage is at, the file follows the shop's one right and nothing else.
+    assert.equal(model.access, shop.entitlements === 1 ? "released" : "locked", what);
+  }
+  // A shop's server from before the switch says nothing of one, and nothing is offered.
+  assert.equal(outageStage(live(answer(order()), invoice()), undefined), null);
+
+  // What the two views say of it. The merchant is told of the refusals in their own words, and of a server that could not store in its own.
+  const waiting = live(answer(order(), { outage: twice }), PAID);
+  assert.deepEqual([waiting.stage, waiting.shop.state, waiting.shop.received, waiting.shop.refused, marks(waiting)], ["paid_pending", "retrying", 2, 2, ["done", "done", "done", "fail", "todo"]]);
+  assert.ok(merchantOf(waiting).includes(en("order.hook.refused")) && merchantOf(waiting).includes(en("shop.refused")));
+  assert.ok(!merchantOf(waiting).includes(en("shop.retrying")) && !merchantOf(waiting).includes(en("order.hook.retrying")));
+  assert.ok(!customerOf(waiting).includes("503"), "the customer's view holds nothing of the shop's own");
+  const recovered = live(shippedLate, PAID);
+  assert.deepEqual([recovered.stage, recovered.shop.rights, recovered.shop.received, marks(recovered)], ["recovered", 1, 3, ["done", "done", "done", "done", "done"]]);
+  assert.ok(merchantOf(recovered).includes("Shipped. Deliveries that did not get through before that: 2."));
+  assert.ok(customerOf(recovered, { file: shippedLate.download }).includes(en("order.c.fulfilled")));
+});
+
+test("S04 every try on the card is one the shop's server answered, with the seconds between them by its own clock", () => {
+  assert.deepEqual(triesOf(answer(order())), []);
+  assert.deepEqual(triesOf(answer(order(), { outage: outage(true, 40, 46, 58) })), [
+    { answer: 503, after: null },
+    { answer: 503, after: 6 },
+    { answer: 503, after: 12 },
+  ]);
+  // Shipped at 31 seconds, after two refusals; and shipped with none, which is one try.
+  assert.deepEqual(triesOf(answer(shippedOrder(), { outage: outage(false, 5, 11) })), [
+    { answer: 503, after: null },
+    { answer: 503, after: 6 },
+    { answer: 204, after: 20 },
+  ]);
+  assert.deepEqual(triesOf(answer(shippedOrder())), [{ answer: 204, after: null }]);
+  // A server from before the switch.
+  const { outage: gone, ...old } = answer(shippedOrder());
+  void gone;
+  assert.deepEqual(triesOf(old as OrderView), [{ answer: 204, after: null }]);
+});
+
+test("S04 the card says what stage it is at, offers the one press that makes sense there, and counts down outside what is read out", () => {
+  const tries = triesOf(answer(shippedOrder(), { outage: outage(false, 5, 11) }));
+  const stages = ["offer", "off", "paying", "unheard", "back", "recovered"] as const;
+  for (const stage of stages) {
+    const card = cardOf({ stage, tries: stage === "recovered" ? tries : tries.slice(0, 2), next: stage === "unheard" || stage === "back" ? 7 : null });
+    assert.ok(card.includes(`data-stage="${stage}"`) && card.includes(`<h2 id="order-outage">${en(`shop.outage.${stage}`)}</h2>`), stage);
+    // One button at most: off when it can be switched off, back while it is off, and none when there is nothing to do but wait.
+    const buttons = [...card.matchAll(/<button type="button" class="([^"]*)">([^<]*)<\/button>/g)].map(([, kind, label]) => `${label} / ${kind}`);
+    const wanted = {
+      offer: [`${en("shop.outage.take")} / btn btn--ghost`],
+      off: [`${en("shop.outage.bring")} / btn btn--ghost`],
+      paying: [`${en("shop.outage.bring")} / btn btn--ghost`],
+      unheard: [`${en("shop.outage.bring")} / btn btn--blue`],
+      back: [],
+      recovered: [],
+    }[stage];
+    assert.deepEqual(buttons, wanted, stage);
+    // While it is off the card says that it ends by itself, and after how many refusals.
+    assert.equal(card.includes("after 3 refusals"), stage === "off" || stage === "paying" || stage === "unheard", stage);
+  }
+  // Pressed: no button to press twice, and a word on what is happening. The word is the press's own: a poll
+  // can move the card on to the next stage before the press is through.
+  for (const stage of stages) {
+    const taking = cardOf({ stage, busy: "taking" });
+    const bringing = cardOf({ stage, busy: "bringing" });
+    assert.ok(taking.includes(en("shop.outage.taking")) && !taking.includes(en("shop.outage.bringing")) && !taking.includes("<button"), stage);
+    assert.ok(bringing.includes(en("shop.outage.bringing")) && !bringing.includes(en("shop.outage.taking")) && !bringing.includes("<button"), stage);
+  }
+  assert.match(readFileSync("web/components/outage.tsx", "utf8"), /setBusy\(down \? "taking" : "bringing"\)/);
+  assert.ok(cardOf({ error: "The shop was taken offline too often in the last hour; try again later" }).includes("too often in the last hour"));
+
+  // The countdown changes every second, so it stands outside the part a screen reader is told to follow.
+  const counting = cardOf({ stage: "unheard", tries: tries.slice(0, 2), next: 7 });
+  assert.match(counting, /<p class="outage__next mono" role="timer">Next try in 7 s<\/p>/);
+  const spoken = counting.slice(counting.indexOf('aria-live="polite"'), counting.indexOf('class="outage__do"'));
+  assert.ok(spoken.includes(en("shop.outage.unheard")) && !spoken.includes("Next try"));
+  assert.ok(cardOf({ stage: "back", next: 0 }).includes(en("shop.outage.nextNow")));
+  assert.doesNotMatch(cardOf({ stage: "back" }), /role="timer"/, "with no word from the service there is no countdown");
+
+  // The tries as the server answered them, the last of them the one that shipped it.
+  const done = cardOf({ stage: "recovered", tries });
+  assert.deepEqual([...done.matchAll(/<li data-answer="(\d+)"><b class="mono">(\d+)<\/b><span>([^<]*)<\/span>(?:<small>([^<]*)<\/small>)?<\/li>/g)].map(([, kind, shown, what, later]) => [kind, shown, what, later]), [
+    ["503", "503", "turned away", undefined],
+    ["503", "503", "turned away", "6 s later"],
+    ["204", "204", "stored, file released", "20 s later"],
+  ]);
+  assert.ok(done.includes("One payment, 3 tries, one right to the file."));
+  assert.match(done, /<a class="link" href="\/recovery\/?"/);
+
+  // Every line of it in both languages, with the same values named, and none left over.
+  const source = readFileSync("web/components/outage.tsx", "utf8");
+  const used = new Set([...source.matchAll(/"(shop\.outage\.\w+)"/g)].map(([, key]) => key as string));
+  for (const stage of stages) used.add(`shop.outage.${stage}`).add(`shop.outage.${stage}.fine`);
+  for (const key of [...used, "shop.refused", "shop.step.webhookRefused", "order.hook.refused"]) {
+    const [english, indonesian] = [STRINGS.en[key] ?? "", STRINGS.id[key] ?? ""];
+    assert.ok(english !== "" && indonesian !== "" && english !== indonesian, key);
+    const names = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map(([, name]) => name).sort();
+    assert.deepEqual(names(indonesian), names(english), key);
+  }
+  assert.deepEqual(Object.keys(STRINGS.en).filter((key) => key.startsWith("shop.outage.") && !used.has(key)), []);
+});
+
+test("S04 the switch is one request about one order, sent by a press and by nothing else", async (t) => {
+  const asked: { url: string; method: string; body: unknown }[] = [];
+  const plain = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = plain;
+  });
+  let status = 200;
+  globalThis.fetch = async (input, init) => {
+    asked.push({ url: String(input), method: init?.method ?? "GET", body: JSON.parse(String(init?.body)) });
+    return new Response(JSON.stringify(status === 200 ? answer(order(), { outage: outage(true) }) : { error: "The shop has been told about this order already" }), { status, headers: { "content-type": "application/json" } });
+  };
+  const id = order().id;
+  assert.deepEqual((await switchShop(id, true)).outage, { on: true, refused: [], most: 3 });
+  await switchShop(id, false);
+  assert.deepEqual(asked, [
+    { url: `/shop-api/orders/${id}/outage`, method: "POST", body: { on: true } },
+    { url: `/shop-api/orders/${id}/outage`, method: "POST", body: { on: false } },
+  ]);
+  status = 409;
+  await assert.rejects(switchShop(id, true), /The shop has been told about this order already/);
+
+  // It starts at the card's press handler, which only its two buttons call. Opening the page, a poll or a link does not.
+  const source = readFileSync("web/components/outage.tsx", "utf8");
+  assert.equal(source.match(/\bonSwitch\(/g)?.length, 1);
+  assert.match(source, /const press = async \(down: boolean\) => \{[\s\S]*?await onSwitch\(down\)/);
+  assert.equal(source.match(/\bpress\(/g)?.length, 1);
+  assert.deepEqual(source.match(/onClick=\{[^}]*\}/g), ["onClick={() => onPress(true)}", "onClick={() => onPress(false)}"]);
+  // The page hands it on and calls it nowhere, and works no stage out for itself.
+  const page = readFileSync("web/components/shop.tsx", "utf8");
+  assert.equal(page.match(/switchShop\(/g)?.length, 1);
+  assert.doesNotMatch(page, /onSwitch\(|outageStage|\.outage\b/);
+  // The lab has no part in this: its outage is a recording's.
+  assert.doesNotMatch(readFileSync("web/components/recovery.tsx", "utf8"), /outage\.tsx|outageStage|switchShop/);
 });
 
 // --- S03: what the page keeps --------------------------------------------------------------
@@ -544,7 +736,7 @@ test("S03 every line of the two views is written in English and in Indonesian, a
   for (const [, key] of sources.matchAll(/"((?:order|views)\.[\w.-]+)"/g)) used.add(key as string);
   for (const stage of ["awaiting", "partial", "paid_pending", "fulfilled", "review", "expired", "cancelled", "reading", "unknown"]) used.add(`order.c.${stage}`).add(`order.c.${stage}.fine`);
   for (const stage of ["awaiting", "partial", "paid_pending", "fulfilled", "recovered", "review", "expired", "cancelled", "reading", "unknown"]) used.add(`order.m.${stage}`);
-  for (const hook of ["none", "received", "retrying", "review"]) used.add(`order.hook.${hook}`);
+  for (const hook of ["none", "received", "refused", "retrying", "review"]) used.add(`order.hook.${hook}`);
 
   assert.ok(used.size >= 50, `only ${used.size} keys were found`);
   for (const key of used) {

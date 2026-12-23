@@ -531,6 +531,8 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
             state: merchant.state,
             rights: merchant.entitlements,
             received: merchant.deliveries,
+            // A published record is made from the shop's files, which keep no tries that were turned away.
+            refused: 0,
             taken: merchant.event !== null || merchant.review !== null,
             review: merchant.review,
             told: merchant.event === null ? null : { asked: BigInt(merchant.event.asked), received: BigInt(merchant.event.net) + BigInt(merchant.event.fee) },

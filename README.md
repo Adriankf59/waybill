@@ -30,7 +30,10 @@ which puts the project on one screen, or go straight to one of its ways in:
    event), held against the shop's own record of it.
 3. **[Live checkout](https://waybill.adrianfirmansyah.com/shop/?currency=XLM)**:
    one order from checkout to download on Stellar testnet in about a minute,
-   with the testnet demo wallet (no extension needed).
+   with the testnet demo wallet (no extension needed). Press **Take the shop
+   offline** before you pay and the same order goes through a real outage:
+   paid out on Stellar, 503 at the shop, and the file released once the shop
+   is back.
 
 From a clone: after `npm install`, these need no network and no key.
 
@@ -191,6 +194,24 @@ that, and each has a test:
   order before does not overwrite the one on screen, and opening or
   refreshing an order's page only reads: an order is placed by the buy
   button and by nothing else.
+
+An unpaid order's page also has a switch that **takes the shop's server
+offline for that one order**. Pay with it off, and the vault pays the shop out
+while the shop knows nothing: its server answers every webhook about the order
+with 503 and stores nothing, and the file stays locked. The page shows each try
+as the shop's server answered it, and how long until the next one, by the
+reconciler service's own word. Bring the shop back, and the next try ships the
+order, once. This is the shop's real server and a real payment; three things
+keep it from getting in anyone else's way:
+
+- It turns away three webhooks at most and then comes back by itself, whether
+  or not the buyer does. A vault's events are delivered in order, so the orders
+  behind this one wait for it: the sender's 5, 10 and 20 seconds, and a few
+  more for each look at the ledger. Left alone on testnet it took 51 seconds.
+- It covers the one order it was pressed for, and it is no way past a check: a
+  webhook is turned away for it only after its signature was found good.
+- It is kept in memory. A restart of the shop's server ends it, and the event
+  is taken on the next try.
 
 On a narrow screen the two views are shown one at a time, chosen with two
 buttons; both stay in the page. A real shop keeps its back office to itself:
@@ -374,7 +395,8 @@ Then the ways in, in this order, the first the screen's one primary action:
    one, and "completed order" is said only of a shipped order of the shop's.
 3. **Try live checkout**: the demo shop on Stellar testnet, opened on XLM
    (`/shop/?currency=XLM`, no trustline and no swap) or on USDC as anyone
-   gets it. The link only chooses the currency.
+   gets it. The link only chooses the currency. On the order's page the shop's
+   server can be taken offline before paying, for a live outage of one's own.
 
 After the three comes the **integration playground** (`/docs/#playground`).
 The landing page's first screen says the same problem, shows the same opening
@@ -689,7 +711,7 @@ which were.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 392 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 403 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run demo:recovery:testnet   # the same, around a recorded testnet payment; no network
@@ -880,7 +902,7 @@ after the payment was confirmed.
 | Integration playground | Working: `/docs/#playground` walks seven steps from an invoice to a fulfilled order, each a file in `examples/integration/` that the tests run. `npm run demo:integration` runs them against a vault made of fixtures and the service's real delivery engine, with no wallet or network, and the page replays a sanitized recording of that run. Not run against testnet |
 | Checkout key (invoicer role) and `examples/checkout-server.ts` | Working on testnet; set from the dashboard |
 | Webhooks | Working on testnet: the reconciler service POSTs a signed `invoice.paid` event to an address the vault's owner sets from the dashboard; `examples/webhook-receiver.ts` receives it |
-| Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download. The order's page shows a customer view and a merchant view of the one order |
+| Demo shop | Working on testnet, live at [waybill.adrianfirmansyah.com/shop/](https://waybill.adrianfirmansyah.com/shop/): order, payment in USDC or XLM, payout, signed webhook, download. The order's page shows a customer view and a merchant view of the one order, and can take the shop's server offline for it before it is paid |
 | Judge page | Working: `/judge/` opens on the problem and a still from the recovery lab's opening, then three ways in, in order (the recovery demo, a published order proof, live checkout in XLM or USDC) and the playground; the proof checked live, and the deployment, CI, quick-start and limits beneath. It names the release and shows, as a record, the last strict check that ended VERIFIED; it checks no signature itself |
 | Order proof | Working: `/proof/?id=…` checks one published order without a wallet, in three layers judged apart (ledger, merchant record, deployment), with Verify again, a JSON export and a print view. Ships with a shipped order of the live demo shop (invoice 1 of the release vault, 21 Dec 2026), a ledger-only proof of an invoice of an example vault, and a simulated example |
 | Recovery lab | Working: `/recovery/` replays a recording of the delivery engine and the shop's server, in the same two views: around a real testnet payment read from a recording (an outage and a duplicate notification; the outage simulated on one machine), and through seven scenarios with a fixture ledger (an outage, a normal checkout, a duplicate notification, a payment in part, for another amount, too late, and after a cancellation). A static page that calls nothing |
@@ -1074,8 +1096,8 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
 - Around the recorded testnet payment, only the payment, its settlement and
   its paid event happened on testnet. The outage, the retries, the restarts
   and the repeats were made on one machine, with a new shop: no outage of
-  the real shop was tested, and no experiment on testnet has yet joined a
-  payment, an outage and a shop's record in one run. In the replay, the
+  the real shop is in it, and no recording yet joins a payment, an outage and
+  a shop's record from one run on testnet. In the replay, the
   vault's word that the invoice is paid is its recorded events up to the
   recording's last ledger, not a fresh read. The recording names its
   transactions, which anyone can check in an explorer; it cannot show an
@@ -1083,6 +1105,13 @@ Statuses: `Open`, `Partial`, `Paid`, `Cancelled`, `Refunded`.
   a replay is made and never against the network: before replaying another
   one, make it from the RPC with `npm run record`, or hold it against the
   RPC, and note when.
+- The outage a buyer can switch on in the demo shop is its server turning that
+  order's webhooks away, on testnet and for real, and not a machine that is
+  off: the order's page and the rest of the shop go on working, and the orders
+  paid after it wait for it. Nothing keeps a record of it. The tries that were
+  turned away are counted in memory, so after a restart of the shop the order
+  still has its one right to the file and its page no longer says there was an
+  outage.
 - An order proof's merchant record is a copy made when the proof was
   published. Verify again reads the ledger again, not the shop. Who built a
   vault's code is not checked in the browser: that needs a signature check,

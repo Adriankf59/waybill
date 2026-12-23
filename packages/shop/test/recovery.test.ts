@@ -19,7 +19,7 @@ import { Deliveries, HOOK_RETRY_MS, parseWebhook, type StoredWebhook } from "../
 import { backupOf, writeFileAtomic } from "../../reconciler/src/store.ts";
 import { signatureHeader, type PaidEvent } from "../../reconciler/src/webhook.ts";
 import type { LedgerRange, RawEvent } from "../../sdk/src/index.ts";
-import { type Order, type OrderView, PRODUCTS, readInbox, readOrders } from "../src/orders.ts";
+import { type Order, type OrderView, OUTAGE_REFUSALS, PRODUCTS, readInbox, readOrders } from "../src/orders.ts";
 import type { ShopKeys } from "../src/setup.ts";
 import { startShop, type Issue } from "../src/shop.ts";
 import { SimLedger } from "../src/sim.ts";
@@ -172,6 +172,13 @@ async function rig(t: TestContext, options: { issue?: Issue; seed?: Order[]; rec
       return made.body;
     },
     view: async (id: string) => (await json<OrderView>(`/shop-api/orders/${id}`)).body,
+    /** Presses the outage switch of an order, as its page does. Anything but a boolean is sent as it is. */
+    outage: (id: string, on: unknown) =>
+      json<OrderView & { error?: string }>(`/shop-api/orders/${id}/outage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: typeof on === "string" ? on : JSON.stringify({ on }),
+      }),
     download: async (id: string) => (await fetchOnce(`${shopUrl()}/shop-api/orders/${id}/download`)).status,
     /** Posts a body straight to the shop, signed with `secret` at the clock's time unless told otherwise. */
     post: async (event: Partial<PaidEvent> | string, secret = SECRET, at = clock.now) => {
@@ -546,6 +553,206 @@ test("R15: a wrong signature, or one older than five minutes, changes nothing", 
   // A signed body that is not an event the shop acts on is acknowledged and dropped: sending it again would change nothing.
   assert.equal(await world.post('{"type":"invoice.refunded"}'), 204);
   assert.equal(readFileSync(world.ordersFile, "utf8"), before);
+});
+
+// The outage a buyer can switch on for their own order. Unlike the proxy's above it is a control of the
+// shop's: its own server refuses the event, and nothing stands in front of it.
+
+test("R16: with the server switched off for an order its paid event is turned away, three times at most, and then ships it once", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  assert.deepEqual(order.outage, { on: false, refused: [], most: OUTAGE_REFUSALS });
+  assert.equal(OUTAGE_REFUSALS, 3);
+  const before = readFileSync(world.ordersFile, "utf8");
+
+  const off = await world.outage(order.id, true);
+  assert.deepEqual([off.status, off.body.id, off.body.outage, off.body.state], [200, order.id, { on: true, refused: [], most: 3 }, "pending"]);
+  world.ledger.pay(BigInt(order.invoice), PRICE);
+
+  // The buyer never comes back to switch it on again. The service looks every three seconds.
+  const seen: [number, string, number, number, boolean][] = [];
+  for (let step = 0; step <= 14; step++) {
+    const tried = world.seen.length;
+    await world.round(step === 0);
+    if (world.seen.length > tried) {
+      const now = await world.view(order.id);
+      seen.push([world.clock.now - T0, now.state, now.entitlements, now.attempts, now.outage.on]);
+      if (now.entitlements === 0) {
+        assert.deepEqual([now.download, await world.download(order.id)], [null, 402], "nothing is released");
+        assert.equal(readFileSync(world.ordersFile, "utf8"), before, "and nothing was written");
+        assert.equal(world.disk().inbox.length, 0);
+      }
+    }
+    world.clock.now += 3000;
+  }
+  // The sender's own backoff, on its first round past each wait: 5, 10 and 20 seconds.
+  assert.deepEqual(seen, [
+    [0, "retrying", 0, 1, true],
+    [6000, "retrying", 0, 2, true],
+    [18_000, "retrying", 0, 3, false], // the third refusal ends the outage
+    [39_000, "fulfilled", 1, 4, false],
+  ]);
+  assert.deepEqual(world.seen, ["pass", "pass", "pass", "pass"], "the proxy let every request through: the refusals are the shop's");
+
+  const shipped = await world.view(order.id);
+  assert.deepEqual(shipped.outage, { on: false, refused: [0, 6000, 18_000].map((at) => new Date(T0 + at).toISOString()), most: 3 });
+  assert.deepEqual([shipped.delivery?.times, shipped.delivery?.receivedAt, await world.download(order.id)], [1, new Date(T0 + 39_000).toISOString(), 200]);
+  assert.equal(world.logs.filter((line) => /has the server switched off.*turned away \(\d of 3 at most\)/.test(line)).length, 3);
+
+  // The outage was never on disk. A new process has the order and its one right, and no trace of the tries.
+  await world.restartShop();
+  const after = await world.view(order.id);
+  assert.deepEqual([after.state, after.entitlements, after.attempts, after.outage], ["fulfilled", 1, 1, { on: false, refused: [], most: 3 }]);
+  assert.equal(readFileSync(world.ordersFile, "utf8").includes("outage"), false);
+});
+
+test("R16: brought back early, the next try ships the order, and the sender is not hurried", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  await world.outage(order.id, true);
+  world.ledger.pay(BigInt(order.invoice), PRICE);
+  await world.round(true);
+  assert.equal(world.sender.status(VAULT).nextAttemptIn, HOOK_RETRY_MS);
+
+  const back = await world.outage(order.id, false);
+  assert.deepEqual([back.status, back.body.outage.on, back.body.outage.refused.length, back.body.state, back.body.entitlements], [200, false, 1, "retrying", 0], "switching it on ships nothing by itself");
+  world.clock.now += 3000;
+  await world.round();
+  assert.deepEqual([world.seen.length, world.sender.status(VAULT).nextAttemptIn], [1, 2000], "the page says how long is left of the wait");
+  world.clock.now += 3000;
+  assert.equal(world.sender.status(VAULT).nextAttemptIn, 0, "due, and never less than nothing");
+  await world.round();
+  const shipped = await world.view(order.id);
+  assert.deepEqual([shipped.state, shipped.entitlements, shipped.attempts, world.sender.status(VAULT).nextAttemptIn], ["fulfilled", 1, 2, null]);
+});
+
+test("R16: an outage is one order's. The orders behind it wait their turn, and a second outage gets waits of its own", async (t) => {
+  const world = await rig(t);
+  const first = await world.order("icons");
+  const second = await world.order("icons");
+  const third = await world.order("icons");
+  await world.outage(first.id, true);
+  await world.outage(second.id, true);
+  for (const order of [first, second, third]) world.ledger.pay(BigInt(order.invoice), PRICE);
+
+  // A webhook for an order nobody switched off is taken while another's is refused.
+  assert.equal(await world.post(eventFor(first)), 503);
+  assert.equal(await world.post(eventFor(third)), 204);
+  assert.deepEqual([(await world.view(first.id)).state, (await world.view(second.id)).attempts, (await world.view(third.id)).state], ["retrying", 0, "fulfilled"]);
+
+  const shipped = new Map<string, number>();
+  for (let step = 0; step <= 30; step++) {
+    await world.round(step === 0);
+    for (const order of [first, second, third]) {
+      const view = await world.view(order.id);
+      if (view.attempts > (order === third ? 1 : 0) && view.entitlements === 1 && !shipped.has(order.id)) shipped.set(order.id, world.clock.now - T0);
+    }
+    world.clock.now += 3000;
+  }
+  // The first had one refusal already, so two tries of the sender were turned away: at 0 and 6 seconds.
+  // The second's three start with the try that shipped the first, and wait 5, 10 and 20 seconds again
+  // instead of carrying the first one's row on.
+  assert.deepEqual([shipped.get(first.id), shipped.get(second.id), shipped.get(third.id)], [18_000, 57_000, 57_000]);
+  for (const order of [first, second, third]) assert.deepEqual([(await world.view(order.id)).entitlements, (await world.view(order.id)).delivery?.times], [1, order === third ? 2 : 1]);
+  assert.equal(world.hook.after, world.ledger.all().at(-1)?.id, "and the sender owes nothing");
+});
+
+test("R16: the switch works on an open order only, says why when it does not, and always switches back", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  const nobody = "0".repeat(32);
+
+  assert.equal((await world.outage(nobody, true)).status, 404);
+  for (const body of ["not json", "[]", "null", '"on"', "{}", '{"on":"yes"}', '{"on":1}', '{"on":null}']) {
+    const answer = await world.outage(order.id, body);
+    assert.deepEqual([answer.status, typeof answer.body.error], [400, "string"], body);
+  }
+  assert.equal((await world.outage(order.id, `{"on":true,"x":"${"y".repeat(400)}"}`)).status, 413);
+  assert.deepEqual((await world.view(order.id)).outage, { on: false, refused: [], most: 3 }, "none of them switched anything");
+  world.clock.now += 60_000; // past the limit on presses, which is a test of its own below
+
+  // There and back, as often as one likes; pressed twice it is still one outage.
+  for (const on of [true, true, false, false, true]) assert.deepEqual([(await world.outage(order.id, on)).status, (await world.view(order.id)).outage.on], [200, on]);
+
+  // Three refusals in all, however often it is switched: between them the orders behind it would wait again each time.
+  for (let n = 1; n <= OUTAGE_REFUSALS; n++) {
+    assert.equal((await world.outage(order.id, true)).status, 200);
+    assert.equal(await world.post(eventFor(order)), 503);
+    await world.outage(order.id, false);
+  }
+  const more = await world.outage(order.id, true);
+  assert.deepEqual([more.status, (await world.view(order.id)).outage.on], [409, false]);
+  assert.match(more.body.error ?? "", /offline for this order long enough/);
+
+  // Shipped: there is nothing left to turn away. Switching back stays harmless.
+  assert.equal(await world.post(eventFor(order)), 204);
+  const late = await world.outage(order.id, true);
+  assert.deepEqual([late.status, late.body.error], [409, "The shop has been told about this order already"]);
+  assert.deepEqual([(await world.outage(order.id, false)).status, (await world.view(order.id)).state], [200, "fulfilled"]);
+  // A repeat of the event still counts as one, as for any shipped order.
+  assert.equal(await world.post(eventFor(order)), 204);
+  assert.deepEqual([(await world.view(order.id)).entitlements, (await world.view(order.id)).delivery?.times], [1, 2]);
+
+  // Held for a person: the shop has the event, so switching it off would be for show.
+  const held = await world.order();
+  await world.post(eventFor(held, { id: "1-0", amount: "1" }));
+  assert.equal((await world.outage(held.id, true)).status, 409);
+});
+
+test("R16: an outage is no way past a check, and a restart ends it", async (t) => {
+  const world = await rig(t);
+  const order = await world.order();
+  await world.outage(order.id, true);
+
+  // Forged, too old, of another vault, or about nothing of this shop's: answered as ever, and not counted.
+  assert.equal(await world.post(eventFor(order), "b".repeat(64)), 401);
+  assert.equal(await world.post(eventFor(order), SECRET, world.clock.now - 301_000), 401);
+  assert.equal(await world.post('{"type":"invoice.refunded"}'), 204);
+  assert.equal(await world.post(eventFor(order, { id: "1-0", vault: OTHER_VAULT })), 204);
+  assert.deepEqual([(await world.view(order.id)).outage, (await world.view(order.id)).attempts], [{ on: true, refused: [], most: 3 }, 0]);
+
+  // One of another amount is turned away while the server is off, and held for a person once it is back.
+  const wrong = eventFor(order, { id: "2-0", amount: "1" });
+  assert.equal(await world.post(wrong), 503);
+  assert.equal(world.disk().inbox.filter((entry) => entry.reason === "other-amount").length, 0);
+  await world.outage(order.id, false);
+  assert.equal(await world.post(wrong), 204);
+  assert.deepEqual([(await world.view(order.id)).state, (await world.view(order.id)).entitlements, (await world.view(order.id)).attempts], ["needs_review", 0, 2]);
+
+  // A server that was started again is up.
+  const other = await world.order();
+  await world.outage(other.id, true);
+  assert.equal(await world.post(eventFor(other, { id: "3-0" })), 503);
+  await world.restartShop();
+  assert.deepEqual((await world.view(other.id)).outage, { on: false, refused: [], most: 3 });
+  assert.equal(await world.post(eventFor(other, { id: "3-0" })), 204);
+  assert.equal((await world.view(other.id)).entitlements, 1);
+});
+
+test("R16: the switch is limited per client, and new outages for everyone together", async (t) => {
+  const world = await rig(t, { seed: Array.from({ length: 45 }, (_, index) => seeded(index + 1)) });
+  // One order, pressed twenty times in a minute, there and back. The twenty-first press has to wait.
+  const answers: number[] = [];
+  for (let n = 0; n < 21; n++) answers.push((await world.outage(seeded(1).id, n % 2 === 0)).status);
+  assert.deepEqual([answers.slice(0, 20).every((status) => status === 200), answers[20]], [true, 429]);
+
+  // Forty orders in an hour, the first one among them, whoever presses. Slow enough here for the limit
+  // per client: in these two minutes one more comes free, so the forty-second is the first turned down.
+  const down: number[] = [];
+  for (let index = 2; index <= 45; index++) {
+    world.clock.now += 3000;
+    const answer = await world.outage(seeded(index).id, true);
+    if (answer.status === 200) continue;
+    down.push(index);
+    assert.equal(answer.status, 429);
+    assert.match(answer.body.error ?? "", /too often in the last hour/);
+    assert.equal((await world.view(seeded(index).id)).outage.on, false);
+  }
+  assert.deepEqual(down, [42, 43, 44, 45]);
+  // An order that had its outage already is not a new one, and bringing it back is never refused for that.
+  world.clock.now += 6000;
+  assert.equal((await world.outage(seeded(1).id, true)).status, 200);
+  assert.equal((await world.outage(seeded(1).id, false)).status, 200);
 });
 
 test("a state file that is damaged stops the start instead of becoming an empty book", async (t) => {

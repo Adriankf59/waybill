@@ -394,10 +394,31 @@ export function parseOrders(text: string): Order[] {
 }
 
 /**
+ * The outage a buyer can switch on for their own order, to see what becomes
+ * of a payment while the shop is down. The server then turns away the
+ * webhooks about that order as it does one it cannot store.
+ */
+export interface Outage {
+  /** Webhooks about the order are being turned away now. */
+  on: boolean;
+  /** When one was, each time, oldest first. */
+  refused: string[];
+}
+
+/**
+ * How many webhooks an outage may turn away. A vault's events are delivered
+ * in order, so the ones behind this order's wait as long as it does: after
+ * this many the server takes the order's webhooks again by itself. With the
+ * sender's backoff that is within about a minute.
+ */
+export const OUTAGE_REFUSALS = 3;
+
+/**
  * Where an order stands, as the shop's server knows it.
  * - `pending`: no payment reported yet;
- * - `retrying`: a valid event came, but the server could not store it and
- *   answered so; the sender will bring it again;
+ * - `retrying`: a valid event came, but the server did not store it (it could
+ *   not, or it is switched off for this order) and answered so; the sender
+ *   will bring it again;
  * - `fulfilled`: paid, and the file is released;
  * - `needs_review`: an event names this order's invoice but not what was
  *   asked for; nothing is released.
@@ -414,8 +435,10 @@ export interface OrderView extends Order {
   state: OrderState;
   /** How many rights to the file this order has: none, or the one a paid order gets. Never more. */
   entitlements: 0 | 1;
-  /** How often an event about this order reached the server, repeats and failed tries included. */
+  /** How often an event about this order reached the server, repeats, failed tries and the ones an outage turned away included. */
   attempts: number;
+  /** The outage its buyer can switch on, and after how many refusals it ends by itself. */
+  outage: Outage & { most: number };
   /** Why the order waits for a person, when it does. */
   review: { reason: ReviewReason; at: string } | null;
   /**
@@ -432,6 +455,8 @@ export interface OrderExtras {
   review?: InboxEntry;
   /** Tries the server could not store, since it started. */
   failed?: number;
+  /** The outage its buyer switched on, since the server started. */
+  outage?: Outage;
 }
 
 export function orderView(order: Order, vault: string, site: string, extras: OrderExtras = {}): OrderView {
@@ -439,7 +464,8 @@ export function orderView(order: Order, vault: string, site: string, extras: Ord
   payLink.searchParams.set("vault", vault);
   payLink.searchParams.set("id", order.invoice);
   payLink.searchParams.set("d", Buffer.from(order.details).toString("base64url"));
-  const failed = extras.failed ?? 0;
+  const outage = extras.outage ?? { on: false, refused: [] };
+  const failed = (extras.failed ?? 0) + outage.refused.length;
   const review = order.fulfilledAt === null ? extras.review : undefined;
   const event = order.delivery === null ? null : readPaidEvent(order.delivery.body);
   return {
@@ -450,6 +476,7 @@ export function orderView(order: Order, vault: string, site: string, extras: Ord
     state: order.fulfilledAt !== null ? "fulfilled" : review !== undefined ? "needs_review" : failed > 0 ? "retrying" : "pending",
     entitlements: order.fulfilledAt === null ? 0 : 1,
     attempts: (order.delivery?.times ?? 0) + (review?.times ?? 0) + failed,
+    outage: { on: outage.on, refused: [...outage.refused], most: OUTAGE_REFUSALS },
     review: review === undefined ? null : { reason: review.reason, at: review.lastAt },
     paid:
       event === null

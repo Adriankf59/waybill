@@ -7,10 +7,11 @@
 // Each fact is read from where it lives. The invoice, the payment and the
 // payout come from the vault, by this browser. The order, the webhook and
 // the right to the file come from the shop's server. Nothing here decides
-// that an order is paid.
+// that an order is paid. Between the steps and the two views the buyer can
+// take the shop's server offline for this order (`outage.tsx`).
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useReducer, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 
 import { useHydrated } from "../hooks/hydrated.ts";
 import { useLanguage, useT } from "../hooks/language.tsx";
@@ -25,12 +26,14 @@ import {
   loadOrder,
   placeOrder,
   sendForgedWebhook,
+  switchShop,
   type Catalog,
   type Currency,
   type OrderView,
 } from "../lib/shop.ts";
 import { invoiceLabel, reason, shorten, when } from "../lib/ui.ts";
 import { artOf, CustomerView, MerchantView, OrderTimeline, OrderViews } from "./order-views.tsx";
+import { Outage } from "./outage.tsx";
 import { PayActions, PayDialogs, usePayFlow } from "./pay.tsx";
 import { AppHeader, CopyButton, Message, Spinner } from "./ui.tsx";
 
@@ -153,22 +156,29 @@ function Storefront({ preferred }: { preferred: Currency }) {
 
 function OrderPage({ id }: { id: string }) {
   const t = useT();
-  // What the shop said of this order. An answer that comes late for another one is dropped by `receive`.
+  // What the shop said of this order. An answer that comes late, for another one or to an earlier question, is dropped by `receive`.
   const [{ order, offline }, dispatch] = useReducer(receive, id, opened);
+  const questions = useRef(0);
 
   // A shipped order does not change any more, and one the shop does not know will not appear.
   const settled = order === null || (order !== undefined && order.fulfilledAt !== null);
   usePoll(
     async () => {
+      const asked = (questions.current += 1);
       try {
-        dispatch({ id, order: await loadOrder(id) });
+        dispatch({ id, asked, order: await loadOrder(id) });
       } catch {
-        dispatch({ id, failed: true }); // keep what was last read and try again on the next tick
+        dispatch({ id, asked, failed: true }); // keep what was last read and try again on the next tick
       }
     },
     ORDER_POLL_MS,
     !settled,
   );
+  /** Takes the shop's server offline for this order, or brings it back. The shop answers with the order; rejects with its reason. */
+  const onSwitch = async (down: boolean) => {
+    const asked = (questions.current += 1);
+    dispatch({ id, asked, order: await switchShop(id, down) });
+  };
 
   if (order === undefined || order === null) {
     return (
@@ -187,7 +197,7 @@ function OrderPage({ id }: { id: string }) {
       </main>
     );
   }
-  return <OrderBoard order={order} offline={offline} />;
+  return <OrderBoard order={order} offline={offline} onSwitch={onSwitch} />;
 }
 
 const BackLink = () => {
@@ -208,7 +218,7 @@ const TxLink = ({ hash }: { hash: string }) => (
   </a>
 );
 
-function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) {
+function OrderBoard({ order, offline, onSwitch }: { order: OrderView; offline: boolean; onSwitch: (down: boolean) => Promise<void> }) {
   const t = useT();
   const { lang } = useLanguage();
   const invoiceId = BigInt(order.invoice);
@@ -329,8 +339,10 @@ function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) 
               : order.review != null
                 ? when(lang, Date.parse(order.review.at), true)
                 : ended("webhook")
-                ? t("order.step.unsent")
-                : t("shop.step.webhookWait"),
+                  ? t("order.step.unsent")
+                  : model.shop.refused > 0
+                    ? t("shop.step.webhookRefused", { times: model.shop.refused })
+                    : t("shop.step.webhookWait"),
           shipped: shipped
             ? seconds === null
               ? ""
@@ -342,6 +354,8 @@ function OrderBoard({ order, offline }: { order: OrderView; offline: boolean }) 
                 : t("shop.step.shippedWait"),
         }}
       />
+
+      <Outage order={order} model={model} onSwitch={onSwitch} />
 
       <OrderViews
         customer={

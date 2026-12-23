@@ -68,6 +68,8 @@ export interface WebhookStatus {
   host: string | null;
   /** The last delivery did not get through; the service keeps trying. */
   failing: boolean;
+  /** Milliseconds from this answer to the next try, while one is failing. A service from before it said so leaves it out. */
+  nextAttemptIn?: number | null;
 }
 
 export const webhookStatus = (id: string) => api<WebhookStatus>(`/api/vaults/${id}/webhook`);

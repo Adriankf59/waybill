@@ -65,6 +65,8 @@ TypeScript reconciler that reports incoming payments to it. See
   not a copy of it
 - `web/components/` — `pay.tsx` (the pay page, and `usePayFlow` for any page
   that lets someone pay an invoice), `shop.tsx` (the demo shop),
+  `outage.tsx` (the switch on an order's page that takes the shop's server
+  offline for that order, and what became of it),
   `order-views.tsx` (one order's customer view and merchant view, and the
   five steps above them; the shop's order page and the lab both draw these),
   `recovery.tsx` (the recovery lab at `/recovery/`),
@@ -271,6 +273,16 @@ vault is a payment.
   the books through `commit` in `shop.ts` (copy, write, then swap); do not
   mutate them and save afterwards. An order's right to its file is its one
   `fulfilledAt`; do not add a second place that grants one.
+- The outage a buyer can switch on (`POST /shop-api/orders/<id>/outage`,
+  `turnedAway` in `shop.ts`) is one order's and stays small. A vault's events
+  are delivered in order, so whatever it turns away holds up every order paid
+  after it: never let it refuse more than `OUTAGE_REFUSALS` in all, however
+  often it is pressed, and never let it reach another order. It comes after
+  the signature check, stores nothing and is not written to disk. The page
+  takes its stage from `outageStage`, each try from the shop's answer and the
+  wait from the service's `nextAttemptIn`; do not add a count or a success
+  that comes from a timer. It is live and leaves no record, so it is no
+  evidence of an outage on testnet for the recovery lab (`deploy/OUTAGE.md`).
 - The shop's orders file stays a bare list of orders, which the version
   before it also reads. New kinds of record go in a file of their own.
 - A test of recovery reads the state back through a new server or engine,

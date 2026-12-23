@@ -6,6 +6,7 @@
  *   POST /shop-api/orders {product, currency}   opens an invoice for an order
  *   GET  /shop-api/orders/<id>           where an order stands, and the webhook it was paid by
  *   GET  /shop-api/orders/<id>/download  the file, once the order is paid for
+ *   POST /shop-api/orders/<id>/outage {on}      switches the server off for this one order, or back on
  *   POST /shop-api/webhook               where the reconciler service reports paid invoices
  *
  * It holds two secrets and nothing else: the vault's checkout key, which can
@@ -23,12 +24,19 @@
  *        to match it, or for a person to look at it). Also for a signed body
  *        that is not an `invoice.paid` event this shop acts on, which is
  *        dropped: sending it again would change nothing.
- *   503  the event is good but could not be stored. Nothing was shipped,
- *        and the sender is expected to bring it again.
+ *   503  the event is good but could not be stored, or its order's buyer has
+ *        switched the server off for it. Nothing was shipped, and the sender
+ *        is expected to bring it again.
  *
  * So a 2xx always means "on disk", never "seen". A change is made on a copy
  * of the books, the copy is written, and only then does it count: when the
  * write fails, the books in memory are as they were.
+ *
+ * The outage is there so that anyone can try one on a real payment. It is a
+ * demo's: it covers one order, it turns away a few webhooks and then ends by
+ * itself (`OUTAGE_REFUSALS`), and it is kept in memory, so a restart ends it
+ * too. It is no way past a check: a webhook is refused for it only after its
+ * signature was found good.
  *
  * An order's id is random and is the buyer's key to it. There are no
  * accounts. One process serves one state folder.
@@ -42,6 +50,7 @@ import { Keypair } from "@stellar/stellar-sdk";
 
 import { clientKey, RateLimiter } from "../../reconciler/src/guard.ts";
 import { readStored, writeFileAtomic } from "../../reconciler/src/store.ts";
+import type { PaidEvent } from "../../reconciler/src/webhook.ts";
 import { Chain, depositAddress, knownAssets, Vault } from "../../sdk/src/index.ts";
 import { goodsFile } from "./goods.ts";
 import {
@@ -52,6 +61,8 @@ import {
   type Order,
   ordersText,
   orderView,
+  type Outage,
+  OUTAGE_REFUSALS,
   productOf,
   PRODUCTS,
   readInbox,
@@ -69,6 +80,10 @@ const ORDERS_PER_HOUR = 240;
 /** Invoices are opened one at a time; past this many waiting, new orders are turned away. */
 const MAX_WAITING = 8;
 const WEBHOOKS_PER_MINUTE = 60;
+/** Presses of the outage switch per client. */
+const SWITCHES_PER_MINUTE = 20;
+/** Orders the server may be switched off for, per hour for everyone together: each can hold up the deliveries behind it. */
+const OUTAGES_PER_HOUR = 40;
 const MAX_ORDER_BYTES = 256;
 const MAX_WEBHOOK_BYTES = 4096;
 const HEADERS_TIMEOUT_MS = 10_000;
@@ -141,6 +156,19 @@ async function readBody(request: IncomingMessage, max: number): Promise<string> 
   return body;
 }
 
+/** A small JSON object from a request. `wants` is what to tell a client that sent anything else. */
+async function readFields(request: IncomingMessage, wants: string): Promise<Record<string, unknown>> {
+  const text = await readBody(request, MAX_ORDER_BYTES);
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new BadRequest("The body is not JSON");
+  }
+  if (typeof body !== "object" || body === null) throw new BadRequest(wants);
+  return body as Record<string, unknown>;
+}
+
 export async function startShop(options: ShopOptions): Promise<{ server: Server; vault: string; port: number; stop: () => Promise<void> }> {
   const log = options.log ?? console.log;
   const now = options.now ?? Date.now;
@@ -174,6 +202,8 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
   const written = { orders: ordersText(book.list()), inbox: inboxText(book.entries()) };
   /** Valid events the server could not store, by invoice, since it started. Shown as "retrying". */
   const failed = new Map<string, number>();
+  /** The outages buyers switched on, by order. In memory only: a server that was restarted is up. */
+  const outages = new Map<string, Outage>();
 
   /**
    * Changes the books: on a copy, which is written before it replaces the
@@ -214,7 +244,7 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
     })),
   };
   const viewOf = (order: Order) =>
-    orderView(order, vault.id, options.site, { review: book.reviewOf(order), failed: failed.get(order.invoice) ?? 0 });
+    orderView(order, vault.id, options.site, { review: book.reviewOf(order), failed: failed.get(order.invoice) ?? 0, outage: outages.get(order.id) });
 
   // Every invoice is a transaction from the same account, and an account
   // sends one transaction at a time. Orders that arrive together wait their turn.
@@ -270,6 +300,33 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
     return book.get(order.id) ?? order;
   }
 
+  /** Whether a good event is turned away because its order's buyer switched the server off, and if so, writes that down. */
+  function turnedAway(event: PaidEvent): boolean {
+    const order = event.vault === vault.id ? book.byInvoice(event.invoice) : undefined;
+    const outage = order === undefined ? undefined : outages.get(order.id);
+    if (order === undefined || outage === undefined || !outage.on) return false;
+    outage.refused.push(new Date(now()).toISOString());
+    // The events behind this one wait with it, so the outage ends whether or not the buyer comes back to end it.
+    if (outage.refused.length >= OUTAGE_REFUSALS) outage.on = false;
+    log(`Order ${order.id.slice(0, 8)}… has the server switched off: a webhook for invoice ${event.invoice} was turned away (${outage.refused.length} of ${OUTAGE_REFUSALS} at most). Nothing was stored; the sender will bring it again`);
+    return true;
+  }
+
+  /** Switches the server off for one order, or back on. Back on always works; off only while there is something left to turn away. */
+  function switchServer(order: Order, off: boolean) {
+    const outage = outages.get(order.id);
+    if (!off) {
+      if (outage !== undefined) outage.on = false;
+      return;
+    }
+    if (outage?.on === true) return;
+    if (order.fulfilledAt !== null || book.reviewOf(order) !== undefined) throw new BadRequest("The shop has been told about this order already", 409);
+    if (outage !== undefined && outage.refused.length >= OUTAGE_REFUSALS) throw new BadRequest("The shop has been offline for this order long enough: other orders wait behind it", 409);
+    if (outage === undefined && !outagesStarted.take("all", now())) throw new BadRequest("The shop was taken offline too often in the last hour; try again later", 429);
+    outages.set(order.id, { on: true, refused: outage?.refused ?? [] });
+    log(`Order ${order.id.slice(0, 8)}…: its buyer switched the server off for it`);
+  }
+
   /** Takes a webhook and says what to answer. See the top of this file for what each answer means. */
   function receive(signature: string | undefined, body: string): number {
     if (!signedByWaybill(signature, body, options.keys.webhookSecret, now() / 1000)) return 401;
@@ -278,6 +335,7 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
       log("A signed webhook that is not an invoice.paid event this shop acts on; acknowledged and dropped");
       return 204;
     }
+    if (turnedAway(event)) return 503;
     try {
       const taken = commit((draft) => draft.take(event, { at: new Date(now()).toISOString(), signature: signature ?? "", body }));
       failed.delete(event.invoice);
@@ -313,6 +371,8 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
   const perClient = new RateLimiter(ORDERS_PER_MINUTE, 60_000);
   const everyone = new RateLimiter(ORDERS_PER_HOUR, 3_600_000);
   const hooks = new RateLimiter(WEBHOOKS_PER_MINUTE, 60_000);
+  const switches = new RateLimiter(SWITCHES_PER_MINUTE, 60_000);
+  const outagesStarted = new RateLimiter(OUTAGES_PER_HOUR, 3_600_000);
   const trustProxy = options.trustProxy ?? process.env.WAYBILL_TRUST_PROXY === "1";
   const clientOf = (request: IncomingMessage): string => {
     const forwarded = request.headers["x-real-ip"];
@@ -331,15 +391,7 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
           response.setHeader("Retry-After", "20");
           return send(response, 429, { error: "Too many orders; wait a little and try again" });
         }
-        let body: unknown;
-        try {
-          body = JSON.parse(await readBody(request, MAX_ORDER_BYTES));
-        } catch (error) {
-          if (error instanceof BadRequest) throw error;
-          throw new BadRequest("The body is not JSON");
-        }
-        if (typeof body !== "object" || body === null) throw new BadRequest("Send product and currency");
-        const order = await createOrder(body as Record<string, unknown>);
+        const order = await createOrder(await readFields(request, "Send product and currency"));
         return send(response, 201, viewOf(order));
       }
 
@@ -350,6 +402,21 @@ export async function startShop(options: ShopOptions): Promise<{ server: Server;
         if (status === 204) return send(response, 204, {});
         if (status === 503) response.setHeader("Retry-After", "5");
         return send(response, status, { error: status === 401 ? "The signature does not check out" : "Not stored; send it again" });
+      }
+
+      const switched = /^\/shop-api\/orders\/([0-9a-f]{32})\/outage$/.exec(path);
+      if (request.method === "POST" && switched?.[1] !== undefined) {
+        if (!switches.take(clientOf(request), now())) {
+          response.setHeader("Retry-After", "20");
+          return send(response, 429, { error: "Too many requests; wait a little and try again" });
+        }
+        const { on } = await readFields(request, "Send on, true or false");
+        if (typeof on !== "boolean") throw new BadRequest("Send on, true or false");
+        // Looked up after the body was read: an order object from before may be of books that were replaced since.
+        const order = book.get(switched[1]);
+        if (order === undefined) return send(response, 404, { error: "No such order" });
+        switchServer(order, on);
+        return send(response, 200, viewOf(order));
       }
 
       const match = /^\/shop-api\/orders\/([0-9a-f]{32})(\/download)?$/.exec(path);

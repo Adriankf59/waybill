@@ -14,6 +14,14 @@ refuses a recording that claims a controlled outage on testnet
 to sit side by side, such as a normal purchase and a local replay, are not
 this experiment.
 
+Neither is the switch on the demo shop's order page, which takes the live
+shop's server offline for one order on testnet (`POST
+/shop-api/orders/<id>/outage`). It makes a real outage of a real order, and
+anyone can: but it covers that order only, ends after three refusals, restarts
+nothing, and leaves no record that a reader could check. A visitor who tries it
+has seen it for themselves. Nothing of it may be shown to another as a recorded
+run.
+
 ## What it needs, each asked for separately
 
 - Permission to send testnet transactions: deploying a test vault from the
@@ -112,4 +120,5 @@ Controlled outage · Recorded replay". Listing the test vault in
 `deployments/testnet.json`, if it is wanted, belongs to that decision, with
 values read from the ledger and the release as
 [`RELEASE.md`](RELEASE.md) describes for a deployment. Until then the stage's criterion G06
-stays pending, and nothing on the site says an outage was tested on testnet.
+stays pending, and nothing on the site shows a recorded outage as one that
+happened on testnet.

@@ -2392,7 +2392,8 @@ td.desc.is-missing {
 /* On a narrow screen a fact's value goes under its name, so hashes and ids keep the width;
    the panel's source label goes under its title rather than past the edge. */
 @media (max-width: 640px) {
-  .lab__facts .panel__head {
+  .lab__facts .panel__head,
+  .view__steps .panel__head {
     flex-wrap: wrap;
   }
   .lab__facts .facts > div {
@@ -3242,6 +3243,93 @@ td.desc.is-missing {
 .view__steps {
   margin-bottom: 32px;
 }
+/* The shop, taken offline for one order. Amber while it is, green once the order shipped all the same. */
+.outage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 20px 40px;
+  margin-bottom: 32px;
+}
+.outage h2 {
+  font-size: 17px;
+  font-weight: 500;
+}
+.outage__say p {
+  max-width: 66ch;
+  margin-top: 6px;
+  font-size: 14px;
+  color: var(--body);
+}
+.outage__do {
+  display: grid;
+  justify-items: end;
+  gap: 10px;
+}
+/* As wide with any number of digits, so the card does not move while it counts. */
+.outage__next {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.outage__tries {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.outage__tries li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+}
+.outage__tries b {
+  font-weight: 400;
+  color: var(--red);
+}
+.outage__tries li[data-answer="204"] b {
+  color: var(--green);
+}
+.outage__tries small {
+  font-size: 12px;
+  color: var(--body);
+}
+.outage__error {
+  grid-column: 1 / -1;
+}
+.outage[data-stage="off"],
+.outage[data-stage="paying"],
+.outage[data-stage="unheard"] {
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+}
+.outage[data-stage="recovered"] {
+  border-color: transparent;
+  background: var(--green-soft);
+  color: var(--green-ink);
+}
+.outage[data-stage="off"] .outage__say p,
+.outage[data-stage="paying"] .outage__say p,
+.outage[data-stage="unheard"] .outage__say p,
+.outage[data-stage="recovered"] .outage__say p,
+.outage[data-stage="recovered"] .link {
+  color: inherit;
+}
+.outage[data-stage="off"] .btn--ghost,
+.outage[data-stage="paying"] .btn--ghost,
+.outage[data-stage="off"] .btn--wait,
+.outage[data-stage="paying"] .btn--wait,
+.outage[data-stage="unheard"] .btn--wait {
+  background: var(--paper);
+  color: var(--ink);
+}
 .views__switch {
   display: none;
 }
@@ -3339,8 +3427,15 @@ td.desc.is-missing {
   .views[data-show="merchant"] .view--customer {
     display: none;
   }
-  .view__steps {
+  .view__steps,
+  .outage {
     margin-bottom: 20px;
+  }
+  .outage {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .outage__do {
+    justify-items: start;
   }
   .lab__below {
     margin-top: 20px;
