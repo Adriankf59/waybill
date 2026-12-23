@@ -2,7 +2,8 @@
 
 Waybill is a Soroban contract (`contracts/invoice_vault`, SDK 30) plus a
 TypeScript reconciler that reports incoming payments to it. See
-[README.md](README.md) for what it does.
+[README.md](README.md) for what it does, and [`docs/`](docs) for how each part
+behaves.
 
 ## Layout
 
@@ -53,6 +54,9 @@ TypeScript reconciler that reports incoming payments to it. See
 - `deploy/` — nginx config, systemd units and the server guide; the headers in
   `nginx.conf` are the ones the site was checked with. `RELEASE.md` is the
   way from a tag to a verified deployment
+- `docs/` — a page for each part: `shop.md`, `webhooks.md`, `contract.md`,
+  `integrate.md`, `verify.md`, `proofs.md`, `recovery-lab.md`,
+  `judge-page.md`, `running.md`, `status.md`, `limits.md`
 - `packages/reconciler/src/webhook.ts` — what a webhook may be sent to, its
   signature and its body; `packages/sdk/src/webhook.ts` — the request an owner
   signs to set one (shared with the web app, so no Node imports)
@@ -224,6 +228,11 @@ vault is a payment.
 
 ## Rules for changes
 
+- The README is for someone with a few minutes: what Waybill is, how to try it,
+  how it works, what is simulated, the limits that matter. What a part does in
+  detail goes into its page in `docs/`, a new limit into `docs/limits.md`, and
+  the README gets a line only when a reader has to know. A test holds it to 230
+  lines and follows every link between the pages.
 - Every contract rule has a unit test. Add one with any new rule.
 - Keep decisions pure and tested (`decide.ts`, `audit` in `verify.ts`); network
   code only fetches and submits.

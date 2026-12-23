@@ -44,7 +44,7 @@ jobs:
         run: stellar contract build
       # The code on testnet was built on a Windows machine. The same source
       # built here has other bytes, so the two hashes are reported side by
-      # side and not required to match. See "Known limits" in the README.
+      # side and not required to match. See docs/limits.md.
       - name: Report the code hash
         run: |
           built=$(sha256sum target/wasm32v1-none/release/invoice_vault.wasm | cut -d' ' -f1)

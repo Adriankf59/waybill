@@ -307,7 +307,7 @@ export function linksOf(repository: string) {
     releaseGuide: `${repo}/blob/main/deploy/RELEASE.md`,
     manifest: `${repo}/blob/main/deployments/testnet.json`,
     releases: `${repo}/releases`,
-    limits: `${repo}#known-limits`,
+    limits: `${repo}/blob/main/docs/limits.md`,
   };
 }
 

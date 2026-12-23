@@ -478,6 +478,9 @@ test("J03 every link leads somewhere that is there, the video has no button whil
   }
   // Every GitHub address is made from the repository the manifest names.
   for (const href of Object.values(links)) assert.ok(href.startsWith(`https://github.com/${DEPLOYMENT.repository}`), href);
+  // One that opens a file of the repository opens one that is there.
+  const pointed = Object.values(links).flatMap((href) => href.split("/blob/main/").slice(1));
+  assert.ok(pointed.length >= 5 && pointed.every((file) => existsSync(file)), pointed.filter((file) => !existsSync(file)).join(", "));
   // No video exists, so nothing offers one; when there is one, a button is drawn for it and for nothing else.
   assert.equal(VIDEO, null);
   assert.ok(!PAGE.includes("judge__video") && !PAGE.includes(en("judge.video")));
@@ -750,12 +753,12 @@ test("H01 the known limit about published proofs says what the way in above it s
   assert.equal(STRINGS.id["judge.limits.3"], undefined);
 });
 
-test("H03 the CI run the judge page records is the one the README names, with the counts of that run, never a local count", () => {
-  const readme = readFileSync("README.md", "utf8").replace(/\s+/g, " ");
-  // The run, its commit and its two counts, in the README's words; the local count of npm test is a separate line.
-  assert.ok(readme.includes(`actions/runs/${CI_RUN.id}`) && readme.includes(`\`${CI_RUN.commit.slice(0, 7)}\``), "README names another run");
-  assert.ok(readme.includes(`${CI_RUN.tests.node} TypeScript tests and ${CI_RUN.tests.contract} contract tests`), "README gives other counts than the run");
-  // The record is behind the page, and the README says a local count is never shown as the CI's.
-  assert.ok(readme.includes("a local count is never shown as a CI count"));
+test("H03 the CI run the judge page records is the one its document names, with the counts of that run, never a local count", () => {
+  const document = readFileSync("docs/judge-page.md", "utf8").replace(/\s+/g, " ");
+  // The run, its commit and its two counts, in the document's words; the local count of npm test is in the README.
+  assert.ok(document.includes(`actions/runs/${CI_RUN.id}`) && document.includes(`\`${CI_RUN.commit.slice(0, 7)}\``), "docs/judge-page.md names another run");
+  assert.ok(document.includes(`${CI_RUN.tests.node} TypeScript tests and ${CI_RUN.tests.contract} contract tests`), "docs/judge-page.md gives other counts than the run");
+  // The record is behind the page, and the document says a local count is never shown as the CI's.
+  assert.ok(document.includes("a local count is never shown as a CI count"));
   assert.match(CI_RUN.commit, /^[0-9a-f]{40}$/);
 });

@@ -472,7 +472,7 @@ test("a receipt older than the RPC serves is read from a recording, and says so"
   const record = await loadPaidRecord(forgetful, 1n, async () => shipped());
   assert.ok(record !== null);
   assert.equal(record.recorded, true);
-  // The settlement and the payment the README lists for invoice 1.
+  // The settlement and the payment docs/status.md lists for invoice 1.
   assert.equal(record.settleTx, "1fc55ca151dde4b47e373ab23d532d22b09d08db3fdd9d5f1f3f1435ad6385b7");
   assert.equal(record.net + record.fee, 250000000n);
   assert.deepEqual(

@@ -20,7 +20,7 @@ import { checkRecordedPayment, RecordedLedger, RecordingRefused, type CheckedPay
 import { parseTrace, RECORDED_TRACE_SCHEMA, TESTNET, TRACE_SCHEMA, type Delivery, type Scenario } from "../src/trace.ts";
 
 const VAULT = "CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5";
-/** An example vault of the README: it has an invoice 1 of its own, and a published proof of it (in XLM). */
+/** An example vault (`docs/status.md`): it has an invoice 1 of its own, and a published proof of it (in XLM). */
 const OTHER_VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
 /** Another example vault, with no published proof. */
 const THIRD_VAULT = "CAZWVZDLQV5N4TM4EATMSUY4BNBALJE7QWTN6UDSHJF35WOJ2ZKS4DQK";
