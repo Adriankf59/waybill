@@ -43,7 +43,8 @@ export interface ReconcileReport {
  * next pass over the same vault. Without it every pass reads all of the
  * vault's history after its cursor again, which takes seconds per vault once
  * the last settlement is a few days old. It is a cache of what the network
- * says and nothing more: lose it, and the next pass reads everything again.
+ * says: lose it, and the next pass reads everything again. It also says which
+ * ledgers were read, so only a pass that has it can tell that some are missing.
  */
 export interface Carry {
   /** The ledger the scan was asked to start at. */
@@ -53,12 +54,19 @@ export interface Carry {
   to: number;
   /** Every transfer into the vault after its cursor, as of ledger `to`. */
   transfers: Transfer[];
+  /** How many answers in a row since then did not join on to ledger `to`. */
+  missed?: number;
 }
 
 /** Ledgers read again at the start of a resumed scan, in case the RPC served the newest one before its events. */
 const OVERLAP = 3;
 /** More waiting transfers than this are not carried; the next pass reads them again. */
 const MAX_CARRIED = 1000;
+/** So many passes, two minutes or more, wait for ledgers the RPC leaves out. After that it has dropped them. */
+const MISSED_PASSES = 40;
+/** A question a node that is behind answered is asked this often in all: again at once, then this far apart, for longer than a ledger takes. */
+const BEHIND_TRIES = 6;
+const BEHIND_WAIT_MS = 1500;
 
 /**
  * Where a scan that must cover everything from `wanted` on has to start, and
@@ -67,7 +75,7 @@ const MAX_CARRIED = 1000;
  */
 export function resumeScan(carry: Carry | undefined, wanted: number): { from: number; known: Transfer[]; coveredFrom: number | null } {
   if (carry === undefined || carry.wanted > wanted) return { from: wanted, known: [], coveredFrom: null };
-  return { from: Math.max(wanted, carry.to + 1 - OVERLAP), known: carry.transfers, coveredFrom: carry.from };
+  return { from: Math.max(wanted, carry.from, carry.to + 1 - OVERLAP), known: carry.transfers, coveredFrom: carry.from };
 }
 
 /** `known` and `fresh` as one list: each transfer once, only those after `cursor`, in the order they happened. */
@@ -81,6 +89,28 @@ export function pendingTransfers(known: Transfer[], fresh: Transfer[], cursor: P
 
 /** Runs jobs one after another. The service passes one in, so settlements of different vaults never overlap. */
 export type InTurn = <T>(job: () => Promise<T>) => Promise<T>;
+
+/**
+ * What the vault says when `ask`ed about `transfer`. Behind one address there
+ * can be several nodes, and the refusal of one that had not got to the
+ * transfer's ledger is not the vault's: it is asked again, and then an error.
+ * Going on would settle a later transfer, and the vault's cursor would have
+ * passed this one for good.
+ */
+async function upToDate<T>(transfer: Transfer, ask: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await ask();
+    } catch (error) {
+      if (!(error instanceof ContractError) || error.ledger === undefined || error.ledger >= transfer.ledger) throw error;
+      if (tries === BEHIND_TRIES) {
+        throw new Error(`The RPC answers as of ledger ${error.ledger}, before the transfer in ledger ${transfer.ledger}`);
+      }
+      // The second answer mostly comes from another node. After that, give this one time to catch up.
+      if (tries > 1) await new Promise((resolve) => setTimeout(resolve, BEHIND_WAIT_MS));
+    }
+  }
+}
 
 /** The vault names another address as its reconciler, so nothing can be settled for it. */
 export class NotReconciler extends Error {
@@ -141,7 +171,26 @@ export async function reconcileOnce(
     [transfersTo(vault.id)],
     resumed.from,
   );
-  const scannedFrom = resumed.coveredFrom ?? startLedger;
+  // A node with a short history has no ledger to give, or only ones that begin
+  // after those the last pass read. Settle nothing then: the vault's cursor
+  // would pass ledgers nobody read. The next passes ask again from the same
+  // place, and go on without those ledgers once the RPC has clearly dropped them.
+  const kept = resumed.coveredFrom === null ? undefined : options.carry;
+  const missed = (kept?.missed ?? 0) + 1;
+  const hole = kept !== undefined && startLedger > resumed.from;
+  if (latestLedger < startLedger || (hole && missed <= MISSED_PASSES)) {
+    return {
+      scannedFrom: startLedger,
+      scannedTo: latestLedger,
+      resumeFrom: fromLedger,
+      gap: cursor !== null && startLedger > ledgerOf(cursor),
+      outcomes: [],
+      carry: kept && { ...kept, missed },
+    };
+  }
+  // Set on the caller's own carry: if this pass throws, that is the one it keeps.
+  if (kept !== undefined && !hole) kept.missed = 0;
+  const scannedFrom = hole ? startLedger : (resumed.coveredFrom ?? startLedger);
 
   const transfers = pendingTransfers(
     resumed.known,
@@ -153,16 +202,17 @@ export async function reconcileOnce(
 
   const outcomes: Outcome[] = [];
   for (const transfer of transfers) {
+    const { muxId, ledger } = transfer;
     const invoice =
-      transfer.muxId === null || transfer.muxId === 0n ? null : await vault.invoice(transfer.muxId);
+      muxId === null || muxId === 0n ? null : await upToDate(transfer, () => vault.invoice(muxId, ledger));
     const decision = decide(transfer, invoice, await vault.chain.now());
     if (decision.action === "skip") {
       outcomes.push({ transfer, kind: "skipped", reason: decision.reason });
       continue;
     }
     try {
-      const { status, receipt } = await inTurn(() =>
-        vault.settle(reconciler, transfer.position, decision.invoiceId, transfer.amount),
+      const { status, receipt } = await upToDate(transfer, () =>
+        inTurn(() => vault.settle(reconciler, transfer.position, decision.invoiceId, transfer.amount)),
       );
       outcomes.push({
         transfer,

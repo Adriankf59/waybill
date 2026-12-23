@@ -161,13 +161,19 @@ export class Vault {
     return BigInt(scValToNative(await this.chain.read(this.id, "next_invoice_id")));
   }
 
-  /** The invoice with this number, or null if there is none. */
-  async invoice(invoiceId: bigint): Promise<Invoice | null> {
+  /**
+   * The invoice with this number, or null if there is none.
+   *
+   * A node that is behind the others does not know the newest invoices. With
+   * `asOf`, there is none only if a node says so that had got to that ledger;
+   * the refusal of one that had not is thrown, and worth asking again.
+   */
+  async invoice(invoiceId: bigint, asOf = 0): Promise<Invoice | null> {
     let raw: Record<string, unknown>;
     try {
       raw = scValToNative(await this.chain.read(this.id, "get_invoice", u64(invoiceId)));
     } catch (error) {
-      if (error instanceof ContractError && error.code === INVOICE_NOT_FOUND) return null;
+      if (error instanceof ContractError && error.code === INVOICE_NOT_FOUND && (error.ledger ?? asOf) >= asOf) return null;
       throw error;
     }
     return {

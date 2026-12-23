@@ -65,7 +65,8 @@ export const MAX_RECORDED_EVENTS = 2000;
 const OVERLAP = 3;
 
 const MAX_TOPICS = 8;
-const MAX_XDR_CHARS = 16_384;
+/** More than an event can have: all those of a transaction come to at most 16,384 bytes on testnet, 21,848 of these. */
+const MAX_XDR_CHARS = 65_536;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /** `ranges` in order, with those that overlap or touch joined. */
@@ -127,7 +128,8 @@ export function emptyRecording(vault: string, networkPassphrase: string): Record
 
 /**
  * `recording` with what one read found. `range` is the ledgers that read
- * covered in full. Events already held are not added twice.
+ * covered in full. Events already held are not added twice. One that could
+ * not be read back is left out: with it the whole recording would be refused.
  *
  * A recording that would grow past `max` events is left as it is and marked
  * truncated: it never claims a range it does not hold in full.
@@ -143,7 +145,7 @@ export function addToRecording(
     const byId = new Map(held.map((event) => [event.id, event]));
     for (const event of found) {
       const recorded = recordedOf(event);
-      if (recorded !== null) byId.set(recorded.id, recorded);
+      if (recorded !== null && parseEvent(recorded) !== null) byId.set(recorded.id, recorded);
     }
     return [...byId.values()].sort(byPosition);
   };

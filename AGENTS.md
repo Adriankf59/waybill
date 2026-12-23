@@ -253,7 +253,8 @@ vault is a payment.
   Between passes the service holds the transfers it read after each vault's
   cursor in memory (`Carry` in `reconcile.ts`), so a pass reads only new
   ledgers. That is a cache of what the network says: it is never written to
-  disk, and a pass without it must give the same result.
+  disk, and a pass without it must settle the same, except that it cannot see
+  that the RPC left ledgers out (below).
 - The service passes over several vaults at once, but every settlement goes
   through one queue (`inTurn`): they are all signed by the same account.
 - A recording is for readers, never for a decision: no pass of the
@@ -274,6 +275,17 @@ vault is a payment.
   that gave the height, and leaves out every event after that: the vault's
   cursor and a webhook's checkpoint must never pass a ledger nobody read.
   Carry a scan on from its `latestLedger`, never from the RPC's height.
+  A page the RPC cut (`wasCut`: full, or ended for its size) is not the end
+  of a window. Anyone can put more events into one ledger than fit on a page:
+  read such a ledger whole (`restOfLedger`) or fail, and never leave a part out.
+- A pass takes "no such invoice" and a refused `settle` for the vault's word
+  only from a node that had got to the transfer's ledger (`upToDate`,
+  `ContractError.ledger`). One that is behind is asked again and then stops
+  the pass, or the cursor would pass a payment it never settled. Do not stop
+  at every unknown number or refusal: a stray transfer would block the vault.
+- A pass settles nothing when its answer does not join on to the ledgers read
+  last. It knows those only from its `Carry`: without one it cannot tell, so
+  keep the carry when a pass had to stop.
 - State files (`service.json`, the shop's orders and inbox, recordings) go
   through `store.ts`: written as a whole with the old file kept as `.bak`,
   and a file that does not read stops the start. Do not add a fallback to

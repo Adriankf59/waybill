@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Address, extractBaseAddress, Keypair, nativeToScVal, Networks, type rpc, xdr } from "@stellar/stellar-sdk";
+import { Account, Address, extractBaseAddress, Keypair, nativeToScVal, Networks, type rpc, xdr } from "@stellar/stellar-sdk";
 
 import {
   addToRecording,
+  Chain,
   comparePositions,
+  ContractError,
   contractErrorCode,
   covers,
   depositAddress,
@@ -25,6 +27,7 @@ import {
   recordedOf,
   recordVault,
   transfersTo,
+  Vault,
   webhookProof,
   type RawEvent,
   type RecordedEvent,
@@ -202,15 +205,15 @@ test("the signed webhook request can never be submitted", () => {
 
 // --- recordings --------------------------------------------------------------
 
-/** A transfer into the vault as the network encodes it, in `ledger`. */
-function recordedTransfer(ledger: number, amount = 250000000n, muxId = 1n): RecordedEvent {
+/** A transfer into the vault as the network encodes it, in `ledger`; `index` tells several in one ledger apart. */
+function recordedTransfer(ledger: number, amount = 250000000n, muxId = 1n, index = 0): RecordedEvent {
   const symbol = (text: string) => nativeToScVal(text, { type: "symbol" }).toXDR("base64");
   const value = xdr.ScVal.scvMap([
     new xdr.ScMapEntry({ key: nativeToScVal("amount", { type: "symbol" }), val: nativeToScVal(amount, { type: "i128" }) }),
     new xdr.ScMapEntry({ key: nativeToScVal("to_muxed_id", { type: "symbol" }), val: nativeToScVal(muxId, { type: "u64" }) }),
   ]);
   return {
-    id: `${(BigInt(ledger) << 32n).toString().padStart(19, "0")}-0000000000`,
+    id: `${(BigInt(ledger) << 32n).toString().padStart(19, "0")}-${index.toString().padStart(10, "0")}`,
     ledger,
     ledgerClosedAt: "2026-12-15T01:00:00Z",
     txHash: ledger.toString(16).padStart(64, "0"),
@@ -320,6 +323,11 @@ test("events from the RPC and from a recording make one list, and the RPC's copy
  * several nodes, so two answers in a row need not agree. `reach` is the
  * newest ledger of the node that answers each request for events, in turn;
  * from then on no node is behind. One that is gives what it has, and no error.
+ *
+ * Pages work as in stellar-rpc: a request from a cursor takes no last ledger
+ * and goes over 10,000 of them, and the answer's `cursor` is its last event's
+ * id when the page was cut, else the end of what was read. It refuses to
+ * start after the node's newest ledger, and a page of more than 10,000.
  */
 function rpcOf(health: [oldest: number, latest: number][], transfers: RecordedEvent[] = [], reach: number[] = []): rpc.Server {
   const answers = [...health];
@@ -329,10 +337,16 @@ function rpcOf(health: [oldest: number, latest: number][], transfers: RecordedEv
       const [oldestLedger, latestLedger] = (answers.length > 1 ? answers.shift() : answers[0]) as [number, number];
       return { oldestLedger, latestLedger };
     },
-    getEvents: async (ask: { filters: { contractIds?: string[] }[]; startLedger: number; endLedger: number; limit: number }) => {
-      const latestLedger = nodes.shift() ?? ask.endLedger;
+    getEvents: async (ask: { filters: { contractIds?: string[] }[]; startLedger?: number; endLedger?: number; cursor?: string; limit: number }) => {
+      const after = ask.cursor === undefined ? null : parseEventId(ask.cursor);
+      const first = after === null ? (ask.startLedger as number) : ledgerOf(after);
+      const end = ask.endLedger ?? first + 10_000;
+      const latestLedger = nodes.shift() ?? end;
+      if (first > latestLedger) throw Object.assign(new Error("startLedger must be within the ledger range"), { code: -32600 });
+      if (ask.limit > 10_000) throw Object.assign(new Error("limit must not exceed 10000"), { code: -32602 });
       const events = (ask.filters[0]?.contractIds === undefined ? transfers : [])
-        .filter((one) => one.ledger >= ask.startLedger && one.ledger < ask.endLedger && one.ledger <= latestLedger)
+        .filter((one) => one.ledger >= first && one.ledger < end && one.ledger <= latestLedger)
+        .filter((one) => after === null || comparePositions(parseEventId(one.id), after) > 0)
         .slice(0, ask.limit)
         .map((one) => ({
           ...one,
@@ -340,12 +354,41 @@ function rpcOf(health: [oldest: number, latest: number][], transfers: RecordedEv
           topic: one.topics.map((topic) => xdr.ScVal.fromXDR(topic, "base64")),
           value: xdr.ScVal.fromXDR(one.value, "base64"),
         }));
-      return { events, latestLedger };
+      const searched = `${(BigInt(Math.min(end, latestLedger + 1)) << 32n) - 1n}-4294967295`;
+      return { events, latestLedger, cursor: events.length === ask.limit ? events.at(-1)?.id : searched };
     },
   } as unknown as rpc.Server;
 }
 
+/** What the RPC says to a request that takes it too long. */
+const tooExpensive = () => Object.assign(new Error("request exceeded processing limit threshold"), { code: -32001 });
+
 const written = (recording: Recording) => parseRecording(JSON.parse(JSON.stringify(recording)));
+
+// Found on 2026-12-22 (REKAM-01): a recording kept a foreign event that was
+// larger than its own reader takes, and from then on it was refused whole.
+test("a recording can be read back, however large a foreign event in it was", () => {
+  const large = (bytes: number): RecordedEvent => {
+    const entry = (key: string, val: xdr.ScVal) => new xdr.ScMapEntry({ key: nativeToScVal(key, { type: "symbol" }), val });
+    const value = xdr.ScVal.scvMap([entry("amount", nativeToScVal(1n, { type: "i128" })), entry("junk", xdr.ScVal.scvBytes(Buffer.alloc(bytes)))]);
+    return { ...recordedTransfer(150), value: value.toXDR("base64") };
+  };
+  const held = addToRecording(emptyRecording(VAULT, Networks.TESTNET), { range: [90, 140], own: [], transfers: [rawOf(recordedTransfer(100))] }, NOON);
+  const grown = (found: RecordedEvent[]) => addToRecording(held, { range: [141, 200], own: [], transfers: found.map(rawOf) }, NOON);
+  // Ledgers only: a failure should not print the junk.
+  const back = (recording: Recording) => written(recording)?.transfers.map((one) => one.ledger);
+
+  // On testnet the events of one transaction come to at most 16,384 bytes.
+  const most = grown([large(16_000)]);
+  assert.deepEqual(most.transfers.map((one) => one.ledger), [100, 150]);
+  assert.deepEqual(back(most), [100, 150]);
+
+  // One that could not be read back is left out, and nothing else is.
+  const more = grown([large(60_000), recordedTransfer(160)]);
+  assert.deepEqual(more.transfers.map((one) => one.ledger), [100, 160]);
+  assert.deepEqual(more.ranges, [[90, 200]]);
+  assert.deepEqual(back(more), [100, 160]);
+});
 
 // Reported on 2026-12-22 (R3HV-01): an RPC that was just rebuilt holds fewer
 // ledgers than the reader stays clear of. The range added then ended before it
@@ -418,7 +461,7 @@ test("a window the RPC gave in halves ends where the second half stopped short",
   const server = rpcOf([[1, 9000]], [recordedTransfer(6500)], [7000, 7000]);
   const answer = server.getEvents.bind(server);
   server.getEvents = async (ask) => {
-    if ((ask.endLedger ?? 0) - (ask.startLedger ?? 0) > 5000) throw Object.assign(new Error("too much at once"), { code: -32001 });
+    if ((ask.endLedger ?? 0) - (ask.startLedger ?? 0) > 5000) throw tooExpensive();
     return answer(ask);
   };
   const scan = await fetchEvents(server, [transfersTo(VAULT)], 0);
@@ -441,4 +484,128 @@ test("a recording claims no ledger that an answer about its events did not reach
     const next = await recordVault(rpcOf([[1, 1112]], [paid]), Networks.TESTNET, VAULT, behind);
     assert.deepEqual([next.ranges, next.transfers], [[[90, 1112]], [paid]]);
   }
+});
+
+// Found on 2026-12-22 (BAYAR-04): anyone can put more transfers into one
+// ledger than fit on a page, also of a token they made up. The read gave up at
+// that ledger, so no pass got past it for as long as the RPC kept it.
+const crowd = (ledger: number, size: number) => Array.from({ length: size }, (_, n) => recordedTransfer(ledger, 1n, 9n, n));
+
+test("a ledger with more events than fit on a page is read whole, and the read goes on after it", async () => {
+  for (const size of [199, 200, 201, 400, 450]) {
+    const paid = [recordedTransfer(1040), ...crowd(1050, size), recordedTransfer(1051), recordedTransfer(1090)];
+    const scan = await fetchEvents(rpcOf([[1, 1100]], paid), [transfersTo(VAULT)], 1000);
+    assert.deepEqual(scan.events.map((one) => one.id), paid.map((one) => one.id), `${size} in one ledger: each once, in order`);
+    assert.equal(scan.latestLedger, 1100);
+
+    // Reading on from the last event cannot be told where to end; what lies past the range is still left out.
+    const upTo = await fetchEvents(rpcOf([[1, 1100]], paid), [transfersTo(VAULT)], 1000, 1050);
+    assert.deepEqual([upTo.events.length, upTo.events.at(-1)?.ledger, upTo.latestLedger], [size + 1, 1050, 1050]);
+  }
+});
+
+test("a crowded ledger is read whole also when the RPC refuses to read on from its last event", async () => {
+  // Seen on testnet on 2026-12-22: the RPC refuses some requests over 10,000
+  // ledgers, and one from a cursor always goes over that many.
+  const paid = [...crowd(1050, 450), recordedTransfer(9000)];
+  const refusing = (transfers: RecordedEvent[], fits = Infinity) => {
+    const server = rpcOf([[1, 20_000]], transfers);
+    const answer = server.getEvents.bind(server);
+    server.getEvents = async (ask) => {
+      if (ask.endLedger === undefined || ask.startLedger === undefined || ask.endLedger - ask.startLedger > 5000) throw tooExpensive();
+      return answer({ ...ask, limit: Math.min(ask.limit ?? fits, fits) });
+    };
+    return server;
+  };
+  const scan = await fetchEvents(refusing(paid), [transfersTo(VAULT)], 1000);
+  assert.deepEqual(scan.events.map((one) => one.id), paid.map((one) => one.id));
+  assert.equal(scan.latestLedger, 20_000);
+
+  const upTo = await fetchEvents(refusing([...crowd(1050, 450), recordedTransfer(1051)]), [transfersTo(VAULT)], 1000, 1050);
+  assert.deepEqual([upTo.events.length, upTo.events.at(-1)?.ledger], [450, 1050], "that ledger and no other");
+
+  // More than one answer holds, by count or by size: what was not read is an error, never the end.
+  await assert.rejects(fetchEvents(refusing(crowd(1050, 10_001)), [transfersTo(VAULT)], 1000), /processing limit/);
+  await assert.rejects(fetchEvents(refusing(paid, 100), [transfersTo(VAULT)], 1000), /processing limit/);
+});
+
+// The same report (KONTRAK-01, BAYAR-05): an RPC can also end a page for its
+// size, with fewer events than were asked for and its newest ledger at the tip.
+test("a page the RPC cut for its size is read on from, not taken for the end of the window", async () => {
+  const paid = [recordedTransfer(1010), ...crowd(1050, 5), recordedTransfer(1060), recordedTransfer(1090)];
+  for (const fits of [1, 2, 3, 7]) {
+    const server = rpcOf([[1, 1100]], paid);
+    const answer = server.getEvents.bind(server);
+    server.getEvents = (ask) => answer({ ...ask, limit: Math.min(ask.limit ?? fits, fits) });
+    const scan = await fetchEvents(server, [transfersTo(VAULT)], 1000);
+    assert.deepEqual(scan.events.map((one) => one.id), paid.map((one) => one.id), `${fits} on a page`);
+    assert.equal(scan.latestLedger, 1100);
+  }
+});
+
+test("a crowded ledger is read on from the RPC's own cursor, and an RPC that ignores it is an error", async () => {
+  const paid = [...crowd(1050, 450), recordedTransfer(1060)];
+  const server = rpcOf([[1, 1100]], paid);
+  const answer = server.getEvents.bind(server);
+  // An RPC whose cursors are not event ids: a full page is still a cut one.
+  server.getEvents = async (ask) => {
+    if (ask.cursor !== undefined) assert.match(ask.cursor, /^after /);
+    const page = await answer(ask.cursor === undefined ? ask : { ...ask, cursor: ask.cursor.slice("after ".length) });
+    return { ...page, cursor: `after ${page.cursor}` };
+  };
+  const scan = await fetchEvents(server, [transfersTo(VAULT)], 1000);
+  assert.deepEqual(scan.events.map((one) => one.id), paid.map((one) => one.id));
+
+  server.getEvents = (ask) => answer({ filters: ask.filters, startLedger: 1050, endLedger: 1101, limit: ask.limit ?? 200 });
+  await assert.rejects(fetchEvents(server, [transfersTo(VAULT)], 1000), /same events of ledger 1050 twice/);
+});
+
+// Reported on 2026-12-22 (R3HY-01): any contract can name the vault in a
+// `transfer` event and put data in it that the SDK refuses to decode. One such
+// event ended every read over its ledger.
+test("an event that does not decode is left out, and the read goes on", async () => {
+  const entry = (key: xdr.ScVal) => new xdr.ScMapEntry({ key, val: xdr.ScVal.scvU32(1) });
+  const twice = xdr.ScVal.scvMap([entry(nativeToScVal(1, { type: "u32" })), entry(nativeToScVal(1n, { type: "u64" }))]).toXDR("base64");
+  const foreign = recordedTransfer(1050);
+  for (const odd of [{ ...foreign, value: twice }, { ...foreign, topics: [...foreign.topics, twice] }]) {
+    const scan = await fetchEvents(rpcOf([[1, 1100]], [odd, recordedTransfer(1070)]), [transfersTo(VAULT)], 1000);
+    assert.deepEqual([scan.latestLedger, scan.events.map((one) => one.ledger)], [1100, [1070]]);
+  }
+});
+
+// Found on 2026-12-22 (CRITIC-01): a made-up token can also put a number there
+// that no mux id can be. Asking the vault for that invoice threw, in every pass.
+test("a number that does not fit a mux id names no invoice", () => {
+  const muxOf = (id: unknown) => parseTransfer(event({ data: { amount: 1n, to_muxed_id: id } }))?.muxId;
+  for (const id of [0n, 1n, MAX_INVOICE_ID]) assert.equal(muxOf(id), id);
+  for (const id of [-1n, MAX_INVOICE_ID + 1n, -(2n ** 127n), 2n ** 255n]) assert.equal(muxOf(id), null);
+});
+
+// --- what a node knew when it answered ----------------------------------------
+
+/** A chain whose every simulation is refused with contract error `code` by a node at `ledger`. */
+function refusedAt(ledger: number, code: number): Chain {
+  const key = Keypair.random().publicKey();
+  const server = {
+    getAccount: async () => new Account(key, "1"),
+    getLatestLedger: async () => ({ closeTime: "1800000000" }),
+    simulateTransaction: async () => ({ _parsed: true, id: "1", latestLedger: ledger, events: [], error: `HostError: Error(Contract, #${code})\nmore` }),
+  };
+  return Object.assign(new Chain("https://rpc.invalid"), { server });
+}
+
+test("a contract's refusal says how far the node was that gave it", async () => {
+  const chain = refusedAt(1098, 12);
+  const refused = (error: unknown) => error instanceof ContractError && error.code === 12 && error.ledger === 1098;
+  await assert.rejects(chain.read(VAULT, "cursor"), refused);
+  await assert.rejects(new Vault(chain, VAULT).settle(Keypair.random(), { toid: 1099n << 32n, event: 0 }, 1n, 100n), refused);
+});
+
+// Found on 2026-12-22 (BAYAR-02): a node that is behind does not know the
+// newest invoices, and its "not found" was taken for the network's.
+test("there is no such invoice only when a node says so that had got to the ledger asked about", async () => {
+  const vault = new Vault(refusedAt(1096, 4), VAULT);
+  assert.equal(await vault.invoice(2n), null);
+  assert.equal(await vault.invoice(2n, 1096), null);
+  await assert.rejects(vault.invoice(2n, 1097), (error) => error instanceof ContractError && error.ledger === 1096);
 });

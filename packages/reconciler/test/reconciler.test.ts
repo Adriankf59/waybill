@@ -6,18 +6,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as wait } from "node:timers";
-import { Address, Keypair, nativeToScVal, Networks } from "@stellar/stellar-sdk";
+import { Address, Keypair, nativeToScVal, Networks, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 import type { Invoice, Position, RawEvent, Settlement, Transfer } from "../../sdk/src/index.ts";
 import { decide } from "../src/decide.ts";
 import { clientKey, Nonces, RateLimiter } from "../src/guard.ts";
-import { pendingTransfers, reconcileOnce, resumeScan, type Carry } from "../src/reconcile.ts";
+import { pendingTransfers, reconcileOnce, resumeScan, type Carry, type InTurn, type Outcome } from "../src/reconcile.ts";
 import { formatUnits, recordedOnly, verifyLines } from "../src/report.ts";
 import { errorText } from "../src/errors.ts";
 import { loadRecordings, maxVaults, parseState, servedText, startService } from "../src/service.ts";
 import { isPublicAddress, paidEvent, post, signatureHeader, webhookUrlProblem } from "../src/webhook.ts";
 import { audit, reachesBack, verify, type AuditInput, type VerifyReport } from "../src/verify.ts";
-import { addToRecording, emptyRecording, parseRecording, type Chain, type Recording, type Vault } from "../../sdk/src/index.ts";
+import {
+  addToRecording,
+  comparePositions,
+  ContractError,
+  emptyRecording,
+  ledgerOf,
+  parseEventId,
+  parseRecording,
+  Vault,
+  type Chain,
+  type Recording,
+} from "../../sdk/src/index.ts";
 
 const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
 const XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -433,6 +444,10 @@ test("a carry that starts after the ledger wanted is not used: it may have misse
   assert.deepEqual(resumeScan(carry({ wanted: 200, from: 200 }), 100), { from: 100, known: [], coveredFrom: null });
 });
 
+test("a pass does not ask again for ledgers before the first one that could be read", () => {
+  assert.equal(resumeScan(carry({ wanted: 100, from: 500, to: 500 }), 100).from, 500);
+});
+
 test("a scan the RPC cut short stays the best there is for the same cursor", () => {
   // Asked for ledger 100, the RPC had nothing before 400. The next pass need not ask for 100 again.
   const resumed = resumeScan(carry({ wanted: 100, from: 400, to: 500 }), 100);
@@ -504,6 +519,296 @@ test("a payment past the ledger where the RPC's answer stopped is settled by the
   node.height = node.reach = 1106;
   await reconcileOnce(vault, key, 0, { carry: first.carry });
   assert.deepEqual(settled, [1n, 2n]);
+});
+
+/**
+ * A vault on a network whose RPC address has several nodes behind it, run
+ * through the real `Vault` and `reconcileOnce`. Every invoice asks for 100 and
+ * every payment is 100. `opened` says in which ledger each invoice was opened.
+ *
+ * `behind` holds, for a kind of call, the newest ledger of the node that
+ * answers it, one entry per call; once they are used up the node is at `tip`.
+ * A node answers as the contract would with only what that node has seen.
+ */
+function severalNodes(
+  opened: Record<string, number>,
+  payments: { ledger: number; muxId: bigint; token?: string; index?: number; value?: xdr.ScVal }[],
+  { futureCursor = true, start = at(1000) as Position | null } = {},
+) {
+  const key = Keypair.random();
+  const payer = new Address(transfer().from).toScVal();
+  const transfers = payments.map(({ ledger, muxId, token = XLM, index = 0, value }) => ({
+    id: `${BigInt(ledger) << 32n}-${index}`,
+    ledger,
+    ledgerClosedAt: "2026-12-22T00:00:00Z",
+    txHash: "ab".repeat(32),
+    contractId: { contractId: () => token },
+    topic: [nativeToScVal("transfer", { type: "symbol" }), payer, new Address(VAULT).toScVal()],
+    value: value ?? nativeToScVal({ amount: 100n, to_muxed_id: muxId }, { type: { amount: ["symbol", "i128"], to_muxed_id: ["symbol", "u64"] } }),
+  }));
+
+  const created = Object.entries(opened).map(([id, ledger]) => ({
+    ...{ id: `${BigInt(ledger) << 32n}-0`, ledger, ledgerClosedAt: "2026-12-22T00:00:00Z", txHash: "ab".repeat(32) },
+    contractId: { contractId: () => VAULT },
+    topic: [nativeToScVal("invoice_created", { type: "symbol" }), nativeToScVal(BigInt(id), { type: "u64" })],
+    value: nativeToScVal(null),
+  }));
+
+  const net = {
+    tip: 1100,
+    withdrawn: 0n,
+    /** While true, no transaction can be sent. */
+    down: false,
+    behind: { get_invoice: [] as number[], settle: [] as number[] },
+    /** Oldest and newest ledger of the node that gives the height, one entry per question. */
+    health: [] as [oldest: number, latest: number][],
+    settled: [] as bigint[],
+  };
+  let cursor = start;
+  const refuse = (code: number, ledger: number) => new ContractError(code, "refused", ledger);
+  const paid = (id: bigint) => net.settled.includes(id);
+
+  const chain = {
+    now: async () => NOW,
+    server: {
+      getHealth: async () => {
+        const [oldestLedger, latestLedger] = net.health.shift() ?? [1, net.tip];
+        return { oldestLedger, latestLedger };
+      },
+      getEvents: async (ask: { filters: { contractIds?: string[] }[]; startLedger?: number; endLedger?: number; cursor?: string; limit: number }) => {
+        const after = ask.cursor === undefined ? null : parseEventId(ask.cursor);
+        const events = (ask.filters[0]?.contractIds === undefined ? transfers : created)
+          .filter((one) => one.ledger <= net.tip && one.ledger < (ask.endLedger ?? Infinity))
+          .filter((one) => (after === null ? one.ledger >= (ask.startLedger ?? 0) : comparePositions(parseEventId(one.id), after) > 0))
+          .slice(0, ask.limit);
+        return { events, latestLedger: net.tip, cursor: events.length === ask.limit ? events.at(-1)?.id : "end" };
+      },
+    },
+    read: async (_id: string, method: string, ...args: xdr.ScVal[]) => {
+      if (method === "config") return nativeToScVal({ reconciler: key.publicKey() });
+      if (method === "cursor") {
+        return cursor === null
+          ? nativeToScVal(null)
+          : nativeToScVal(cursor, { type: { event: ["symbol", "u32"], toid: ["symbol", "u64"] } });
+      }
+      if (method === "next_invoice_id") return nativeToScVal(BigInt(created.length + 1), { type: "u64" });
+      assert.equal(method, "get_invoice");
+      const node = net.behind.get_invoice.shift() ?? net.tip;
+      const id = scValToNative(args[0] as xdr.ScVal) as bigint;
+      if ((opened[id.toString()] ?? Infinity) > node) throw refuse(4, node);
+      return nativeToScVal({
+        ...{ asset: XLM, amount: 100n, received: 0n, refunded: 0n, paid_out: 0n, expires_at: 0n },
+        ...{ meta_hash: Buffer.alloc(32, 7), status: [paid(id) ? "Paid" : "Open"] },
+      });
+    },
+    // The checks of `settle` in the contract, in its order.
+    invoke: async (_key: Keypair, _id: string, _method: string, ...args: xdr.ScVal[]) => {
+      const node = net.behind.settle.shift() ?? net.tip;
+      const [reported, id, amount] = args.map((arg) => scValToNative(arg)) as [Position, bigint, bigint];
+      if (cursor !== null && comparePositions(reported, cursor) <= 0) throw refuse(7, node);
+      if (futureCursor && ledgerOf(reported) > node) throw refuse(12, node);
+      if ((opened[id.toString()] ?? Infinity) > node) throw refuse(4, node);
+      if (paid(id)) throw refuse(5, node);
+      // What was paid for an invoice left the vault when it was settled.
+      const came = payments.filter((one) => one.ledger <= node && (one.token ?? XLM) === XLM).length;
+      if (amount > BigInt(came - net.settled.length) * 100n - net.withdrawn) throw refuse(8, node);
+      if (net.down) throw new Error("Transaction was not accepted");
+      cursor = reported;
+      net.settled.push(id);
+      return { hash: "cd".repeat(32), ledger: net.tip, returnValue: nativeToScVal(["Paid"]) };
+    },
+  };
+
+  const vault = new Vault(chain as unknown as Chain, VAULT);
+  let kept: Carry | undefined;
+  let from = 0;
+  return {
+    net,
+    /** One pass, which hands on to the next what the service does. */
+    pass: async () => {
+      const report = await reconcileOnce(vault, key, from, { carry: kept, inTurn });
+      kept = report.carry;
+      from = report.resumeFrom;
+      return report;
+    },
+  };
+}
+
+/** The one queue all vaults' settlements go through. */
+const queue = { busy: false };
+const inTurn: InTurn = async (job) => {
+  queue.busy = true;
+  try {
+    return await job();
+  } finally {
+    queue.busy = false;
+  }
+};
+
+/** Waits end at once. Returns their lengths, as they come. */
+function noWaiting(t: TestContext): number[] {
+  const waits: number[] = [];
+  t.mock.method(globalThis, "setTimeout", ((run: () => void, ms: number) => {
+    assert.equal(queue.busy, false, "other vaults can settle in the meantime");
+    waits.push(ms);
+    return setImmediate(run);
+  }) as unknown as typeof setTimeout);
+  return waits;
+}
+
+const said = (report: { outcomes: Outcome[] }) =>
+  report.outcomes.map((one) => `${one.transfer.muxId}: ${one.kind === "settled" ? "settled" : one.reason}`);
+
+// Found on 2026-12-22 (BAYAR-01): `settle` is simulated first, and a node that
+// had not got to the payment's ledger refused it. That was taken for the
+// vault's last word, and the next payment moved the cursor past it for good.
+test("a refusal from a node that is behind the payment is asked again, and nothing later is settled before it", async (t) => {
+  const waits = noWaiting(t);
+  // Vaults deployed before FutureCursor say something else: to that node the
+  // money is not there, or the invoice is not.
+  for (const futureCursor of [true, false]) {
+    for (const [opened, first, second, node] of [[1000, 1099, 1100, 1098], [1000, 1100, 1100, 1099], [1097, 1099, 1100, 1096]] as const) {
+      const network = () => severalNodes({ 1: opened, 2: 1000 }, [{ ledger: first, muxId: 1n }, { ledger: second, muxId: 2n, index: 1 }], { futureCursor });
+      const once = network();
+      once.net.behind.settle = [node];
+      assert.deepEqual(said(await once.pass()), ["1: settled", "2: settled"]);
+      assert.deepEqual(waits.splice(0), [], "another node is asked at once");
+
+      // Every node it reaches is behind, for longer than it asks.
+      const long = network();
+      long.net.behind.settle = Array.from({ length: 6 }, () => node);
+      await assert.rejects(long.pass(), new RegExp(`${node}.*${first}`));
+      assert.deepEqual(waits.splice(0), [1500, 1500, 1500, 1500]);
+      assert.deepEqual(long.net.settled, [], "nothing after it was settled either");
+      await long.pass();
+      assert.deepEqual(long.net.settled, [1n, 2n]);
+    }
+  }
+});
+
+test("a node that has the payment's ledger is believed, whether it settles or refuses", async (t) => {
+  const waits = noWaiting(t);
+  const payments = [{ ledger: 1099, muxId: 1n }, { ledger: 1100, muxId: 2n }];
+  const one = severalNodes({ 1: 1000, 2: 1000 }, payments);
+  one.net.behind.settle = [1099];
+  assert.deepEqual(said(await one.pass()), ["1: settled", "2: settled"]);
+
+  // The owner took the money out. The refusal is final, and holds nothing up.
+  const two = severalNodes({ 1: 1000, 2: 1000 }, [...payments, { ledger: 1100, muxId: 2n, index: 1 }]);
+  two.net.withdrawn = 300n;
+  two.net.behind.settle = [1099];
+  assert.deepEqual(said(await two.pass()), Array.from(["1", "2", "2"], (id) => `${id}: refused by vault: ExceedsUnallocated`));
+  assert.deepEqual(waits, []);
+});
+
+// Found on 2026-12-22 (BAYAR-02): the same, one step earlier. The node asked
+// for the invoice had not seen it opened, so the payment named no invoice.
+test("an invoice that a node behind the payment does not know is asked for again, and nothing later is settled before it", async (t) => {
+  noWaiting(t);
+  const { net, pass } = severalNodes({ 1: 1000, 2: 1097 }, [{ ledger: 1099, muxId: 2n }, { ledger: 1100, muxId: 1n }]);
+  net.behind.get_invoice = Array.from({ length: 7 }, () => 1096);
+  await assert.rejects(pass(), /1096.*1099/);
+  assert.deepEqual(net.settled, []);
+  // One more such answer is left for this pass.
+  assert.deepEqual(said(await pass()), ["2: settled", "1: settled"]);
+});
+
+test("a payment to a number no invoice has does not hold up the ones after it", async (t) => {
+  const waits = noWaiting(t);
+  const { net, pass } = severalNodes({ 1: 1000 }, [{ ledger: 1099, muxId: 77n }, { ledger: 1100, muxId: 1n }]);
+  net.behind.get_invoice = [1099]; // behind the newest ledger, but it has the payment's own
+  assert.deepEqual(said(await pass()), ["77: unknown invoice", "1: settled"]);
+  assert.deepEqual(waits, []);
+});
+
+// Found on 2026-12-22 (BAYAR-04): 201 transfers in one ledger, of any token,
+// made every pass fail for as long as the RPC kept that ledger.
+test("a ledger crowded with transfers of a made-up token does not keep later payments from being settled", async () => {
+  const flood = Array.from({ length: 201 }, (_, index) => ({ ledger: 1090, muxId: 1n, token: OTHER_TOKEN, index }));
+  const { net, pass } = severalNodes({ 1: 1000 }, [...flood, { ledger: 1099, muxId: 1n }]);
+  const report = await pass();
+  assert.deepEqual([report.outcomes.length, net.settled], [202, [1n]]);
+});
+
+// Found on 2026-12-22 (CRITIC-01, R3HY-01): one event did the same, when what
+// a made-up token put into it was no mux id, or did not decode at all.
+test("one event with nonsense in it does not keep later payments from being settled", async () => {
+  const numbered = (type: "i128" | "u128", muxId: bigint) =>
+    nativeToScVal({ amount: 1n, to_muxed_id: muxId }, { type: { amount: ["symbol", "i128"], to_muxed_id: ["symbol", type] } });
+  const twice = xdr.ScVal.scvMap(
+    [nativeToScVal(1, { type: "u32" }), nativeToScVal(1n, { type: "u64" })].map((key) => new xdr.ScMapEntry({ key, val: key })),
+  );
+  for (const [value, seen] of [
+    [numbered("i128", -1n), ["null: no invoice number"]],
+    [numbered("u128", 2n ** 64n), ["null: no invoice number"]],
+    [twice, []],
+  ] as [xdr.ScVal, string[]][]) {
+    const { pass } = severalNodes({ 1: 1000 }, [{ ledger: 1090, muxId: 0n, token: OTHER_TOKEN, value }, { ledger: 1099, muxId: 1n }]);
+    assert.deepEqual(said(await pass()), [...seen, "1: settled"]);
+  }
+});
+
+// Found on 2026-12-22 (BAYAR-03): a node that was just rebuilt holds only the
+// newest ledgers. What was carried on from it claimed the ones it never had.
+test("ledgers that a node with a short history left out are read by a later pass, before anything after them is settled", async () => {
+  // A first pass from a node with too few ledgers to read any, for a vault with a cursor and one without.
+  for (const start of [at(1000), null]) {
+    const first = severalNodes({ 1: 1000, 2: 1000 }, [{ ledger: 1050, muxId: 1n }, { ledger: 1110, muxId: 2n }], { start });
+    first.net.health = [[1095, 1100], [1095, 1100]];
+    assert.deepEqual(said(await first.pass()), []);
+    first.net.health = [];
+    first.net.tip = 1112;
+    assert.deepEqual(said(await first.pass()), ["1: settled", "2: settled"]);
+  }
+
+  // Later passes, two in a row: from a node that has nothing to read yet, and
+  // from nodes that begin after the last pass ended, by one ledger or by many.
+  for (const [short, missing] of [[[1115, 1122], 1120], [[1092, 1160], 1101], [[1140, 1160], 1120]] as [[number, number], number][]) {
+    const later = severalNodes({ 1: 1000, 2: 1000 }, [{ ledger: missing, muxId: 1n }, { ledger: 1155, muxId: 2n }]);
+    await later.pass();
+    later.net.tip = 1160;
+    later.net.health = [short, short];
+    for (let n = 0; n < 2; n++) assert.deepEqual(said(await later.pass()), [], `from a node that holds ${short.join("-")}`);
+    assert.deepEqual(said(await later.pass()), ["1: settled", "2: settled"]);
+  }
+});
+
+test("a node with a short history is not believed for answering often, while others still join on", async () => {
+  const { net, pass } = severalNodes({ 1: 1000, 2: 1000 }, [{ ledger: 1120, muxId: 1n }, { ledger: 1155, muxId: 2n }]);
+  await pass();
+  net.tip = 1160;
+  // Nothing can be sent for a while, so the passes that read everything fail.
+  net.down = true;
+  for (let n = 0; n < 45; n++) {
+    net.health = [[1140, 1160]];
+    assert.deepEqual(said(await pass()), []);
+    await assert.rejects(pass(), /not accepted/);
+  }
+  net.down = false;
+  net.health = [[1140, 1160]];
+  assert.deepEqual(said(await pass()), []);
+  assert.deepEqual(said(await pass()), ["1: settled", "2: settled"]);
+});
+
+test("a vault first read from a node with one ledger to give is not held up after it", async () => {
+  const { net, pass } = severalNodes({ 1: 1000 }, [{ ledger: 1101, muxId: 1n }]);
+  net.health = [[1090, 1100], [1090, 1101]];
+  assert.deepEqual(said(await pass()), []);
+  net.tip = 1101;
+  assert.deepEqual(said(await pass()), ["1: settled"]);
+});
+
+test("ledgers the RPC has really dropped hold a vault up for a while, not for good, and what was read before them is kept", async () => {
+  // The first payment cannot be settled while its money is gone, so it waits; by now only the carry knows it.
+  const { net, pass } = severalNodes({ 1: 1000, 2: 1000 }, [{ ledger: 1050, muxId: 1n }, { ledger: 200_000, muxId: 2n }]);
+  net.withdrawn = 100n;
+  assert.deepEqual(said(await pass()), ["1: refused by vault: ExceedsUnallocated"]);
+  net.withdrawn = 0n;
+  net.tip = 200_010;
+  net.health = Array.from({ length: 41 }, () => [79_050, 200_010]);
+  for (let n = 0; n < 40; n++) assert.deepEqual(said(await pass()), []);
+  const report = await pass();
+  assert.deepEqual([said(report), report.gap, report.scannedFrom], [["1: settled", "2: settled"], true, 79_060]);
 });
 
 // The same fault seen by "Run verify": the vault's events were read to 1100, the

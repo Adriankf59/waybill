@@ -1,5 +1,7 @@
 import { Address, nativeToScVal, rpc, scValToNative } from "@stellar/stellar-sdk";
 
+import { MAX_INVOICE_ID } from "./address.ts";
+
 /**
  * Where an event sits on the network. RPC event ids have the form
  * `<toid>-<index>`; the total order id packs ledger sequence, transaction
@@ -81,8 +83,10 @@ export function parseTransfer(raw: RawEvent): Transfer | null {
   if (typeof raw.data === "object" && raw.data !== null) {
     const data = raw.data as Record<string, unknown>;
     amount = data.amount;
-    // Accounts can also be muxed by text or hash memo; only numbers name invoices.
-    if (typeof data.to_muxed_id === "bigint") muxId = data.to_muxed_id;
+    // Accounts can also be muxed by text or hash memo; only numbers name
+    // invoices. A made-up token can put any number there, also one no mux id can be.
+    const id = data.to_muxed_id;
+    if (typeof id === "bigint" && id >= 0n && id <= MAX_INVOICE_ID) muxId = id;
   }
   if (typeof amount !== "bigint") return null;
 
@@ -144,6 +148,8 @@ export function firstInvoiceLedger(ownEvents: RawEvent[]): number | null {
 }
 
 const PAGE_SIZE = 200;
+/** Most events the RPC puts in one answer. */
+const MAX_PAGE_SIZE = 10_000;
 /** Most ledgers the RPC scans in one request. */
 const MAX_WINDOW = 10_000;
 const MIN_WINDOW = 250;
@@ -219,6 +225,31 @@ async function scanWindow(
 ): Promise<{ events: RawEvent[]; stoppedAt: number | null }> {
   const seen = new Set<string>();
   const events: RawEvent[] = [];
+  const keep = (found: rpc.Api.EventResponse[]) => {
+    for (const event of found) {
+      if (seen.has(event.id)) continue;
+      seen.add(event.id);
+      // Any contract can emit an event that names the vault, with data that
+      // does not decode. It is no payment, and must not end the read.
+      let topics: unknown[], data: unknown;
+      try {
+        topics = event.topic.map((topic) => scValToNative(topic));
+        data = scValToNative(event.value);
+      } catch {
+        continue;
+      }
+      events.push({
+        id: event.id,
+        ledger: event.ledger,
+        ledgerClosedAt: event.ledgerClosedAt,
+        txHash: event.txHash,
+        contractId: event.contractId?.contractId() ?? "",
+        topics,
+        data,
+        xdr: { topics: event.topic.map((topic) => topic.toXDR("base64")), value: event.value.toXDR("base64") },
+      });
+    }
+  };
   let start = first;
   let size = MAX_WINDOW;
   while (start <= last) {
@@ -228,42 +259,75 @@ async function scanWindow(
     try {
       page = await server.getEvents({ filters, startLedger: start, endLedger: end, limit: PAGE_SIZE });
     } catch (error) {
-      const code = (error as { code?: number } | null)?.code;
-      if (code !== PROCESSING_LIMIT || size <= MIN_WINDOW) throw error;
+      if (!isTooExpensive(error) || size <= MIN_WINDOW) throw error;
       size = Math.max(MIN_WINDOW, Math.floor(size / 2));
       continue;
     }
 
-    for (const event of page.events) {
-      if (seen.has(event.id)) continue;
-      seen.add(event.id);
-      events.push({
-        id: event.id,
-        ledger: event.ledger,
-        ledgerClosedAt: event.ledgerClosedAt,
-        txHash: event.txHash,
-        contractId: event.contractId?.contractId() ?? "",
-        topics: event.topic.map((topic) => scValToNative(topic)),
-        data: scValToNative(event.value),
-        xdr: { topics: event.topic.map((topic) => topic.toXDR("base64")), value: event.value.toXDR("base64") },
-      });
-    }
-
+    keep(page.events);
     const newest = page.events.at(-1);
-    if (page.events.length < PAGE_SIZE || newest === undefined) {
+    if (newest === undefined || !wasCut(page, PAGE_SIZE)) {
       if (page.latestLedger < end - 1) return { events, stoppedAt: page.latestLedger };
       start = end;
       size = Math.min(MAX_WINDOW, size * 2);
     } else if (newest.ledger > start) {
-      // A full page: the window was cut short. Read on from the last ledger
-      // seen, which may have more events than fitted on the page.
+      // The window was cut short. Read on from the last ledger seen, which
+      // may have more events than fitted on the page.
       start = newest.ledger;
     } else {
-      throw new Error(`More than ${PAGE_SIZE} matching events in ledger ${start}`);
+      // This ledger alone has more events than fit on a page. Anyone can make
+      // one: the events of any token count.
+      keep(await restOfLedger(server, filters, start, page.cursor));
+      start += 1;
     }
   }
   return { events, stoppedAt: null };
 }
+
+/**
+ * The events of `ledger` after `cursor`, for a ledger that has more of them
+ * than fit on a page. Throws when it cannot get them all.
+ */
+async function restOfLedger(
+  server: rpc.Server,
+  filters: rpc.Api.EventFilter[],
+  ledger: number,
+  cursor: string,
+): Promise<rpc.Api.EventResponse[]> {
+  const rest: rpc.Api.EventResponse[] = [];
+  for (let next = cursor; ; ) {
+    let page: rpc.Api.GetEventsResponse;
+    try {
+      page = await server.getEvents({ filters, cursor: next, limit: PAGE_SIZE });
+    } catch (error) {
+      // A request from a cursor cannot be told where to end: after the last
+      // event of this ledger it searches thousands of later ones, which can
+      // take the RPC too long. Ask for this ledger alone then, in one answer.
+      if (!isTooExpensive(error)) throw error;
+      const whole = await server.getEvents({ filters, startLedger: ledger, endLedger: ledger + 1, limit: MAX_PAGE_SIZE });
+      if (wasCut(whole, MAX_PAGE_SIZE)) throw error;
+      return whole.events;
+    }
+    // What lies in later ledgers is left to the window that reads them.
+    rest.push(...page.events.filter((event) => event.ledger === ledger));
+    if (!wasCut(page, PAGE_SIZE) || page.events.at(-1)?.ledger !== ledger) return rest;
+    // Asking for the same page for ever would hang whoever is reading.
+    if (page.cursor === next) throw new Error(`The RPC gave the same events of ledger ${ledger} twice`);
+    next = page.cursor;
+  }
+}
+
+/**
+ * Whether the RPC ended an answer before the end of the ledgers it was asked
+ * for, because it held `limit` events or had grown too large. The answer's
+ * cursor is its last event then, and otherwise the end of what was searched.
+ */
+function wasCut(page: rpc.Api.GetEventsResponse, limit: number): boolean {
+  const newest = page.events.at(-1);
+  return newest !== undefined && (page.events.length >= limit || page.cursor === newest.id);
+}
+
+const isTooExpensive = (error: unknown) => (error as { code?: number } | null)?.code === PROCESSING_LIMIT;
 
 /** Matches token `transfer` events whose destination is `vaultId`, from any token. */
 export function transfersTo(vaultId: string): rpc.Api.EventFilter {

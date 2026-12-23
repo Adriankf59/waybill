@@ -70,6 +70,11 @@ export class ContractError extends Error {
   constructor(
     readonly code: number,
     detail: string,
+    /**
+     * Newest ledger of the node that gave the answer. Behind one address
+     * there can be several, and one that is behind refuses by what it knows.
+     */
+    readonly ledger?: number,
   ) {
     super(`Contract error #${code}: ${detail}`);
     this.name = "ContractError";
@@ -89,11 +94,11 @@ export function contractErrorCode(message: string): number | null {
   return match?.[1] === undefined ? null : Number(match[1]);
 }
 
-function asError(message: string): Error {
+function asError({ error: message, latestLedger }: rpc.Api.SimulateTransactionErrorResponse): Error {
   const code = contractErrorCode(message);
   // Host errors carry a long diagnostic dump; the first line says what failed.
   const firstLine = message.split("\n")[0] ?? message;
-  return code === null ? new Error(firstLine) : new ContractError(code, firstLine);
+  return code === null ? new Error(firstLine) : new ContractError(code, firstLine, latestLedger);
 }
 
 /** The network's own word for a refusal, such as `txInsufficientBalance`, and the whole answer after it. */
@@ -153,7 +158,7 @@ export class Chain {
       .build();
 
     const sim = await this.server.simulateTransaction(tx);
-    if (rpc.Api.isSimulationError(sim)) throw asError(sim.error);
+    if (rpc.Api.isSimulationError(sim)) throw asError(sim);
     if (sim.result === undefined) throw new Error(`${method} returned nothing`);
     return sim.result.retval;
   }
@@ -181,7 +186,7 @@ export class Chain {
     const signer = asSigner(source);
     const tx = await this.build(signer, [operation], entries);
     const sim = await this.server.simulateTransaction(tx);
-    if (rpc.Api.isSimulationError(sim)) throw asError(sim.error);
+    if (rpc.Api.isSimulationError(sim)) throw asError(sim);
     const fee = BigInt(tx.fee) + BigInt(sim.minResourceFee);
     if (fee <= MAX_PLAIN_FEE) {
       return this.send(await signer.signTransaction(rpc.assembleTransaction(tx, sim).build(), this.networkPassphrase));
@@ -198,7 +203,7 @@ export class Chain {
   async price(source: string, operation: xdr.Operation, entries: xdr.LedgerKey[] = []): Promise<bigint> {
     const tx = this.draft(new Account(source, "0"), 0, [operation], entries);
     const sim = await this.server.simulateTransaction(tx);
-    if (rpc.Api.isSimulationError(sim)) throw asError(sim.error);
+    if (rpc.Api.isSimulationError(sim)) throw asError(sim);
     return BigInt(tx.fee) + BigInt(sim.minResourceFee);
   }
 
