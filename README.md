@@ -70,7 +70,7 @@ sequenceDiagram
     Note over V: covered, so the merchant is paid out in this call
     W->>S: invoice.paid, signed
     S--xW: 503, the server is down
-    Note over V,W: nothing was queued, the paid event is read from the ledger again
+    Note over V,W: nothing was queued:<br/>the paid event is read<br/>from the ledger again
     W->>S: the same invoice.paid
     S-->>W: 204, on disk, and the order ships once
 ```
