@@ -232,6 +232,9 @@ vault is a payment.
   The two exceptions are written beside that checkpoint, in the same save
   that moves it: a paid event that could not be read (`parked`), and a
   stretch of ledgers nothing could show (`gap`). See `delivery.ts`.
+- The waits between tries double while an event is not taken and start over
+  once one is (`send` in `delivery.ts`): a new event's trouble is a row of
+  its own. Do not carry a count of failures past a delivery that got through.
 - The checkpoint of a webhook moves only on a 2xx, or in the save that sets
   an unreadable event aside. Never move it past an event that was neither
   delivered nor written down, and never send an event for an invoice the

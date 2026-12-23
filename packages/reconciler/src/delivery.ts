@@ -40,7 +40,7 @@ import { paidEvent, signatureHeader, type PaidEvent } from "./webhook.ts";
 
 /** With nothing new settled here, how often a vault's events are still read for paid invoices to tell the shop about. */
 export const HOOK_CATCH_UP_MS = 60_000;
-/** After a failed delivery the wait doubles each time, from the first to the last of these. */
+/** After a failed delivery the wait doubles each time, from the first to the last of these. A delivery that gets through starts it over. */
 export const HOOK_RETRY_MS = 5000;
 export const HOOK_RETRY_MAX_MS = 5 * 60_000;
 /** How often an event whose invoice cannot be read is tried, checkpoint held, before it is set aside. */
@@ -172,6 +172,8 @@ export interface DeliveryStatus {
   attempts: number;
   /** When the next try is due, in milliseconds, while one is failing. */
   nextAttemptAt: number | null;
+  /** The same as milliseconds from now, for a reader whose clock is not this one's. */
+  nextAttemptIn: number | null;
   /** Paid events set aside because they could not be delivered. */
   parked: number;
   /** Ledgers that could not be read, if any: paid invoices in them may not have been reported. */
@@ -227,15 +229,17 @@ export class Deliveries {
 
   status(id: string): DeliveryStatus {
     const hook = this.hooks[id];
-    if (hook === undefined) return { set: false, host: null, failing: false, attempts: 0, nextAttemptAt: null, parked: 0, gap: null };
+    if (hook === undefined) return { set: false, host: null, failing: false, attempts: 0, nextAttemptAt: null, nextAttemptIn: null, parked: 0, gap: null };
     const health = this.health.get(id);
     const failing = (health?.failures ?? 0) > 0;
+    const next = failing ? (health?.nextAt ?? null) : null;
     return {
       set: true,
       host: new URL(hook.url).host,
       failing,
       attempts: health?.failures ?? 0,
-      nextAttemptAt: failing ? (health?.nextAt ?? null) : null,
+      nextAttemptAt: next,
+      nextAttemptIn: next === null ? null : Math.max(0, next - this.deps.now()),
       parked: hook.parked?.length ?? 0,
       gap: hook.gap === undefined ? null : { from: hook.gap.from, to: hook.gap.to },
     };
@@ -262,7 +266,8 @@ export class Deliveries {
       await this.round(id, hook);
       this.health.set(id, { failures: 0, nextAt: deps.now() + HOOK_CATCH_UP_MS });
     } catch (error) {
-      const failures = health.failures + 1;
+      // Counted since the last delivery that got through, which can have been in this very round.
+      const failures = (this.health.get(id)?.failures ?? 0) + 1;
       const wait = Math.min(HOOK_RETRY_MS * 2 ** (failures - 1), HOOK_RETRY_MAX_MS);
       this.health.set(id, { failures, nextAt: deps.now() + wait });
       if (failures === 1) deps.log(`${short(id)} webhook not delivered (${errorText(error)}); trying again`);
@@ -357,6 +362,8 @@ export class Deliveries {
     };
     const status = await deps.post(hook.url, headers, text);
     if (status < 200 || status >= 300) throw new Error(`the shop's server answered ${status}`);
+    // The shop is there. If the next event is turned away, that is the first of a new row, not one more of the last.
+    this.health.delete(id);
     deps.log(`${short(id)} told the shop that invoice ${payload.invoice} is paid`);
   }
 }

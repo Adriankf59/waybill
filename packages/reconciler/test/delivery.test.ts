@@ -140,6 +140,34 @@ test("R03: a shop that answers 503 twice gets a third try, at the times the back
   assert.equal(engine.status(VAULT_A).failing, false);
 });
 
+test("a delivery that gets through starts the waits over: the next event's trouble is a row of its own", async () => {
+  const hooks = { [VAULT_A]: hook() };
+  const { state, engine } = world(hooks);
+  state.events.set(VAULT_A, [paidRaw(VAULT_A, 120, 7n), paidRaw(VAULT_A, 130, 8n)]);
+  state.invoices.set(`${VAULT_A}:7`, paidInvoice()).set(`${VAULT_A}:8`, paidInvoice());
+  // Invoice 7 is turned away three times and then taken; invoice 8, in the very same round, is not.
+  state.answers.push(503, 503, 503, 204, 503, 204);
+
+  assert.deepEqual([engine.status(VAULT_A).nextAttemptAt, engine.status(VAULT_A).nextAttemptIn], [null, null]);
+  const waits: (number | null)[] = [];
+  for (const wait of [0, HOOK_RETRY_MS, 2 * HOOK_RETRY_MS, 4 * HOOK_RETRY_MS]) {
+    state.now += wait;
+    await engine.deliver(VAULT_A, false);
+    waits.push(engine.status(VAULT_A).nextAttemptIn);
+  }
+  assert.deepEqual(waits, [HOOK_RETRY_MS, 2 * HOOK_RETRY_MS, 4 * HOOK_RETRY_MS, HOOK_RETRY_MS], "the row that ended is not carried on");
+  assert.deepEqual([engine.status(VAULT_A).attempts, hooks[VAULT_A].after], [1, idAt(120)]);
+  assert.equal(state.logs.filter((line) => line.includes("not delivered")).length, 2, "each row says once that it began");
+
+  // The wait is said both ways: as a time by this clock, and as what is left of it, for a reader with another clock.
+  state.now += 2000;
+  assert.deepEqual([engine.status(VAULT_A).nextAttemptAt, engine.status(VAULT_A).nextAttemptIn], [state.now + 3000, 3000]);
+  state.now += 60_000;
+  assert.equal(engine.status(VAULT_A).nextAttemptIn, 0, "overdue is due");
+  await engine.deliver(VAULT_A, false);
+  assert.deepEqual([state.posts.map((post) => post.invoice).join(" "), hooks[VAULT_A].after, engine.status(VAULT_A).nextAttemptIn], ["7 7 7 7 8 8", idAt(130), null]);
+});
+
 test("a shop that does not answer at all is tried again like one that answers 503", async () => {
   const hooks = { [VAULT_A]: hook() };
   const { state, engine } = world(hooks);

@@ -557,11 +557,12 @@ service sends one POST per paid invoice:
   payer sent too much: the vault releases all of it.
 - A delivery is repeated until the server answers 2xx, waiting from 5 seconds
   up to 5 minutes between tries, and nothing after it is sent before it is
-  taken. What is owed is read from the vault's own events, so a payment
-  settled while the service or the shop was down is still delivered. The
-  same event can arrive more than once, also after the shop took it (a
-  timeout on the way back is enough); its `id` does not change. Delivery is
-  at least once, never exactly once: the shop has to make a repeat harmless.
+  taken. Once one is taken, the waits start over at 5 seconds. What is owed
+  is read from the vault's own events, so a payment settled while the service
+  or the shop was down is still delivered. The same event can arrive more
+  than once, also after the shop took it (a timeout on the way back is
+  enough); its `id` does not change. Delivery is at least once, never exactly
+  once: the shop has to make a repeat harmless.
 - Three things are written down instead of being skipped. An event whose
   invoice cannot be read is held back and tried again; if it stays
   unreadable it is set aside, so the ones after it go on, and it is tried on
@@ -569,7 +570,9 @@ service sends one POST per paid invoice:
   is never sent. And when the RPC no longer serves the ledgers after the
   last delivery, the service's recording fills in if it covers all of them;
   otherwise that stretch is kept as a gap. `GET /api/vaults/<id>/webhook`
-  reports all of it: `failing`, `attempts`, `nextAttemptAt`, `parked`, `gap`.
+  reports all of it: `failing`, `attempts`, `nextAttemptAt` (and the same as
+  milliseconds from the answer, `nextAttemptIn`, for a reader whose clock is
+  another), `parked`, `gap`.
   A gap means paid invoices in those ledgers may never have been reported;
   the vault still says which ones are paid (`get_invoice`, the dashboard,
   its CSV), and that is what to check the shop's orders against.

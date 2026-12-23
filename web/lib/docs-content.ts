@@ -322,7 +322,7 @@ export const GUIDE: Record<Language, Guide> = {
           {
             list: [
               "A delivery that is not answered 2xx within 5 seconds is tried again: after 5 seconds, then twice as long each time, up to 5 minutes between tries. There is no last try.",
-              "Events are sent in the order they happened. Nothing after a failed one is sent until it gets through.",
+              "Events are sent in the order they happened. Nothing after a failed one is sent until it gets through, and then the waits start over.",
               "What is owed is read from the vault's events, not from a queue, so a restart of the service loses nothing. It can send an event you already took, which is why step 5 exists.",
               "The RPC serves about seven days of events. A server that was down for longer shows as a gap on the webhook's status instead of being passed over in silence.",
             ],
@@ -600,7 +600,7 @@ export const GUIDE: Record<Language, Guide> = {
           {
             list: [
               "Pengiriman yang tidak dijawab 2xx dalam 5 detik dicoba lagi: setelah 5 detik, lalu dua kali lebih lama tiap kali, sampai jeda 5 menit antarpercobaan. Tidak ada percobaan terakhir.",
-              "Event dikirim menurut urutan kejadiannya. Tidak ada event setelah yang gagal yang dikirim sampai yang gagal itu sampai.",
+              "Event dikirim menurut urutan kejadiannya. Tidak ada event setelah yang gagal yang dikirim sampai yang gagal itu sampai, lalu jedanya mulai lagi dari awal.",
               "Yang masih terutang dibaca dari event vault, bukan dari antrean, jadi restart layanan tidak menghilangkan apa pun. Layanan bisa mengirim event yang sudah Anda terima, dan karena itulah langkah 5 ada.",
               "RPC menyimpan event sekitar tujuh hari. Server yang mati lebih lama dari itu tampil sebagai celah pada status webhook, bukan dilewati diam-diam.",
             ],
