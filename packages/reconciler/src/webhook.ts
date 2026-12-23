@@ -193,16 +193,19 @@ export function post(url: string, headers: Record<string, string>, body: string,
       {
         method: "POST",
         headers: { ...headers, "Content-Length": Buffer.byteLength(body) },
-        timeout: TIMEOUT_MS,
+        // From start to end. A limit on silence would not do: a server that
+        // sends a byte now and then is never silent, and a delivery that does
+        // not end keeps the service from other vaults.
+        signal: AbortSignal.timeout(TIMEOUT_MS),
         lookup: allowLocal ? undefined : publicOnly,
       },
       (response) => {
-        response.resume(); // only the status matters
+        // Only the status matters. What the server goes on to send may be cut off.
+        response.on("error", () => {}).resume();
         resolve(response.statusCode ?? 0);
       },
     );
-    request.on("timeout", () => request.destroy(new Error("No answer in time")));
-    request.on("error", reject);
+    request.on("error", (error) => reject(error.name === "AbortError" ? new Error("No answer in time") : error));
     request.end(body);
   });
 }

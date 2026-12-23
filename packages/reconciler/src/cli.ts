@@ -17,9 +17,10 @@ import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
 
-import { Chain, parseRecording, positionKey, recordVault, Vault, type Recording } from "../../sdk/src/index.ts";
-import { reconcileOnce } from "./reconcile.ts";
-import { reconcileLines, verifyLines } from "./report.ts";
+import { Chain, parseRecording, recordVault, Vault, type Recording } from "../../sdk/src/index.ts";
+import { errorText } from "./errors.ts";
+import { follow } from "./reconcile.ts";
+import { outcomeKey, reconcileLines, verifyLines } from "./report.ts";
 import { verify } from "./verify.ts";
 
 const WATCH_INTERVAL_MS = 5000;
@@ -111,21 +112,25 @@ if (command === "reconcile") {
   const reconciler = Keypair.fromSecret(secret);
 
   // A skipped transfer stays after the cursor and is looked at again on every
-  // pass. In watch mode it is printed only the first time.
+  // pass. In watch mode it is printed only the first time, and so is what a
+  // pass stops at for as long as that stays the same.
   const alreadyPrinted = new Set<string>();
+  let stoppedBy: string | null = null;
+  const pass = follow(vault, reconciler, fromLedger);
   for (;;) {
     try {
-      const report = await reconcileOnce(vault, reconciler, fromLedger);
-      const fresh = report.outcomes.filter(
-        (outcome) => !alreadyPrinted.has(positionKey(outcome.transfer.position)),
-      );
-      for (const outcome of fresh) alreadyPrinted.add(positionKey(outcome.transfer.position));
-      if (!values.watch || fresh.length > 0) {
+      const report = await pass();
+      const fresh = report.outcomes.filter((outcome) => !alreadyPrinted.has(outcomeKey(outcome)));
+      for (const outcome of fresh) alreadyPrinted.add(outcomeKey(outcome));
+      const stopped = report.stopped === null ? null : errorText(report.stopped.error);
+      if (!values.watch || fresh.length > 0 || (stopped !== null && stopped !== stoppedBy)) {
         console.log(reconcileLines({ ...report, outcomes: fresh }).join("\n"));
       }
+      stoppedBy = stopped;
+      if (!values.watch && stopped !== null) process.exit(1);
     } catch (error) {
-      // In watch mode a failed pass is retried; the next one starts again
-      // from the vault's cursor.
+      // In watch mode a failed pass is retried; the next one goes on from
+      // where the last whole read got to.
       if (!values.watch) throw error;
       console.error(`Pass failed, retrying: ${error instanceof Error ? error.message : error}`);
     }

@@ -162,6 +162,16 @@ export class Vault {
   }
 
   /**
+   * The same, with the newest ledger of the node that says so. Invoices are
+   * numbered from 1 up, so this answers for every number at once; but a node
+   * that is behind has not seen the newest ones.
+   */
+  async numbering(): Promise<{ next: bigint; ledger: number }> {
+    const { value, ledger } = await this.chain.readAt(this.id, "next_invoice_id");
+    return { next: BigInt(scValToNative(value)), ledger };
+  }
+
+  /**
    * The invoice with this number, or null if there is none.
    *
    * A node that is behind the others does not know the newest invoices. With
@@ -196,6 +206,12 @@ export class Vault {
   /** Funds in `asset` the vault holds outside of invoices. */
   async unallocated(asset: string): Promise<bigint> {
     return BigInt(scValToNative(await this.chain.read(this.id, "unallocated", address(asset))));
+  }
+
+  /** The same, with the newest ledger of the node that says so: one that is behind has not seen the newest transfers. */
+  async unallocatedAt(asset: string): Promise<{ amount: bigint; ledger: number }> {
+    const { value, ledger } = await this.chain.readAt(this.id, "unallocated", address(asset));
+    return { amount: BigInt(scValToNative(value)), ledger };
   }
 
   // --- writes --------------------------------------------------------------

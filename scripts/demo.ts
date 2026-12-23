@@ -13,7 +13,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { Address, Asset, Keypair, nativeToScVal, scValToNative } from "@stellar/stellar-sdk";
 
-import { reconcileOnce } from "../packages/reconciler/src/reconcile.ts";
+import { reconcileOnce, type ReconcileReport } from "../packages/reconciler/src/reconcile.ts";
 import { formatUnits, reconcileLines, verifyLines } from "../packages/reconciler/src/report.ts";
 import { verify } from "../packages/reconciler/src/verify.ts";
 import {
@@ -76,6 +76,12 @@ async function expectRefusal(label: string, attempt: () => Promise<unknown>) {
     throw error;
   }
   throw new Error(`"${label}" should have been refused, but went through`);
+}
+
+/** The report of a pass that got to the last transfer. In the demo nothing should stop one. */
+function wholePass(report: ReconcileReport): ReconcileReport {
+  if (report.stopped !== null) throw report.stopped.error;
+  return report;
 }
 
 console.log("Waybill demo on Stellar testnet");
@@ -151,7 +157,7 @@ console.log(
 );
 
 step("5. Reconciler pass 1: reads the transfer events and reports them");
-const pass1 = await reconcileOnce(vault, reconciler);
+const pass1 = wholePass(await reconcileOnce(vault, reconciler));
 console.log(reconcileLines(pass1).join("\n"));
 for (const outcome of pass1.outcomes) {
   if (outcome.kind === "settled") hashes.push([`settle invoice ${outcome.invoiceId}`, outcome.hash]);
@@ -162,14 +168,14 @@ done(`15 XLM to invoice ${second} (rest)`, await pay(payer, depositAddress(vault
 done("2 XLM to number 999 (no such invoice)", await pay(payer, depositAddress(vault.id, 999n), xlm(2)));
 
 step("7. Reconciler pass 2: resumes from the cursor stored in the vault");
-const pass2 = await reconcileOnce(vault, reconciler);
+const pass2 = wholePass(await reconcileOnce(vault, reconciler));
 console.log(reconcileLines(pass2).join("\n"));
 for (const outcome of pass2.outcomes) {
   if (outcome.kind === "settled") hashes.push([`settle invoice ${outcome.invoiceId}`, outcome.hash]);
 }
 
 step("8. Reconciler pass 3: nothing is settled twice");
-console.log(reconcileLines(await reconcileOnce(vault, reconciler)).join("\n"));
+console.log(reconcileLines(wholePass(await reconcileOnce(vault, reconciler))).join("\n"));
 
 step("9. A dishonest reconciler tries to cheat");
 const cursor = (await vault.cursor()) as Position;

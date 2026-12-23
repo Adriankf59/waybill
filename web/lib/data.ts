@@ -389,7 +389,7 @@ export class History {
 /* ------------------------------------------------- funds outside invoices */
 
 /** Why a transfer into the vault was not counted for any invoice. */
-export type StrayReason = SkipReason | "passed over";
+export type StrayReason = Exclude<SkipReason, "nothing sent"> | "passed over";
 
 /** A transfer that reached the vault, that no invoice took, and that was not sent back. */
 export interface Stray {
@@ -446,11 +446,12 @@ export function findStrays(input: {
   const inOrder = [...input.transfers].sort((a, b) => comparePositions(a.position, b.position));
   for (const transfer of inOrder) {
     const key = positionKey(transfer.position);
-    if (!input.tokens.has(transfer.token) || settled.has(key)) continue;
+    // Nothing came with a transfer of nothing, so there is nothing to send back.
+    if (!input.tokens.has(transfer.token) || settled.has(key) || transfer.amount <= 0n) continue;
     const invoice = transfer.muxId === null ? null : (input.invoices.get(transfer.muxId) ?? null);
     const decision = decide(transfer, invoice, input.now);
     let reason: StrayReason;
-    if (decision.action === "skip") reason = decision.reason;
+    if (decision.action === "skip") reason = decision.reason as StrayReason;
     // The cursor only moves forward: a transfer behind it will never be settled.
     else if (input.cursor !== null && comparePositions(transfer.position, input.cursor) <= 0) reason = "passed over";
     else {

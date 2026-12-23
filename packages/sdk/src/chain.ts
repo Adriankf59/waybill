@@ -149,6 +149,11 @@ export class Chain {
 
   /** Calls a contract function without sending anything. */
   async read(contractId: string, method: string, ...args: xdr.ScVal[]): Promise<xdr.ScVal> {
+    return (await this.readAt(contractId, method, ...args)).value;
+  }
+
+  /** `read`, with the newest ledger of the node that answered. */
+  async readAt(contractId: string, method: string, ...args: xdr.ScVal[]): Promise<{ value: xdr.ScVal; ledger: number }> {
     const tx = new TransactionBuilder(new Account(NULL_ACCOUNT, "0"), {
       fee: BASE_FEE,
       networkPassphrase: this.networkPassphrase,
@@ -160,7 +165,7 @@ export class Chain {
     const sim = await this.server.simulateTransaction(tx);
     if (rpc.Api.isSimulationError(sim)) throw asError(sim);
     if (sim.result === undefined) throw new Error(`${method} returned nothing`);
-    return sim.result.retval;
+    return { value: sim.result.retval, ledger: sim.latestLedger };
   }
 
   /** Calls a contract function in a transaction signed by `source`. */

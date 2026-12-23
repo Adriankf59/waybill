@@ -5,7 +5,7 @@
  *
  *   GET  /api/info                          who the reconciler is and what a new vault should name
  *   POST /api/vaults {id}                   ask it to watch a vault
- *   GET  /api/vaults/<id>                   is this vault watched, and how did the last pass go
+ *   GET  /api/vaults/<id>                   is this vault watched, how did the last pass go, and does a payment wait for an account to be put right
  *   GET  /api/vaults/<id>/history           the service's recording of the vault's events
  *   GET  /api/vaults/<id>/webhook           does the vault have a webhook, and is it getting through
  *   POST /api/vaults/<id>/webhook/challenge a one-time value to sign into a webhook request
@@ -40,9 +40,11 @@ import { Keypair, Networks, Operation, StrKey } from "@stellar/stellar-sdk";
 
 import {
   Chain,
+  comparePositions,
   emittedBy,
   fetchEvents,
   knownAssets,
+  parseEventId,
   parseRecording,
   positionKey,
   provesWebhook,
@@ -56,15 +58,18 @@ import {
 } from "../../sdk/src/index.ts";
 import { Deliveries, parseWebhook, type StoredWebhook } from "./delivery.ts";
 import { clientKey, Nonces, RateLimiter } from "./guard.ts";
-import { NotReconciler, reconcileOnce, type Carry, type InTurn } from "./reconcile.ts";
-import { reconcileLines } from "./report.ts";
+import { follow, NotReconciler, PayoutRefused, type InTurn, type Stopped } from "./reconcile.ts";
+import { outcomeKey, reconcileLines } from "./report.ts";
 import { backupOf, writeFileAtomic } from "./store.ts";
 import { errorText } from "./errors.ts";
 import { post, webhookUrlProblem } from "./webhook.ts";
 
-const ROUND_INTERVAL_MS = 3000;
-/** Vaults read at the same time in a round. Their settlements still go out one at a time. */
+/** From the end of one pass over a vault to the next one over it. */
+const PASS_INTERVAL_MS = 3000;
+/** Passes that run at the same time, each over another vault. Their settlements still go out one at a time. */
 const PASSES_AT_ONCE = 4;
+/** How soon a free worker looks again whether a vault is due. */
+const IDLE_MS = 250;
 /** How long a challenge for setting a webhook can be answered. */
 const NONCE_LIFETIME_MS = 5 * 60_000;
 /** Requests that make the service do work (register, challenge, set a webhook): this many per client per minute. */
@@ -72,7 +77,7 @@ const WRITES_PER_MINUTE = 20;
 /** A client gets this long to send its headers, and its whole request. */
 const HEADERS_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 15_000;
-/** Vaults are passed over one at a time, so the list's length sets how long a payment can wait. */
+/** A few vaults are passed over at a time, so the list's length sets how long a payment can wait. */
 const DEFAULT_MAX_VAULTS = 200;
 /** Room for a webhook request: an address and a signed transaction. */
 const MAX_BODY_BYTES = 4096;
@@ -94,8 +99,34 @@ export interface ServiceInfo {
 }
 
 interface VaultStatus {
+  /** When a pass last got through every transfer. */
   lastPassAt: number | null;
+  /** What ended the last pass before that. */
   lastError: string | null;
+  /**
+   * A paid invoice whose token refuses to pay it out: an account has to be
+   * put right first, and every later payment waits behind it. `transfer` is
+   * the event id of the payment, `code` the token's own error.
+   */
+  waiting: { invoice: string; transfer: string; code: number; since: string } | null;
+}
+
+const newStatus = (): VaultStatus => ({ lastPassAt: null, lastError: null, waiting: null });
+
+/** The payment that waits after a pass, given what ended the pass and the one that waited before. */
+function waitingAfter(before: VaultStatus["waiting"], stopped: Stopped | null): VaultStatus["waiting"] {
+  if (stopped === null) return null;
+  if (stopped.transfer === null) return before;
+  const { position } = stopped.transfer;
+  const transfer = positionKey(position);
+  if (stopped.error instanceof PayoutRefused) {
+    const { invoiceId, code } = stopped.error;
+    const since = before?.transfer === transfer ? before.since : new Date().toISOString();
+    return { invoice: invoiceId.toString(), transfer, code, since };
+  }
+  // Trouble on the network at that payment, or before it, says nothing about
+  // it. Only a pass that got past it has settled it, or given it up.
+  return before !== null && comparePositions(position, parseEventId(before.transfer)) <= 0 ? before : null;
 }
 
 export type { StoredWebhook } from "./delivery.ts";
@@ -313,7 +344,7 @@ export async function startService(
   }
 
   const statuses = new Map<string, VaultStatus>();
-  for (const id of state.vaults) statuses.set(id, { lastPassAt: null, lastError: null });
+  for (const id of state.vaults) statuses.set(id, newStatus());
 
   /* ------------------------------------------------------------ recordings */
 
@@ -391,7 +422,7 @@ export async function startService(
       return [409, { error: `That vault names another reconciler (${named})` }];
     }
     state.vaults.push(id);
-    statuses.set(id, { lastPassAt: null, lastError: null });
+    statuses.set(id, newStatus());
     save();
     log(`Watching ${id}`);
     return [200, { watched: true }];
@@ -537,14 +568,11 @@ export async function startService(
   });
   log(`Listening on ${host}:${options.port}${trustProxy ? ", counting clients by X-Real-IP" : ""}`);
 
-  // Skipped transfers are looked at again every round; print each one once.
+  // Skipped transfers can be looked at again; print each one once, and once more when it is settled after all.
   const printed = new Set<string>();
-  // Where each vault's first payments can be, once found. Saves looking it up
-  // again on every round until the vault has a cursor of its own.
-  const startAt = new Map<string, number>();
-  // What the last pass over each vault read, so the next one reads only the
-  // ledgers that closed since. In memory only: a restart reads everything again.
-  const carried = new Map<string, Carry>();
+  // The next pass over each vault, which goes on from what the last one read.
+  // In memory only: a restart reads everything again.
+  const passes = new Map<string, ReturnType<typeof follow>>();
   // Every settlement is signed by the same account, and its sequence number
   // allows one transaction at a time, whichever vault it is for.
   let lastSettle: Promise<unknown> = Promise.resolve();
@@ -558,25 +586,32 @@ export async function startService(
   async function pass(id: string) {
     const status = statuses.get(id);
     if (status === undefined) return;
+    const failed = (error: unknown) => {
+      const message = errorText(error);
+      if (status.lastError !== message) log(`${id.slice(0, 8)}… ${error instanceof PayoutRefused ? "waiting" : "pass failed"}: ${message}`);
+      status.lastError = message;
+    };
     try {
-      const report = await reconcileOnce(new Vault(chain, id), reconciler, startAt.get(id) ?? 0, {
-        carry: carried.get(id),
-        inTurn,
-      });
-      startAt.set(id, report.resumeFrom);
-      if (report.carry === undefined) carried.delete(id);
-      else carried.set(id, report.carry);
-      const fresh = report.outcomes.filter((outcome) => !printed.has(`${id}:${positionKey(outcome.transfer.position)}`));
-      for (const outcome of fresh) printed.add(`${id}:${positionKey(outcome.transfer.position)}`);
+      const next = passes.get(id) ?? follow(new Vault(chain, id), reconciler, 0, inTurn);
+      passes.set(id, next);
+      const report = await next();
+      const fresh = report.outcomes.filter((outcome) => !printed.has(`${id}:${outcomeKey(outcome)}`));
+      for (const outcome of fresh) printed.add(`${id}:${outcomeKey(outcome)}`);
       if (fresh.length > 0) {
-        log(`${id.slice(0, 8)}… ${reconcileLines({ ...report, outcomes: fresh }).slice(1).join("\n")}`);
+        log(`${id.slice(0, 8)}… ${reconcileLines({ ...report, outcomes: fresh, stopped: null }).slice(1).join("\n")}`);
       }
-      status.lastPassAt = Date.now();
-      status.lastError = null;
-      await deliveries.deliver(
-        id,
-        report.outcomes.some((outcome) => outcome.kind === "settled" && outcome.status === "Paid"),
-      );
+      const { stopped } = report;
+      status.waiting = waitingAfter(status.waiting, stopped);
+      if (stopped === null) {
+        status.lastPassAt = Date.now();
+        status.lastError = null;
+      } else failed(stopped.error);
+      // A payment that cannot be settled keeps no shop from hearing about the
+      // ones that are. Only when the network did not even answer about it is
+      // this no time to ask it for more, unless the pass has just paid an invoice.
+      const paid = report.outcomes.some((outcome) => outcome.kind === "settled" && outcome.status === "Paid");
+      const silent = stopped !== null && stopped.transfer !== null && stopped.invoiceId === null;
+      if (paid || !silent) await deliveries.deliver(id, paid);
     } catch (error) {
       // The owner named another reconciler. Nothing can be settled for
       // this vault any more, so it gives its place on the list back; if
@@ -584,8 +619,7 @@ export async function startService(
       if (error instanceof NotReconciler) {
         state.vaults = state.vaults.filter((watched) => watched !== id);
         statuses.delete(id);
-        startAt.delete(id);
-        carried.delete(id);
+        passes.delete(id);
         forgetRecording(id);
         delete state.webhooks[id];
         deliveries.forget(id);
@@ -593,24 +627,40 @@ export async function startService(
         log(`${id.slice(0, 8)}… names another reconciler now; no longer watching it`);
         return;
       }
-      const message = errorText(error);
-      if (status.lastError !== message) log(`${id.slice(0, 8)}… pass failed: ${message}`);
-      status.lastError = message;
+      failed(error);
     }
   }
 
   let running = true;
-  void (async () => {
+  // A few workers, each with the vault that has waited longest. Reading is
+  // most of a pass, and how long a vault waits for its turn is how long a
+  // payment to it can go unseen. There are no rounds that all vaults share:
+  // someone can send one vault thousands of transfers, or a shop can be slow
+  // to answer, and that must hold up one worker and not the other vaults.
+  const dueAt = new Map<string, number>();
+  const busy = new Set<string>();
+  const next = () => {
+    const now = Date.now();
+    const due = (id: string) => dueAt.get(id) ?? 0;
+    return state.vaults
+      // Due further ahead than one interval means that this clock was set back.
+      .filter((id) => !busy.has(id) && (due(id) <= now || due(id) > now + PASS_INTERVAL_MS))
+      .sort((a, b) => due(a) - due(b))[0];
+  };
+  const work = async () => {
     while (running) {
-      // A few vaults at a time: reading is most of a pass, and how long a
-      // round takes is how long a payment can wait to be seen.
-      const ids = [...state.vaults];
-      for (let first = 0; first < ids.length && running; first += PASSES_AT_ONCE) {
-        await Promise.all(ids.slice(first, first + PASSES_AT_ONCE).map(pass));
+      const id = next();
+      if (id === undefined) {
+        await new Promise((resolve) => setTimeout(resolve, IDLE_MS));
+        continue;
       }
-      await new Promise((resolve) => setTimeout(resolve, ROUND_INTERVAL_MS));
+      busy.add(id);
+      await pass(id);
+      busy.delete(id);
+      dueAt.set(id, Date.now() + PASS_INTERVAL_MS);
     }
-  })();
+  };
+  for (let n = 0; n < PASSES_AT_ONCE; n++) void work();
 
   // Recording runs beside the passes and never holds them up.
   void (async () => {

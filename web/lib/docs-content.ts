@@ -194,7 +194,7 @@ export const GUIDE: Record<Language, Guide> = {
           },
           { code: "wait" },
           {
-            p: "An invoice shows as Paid a few seconds after the transfer, once the reconciler has reported it. The vault releases the funds in that same step, so Paid means the money is already at your payout address.",
+            p: "An invoice shows as Paid a few seconds after the transfer, once the reconciler has reported it. The vault releases the funds in that same step, so Paid means the money is already at your payout address. If that address cannot take the asset, for want of a trustline say, the payment waits, and the ones after it behind it, until it can. The dashboard says so.",
           },
         ],
       },
@@ -472,7 +472,7 @@ export const GUIDE: Record<Language, Guide> = {
           },
           { code: "wait" },
           {
-            p: "Invoice tampil Lunas beberapa detik setelah transfer, begitu reconciler melaporkannya. Vault mencairkan dananya pada langkah yang sama, jadi Lunas berarti uangnya sudah sampai di alamat payout Anda.",
+            p: "Invoice tampil Lunas beberapa detik setelah transfer, begitu reconciler melaporkannya. Vault mencairkan dananya pada langkah yang sama, jadi Lunas berarti uangnya sudah sampai di alamat payout Anda. Kalau alamat itu tidak bisa menerima asetnya, misalnya karena belum punya trustline, pembayaran itu menunggu, dan yang sesudahnya ikut menunggu, sampai alamatnya siap. Dashboard memberi tahu Anda.",
           },
         ],
       },

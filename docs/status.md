@@ -7,7 +7,7 @@ Part of [Waybill](../README.md).
 | Part | State |
 |---|---|
 | `invoice_vault` contract | Working, 35 unit tests, deployed on testnet |
-| Reconciler | Working on testnet, one pass or `--watch` |
+| Reconciler | Working on testnet, one pass or `--watch`. A payment waits, and is settled later, when its token refuses the payout: [tried on testnet](#a-payment-that-had-to-wait) |
 | `verify` | Working on testnet; about ten seconds for a week of history |
 | Recordings (`record`, `history/`, the service's own) | Working on testnet: `verify`, the dashboard and receipts fall back on them for events the RPC has dropped, and say so |
 | One-command demo | Working on testnet |
@@ -64,3 +64,20 @@ settled and paid out in
 [`ae3453d0…5fc767`](https://stellar.expert/explorer/testnet/tx/ae3453d0e983fde55b406b62bbfb59d67e281fdba054c27425eca422c75fc767).
 The shop's server was told by webhook and released the file 12.5 seconds
 after the payment was confirmed.
+
+### A payment that had to wait
+
+On 23 Dec 2026, in a vault made for it from release `v0.1.0`,
+[`CC6V55IVTW4T7PRDOPL5OFSSIK6XOBDSCVG2JQ2JCZHXQS65SRQZLR5J`](https://stellar.expert/explorer/testnet/contract/CC6V55IVTW4T7PRDOPL5OFSSIK6XOBDSCVG2JQ2JCZHXQS65SRQZLR5J),
+whose payout account had no USDC trustline:
+
+| Step | Transaction |
+|---|---|
+| Invoice 1 is paid, 1 USDC | [`f4959fb9…0cbfb6`](https://stellar.expert/explorer/testnet/tx/f4959fb937b1205082ecdd0fc9e45b21c90070ecba40be7cab80adb28b0cbfb6) |
+| Invoice 2 is paid after it, 1 XLM | [`8ae48a34…583af3`](https://stellar.expert/explorer/testnet/tx/8ae48a34b403af89b4ac3f6b37f17a8dfdceaa2eea35f0c8cb3c76d583583af3) |
+| Two passes: the token refuses the payout of invoice 1 (its error #13), and neither is settled | none: a refusal is an answer to a simulation, and leaves nothing on the ledger |
+| The payout account opens its trustline | [`e6b44af8…8a8993`](https://stellar.expert/explorer/testnet/tx/e6b44af85a0a708af93c7bbeec85d9391be5ea10c42a568ac4d432a5fd8a8993) |
+| The next pass settles invoice 1 | [`8f34a995…3c4911`](https://stellar.expert/explorer/testnet/tx/8f34a995b31399013fad32d75f1ea75a4af63e634c52e3afb4577461213c4911) |
+| and then invoice 2 | [`31f7765b…c28c36`](https://stellar.expert/explorer/testnet/tx/31f7765bd280227237c3ea37f2acd5e1a7a5c11faf0ed9ee8e5261f9f1c28c36) |
+
+`npm run verify` finds no mismatch in that vault.

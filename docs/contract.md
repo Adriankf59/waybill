@@ -32,8 +32,20 @@ The reconciler is the only off-chain part, so the vault limits it:
 The reconciler keeps no database. Its only state is the cursor stored in the
 vault, so it can be stopped, restarted or replaced at any time. Between
 passes the service remembers the transfers it has read, in memory, so that a
-pass reads only the ledgers that closed since the last one; a payment is
-seen within a few seconds however many vaults are watched.
+pass reads only the ledgers that closed since the last one. A payment is seen
+within a few seconds, and within about half a minute when the service watches
+200 vaults, the most it takes unless told otherwise.
+
+Transfers are settled in the order they came, and a payment that cannot be
+settled now is not passed over for a later one: the cursor would have left it
+behind for good. Mostly that is trouble on the network, over by the next pass.
+But `settle` also pays a covered invoice out, and the token can refuse that
+when the payout address has no trustline for it. The error does not say whose
+it is, because the token numbers its errors from 1 like the vault. So after a
+refusal the reconciler looks at the vault: if the invoice is open, not
+expired, and the money is there, the refusal was the token's, and the payment
+[waits](limits.md) until the account is put right. If the invoice expires or
+the owner cancels it first, the payment no longer counts.
 
 What is left: a faulty reconciler could attribute a real payment to the wrong
 invoice of the same merchant. Released funds still go only to the merchant's

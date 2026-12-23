@@ -30,14 +30,15 @@ import {
   assetOf,
   chain,
   EXAMPLE_VAULT,
-  isWatched,
   vaultRecording,
   registerVault,
   saveWebhook,
   serviceInfo,
+  vaultWatch,
   webhookNonce,
   webhookStatus,
   type ServiceInfo,
+  type WaitingPayout,
   type WebhookStatus,
 } from "../lib/config.ts";
 import {
@@ -121,6 +122,8 @@ interface Data {
   /** Per token: what the vault holds outside invoices. */
   outside: Map<string, bigint>;
   watched: boolean | null;
+  /** A paid invoice that the service cannot settle until an account is put right. */
+  waiting: WaitingPayout | null;
   /** The vault's webhook at the reconciler service, when that service watches the vault. */
   webhook: WebhookStatus | null;
   service: ServiceInfo | null;
@@ -153,6 +156,7 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
     invoicer: undefined,
     outside: new Map(),
     watched: null,
+    waiting: null,
     webhook: null,
     service: null,
     serviceChecked: false,
@@ -206,14 +210,16 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
   const refreshService = useCallback(
     async (config: VaultConfig | null) => {
       const service = dataRef.current.service ?? (await serviceInfo());
-      let watched = dataRef.current.watched;
+      let { watched, waiting } = dataRef.current;
       if (vaultId !== null && service !== null && config?.reconciler === service.reconciler) {
-        watched = await isWatched(vaultId);
+        const watch = await vaultWatch(vaultId);
+        watched = watch?.watched ?? null;
+        waiting = watch?.waiting ?? null;
         // A vault that names this reconciler but isn't on its list yet: add it.
         if (watched === false) watched = await registerVault(vaultId);
       }
       const webhook = vaultId !== null && watched === true ? await webhookStatus(vaultId) : null;
-      setData((now) => ({ ...now, service, watched, webhook, serviceChecked: true }));
+      setData((now) => ({ ...now, service, watched, waiting, webhook, serviceChecked: true }));
     },
     [vaultId],
   );
@@ -366,27 +372,31 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
 
   /**
    * A paid invoice is released to the payout address and the fee account in
-   * its own asset; without a trustline there, `settle` would fail. Checked
-   * before an invoice is made, with a fix offered when the payout address is
-   * the connected wallet.
+   * its own asset; without a trustline there, `settle` fails and the payment
+   * waits. Which of the two has none, with a fix for the payout address when
+   * that is the connected wallet. Null when both can receive the asset, or it
+   * is one the app does not know.
    */
-  const checkAsset = async (contract: string): Promise<AssetProblem | null> => {
+  const whoCannotReceive = async (contract: string): Promise<{ who: "payout" | "fee"; fix?: () => Promise<boolean> } | null> => {
     const asset = assetOf(contract);
     const config = data.config;
     if (asset === undefined || !asset.needsTrustline || config === null) return null;
+    if (!(await canReceive(asset, config.payout))) {
+      const payoutWallet = wallet !== null && wallet.publicKey() === config.payout;
+      return { who: "payout", fix: payoutWallet ? async () => (await send((signer) => addTrustline(signer, asset))) !== null : undefined };
+    }
+    return (await canReceive(asset, config.feeRecipient)) ? null : { who: "fee" };
+  };
+
+  /** The same, asked before an invoice is made. */
+  const checkAsset = async (contract: string): Promise<AssetProblem | null> => {
+    const vars = { payout: shorten(data.config?.payout ?? "", 4), asset: codeOf(contract) };
     try {
-      if (!(await canReceive(asset, config.payout))) {
-        const payoutWallet = wallet !== null && wallet.publicKey() === config.payout;
-        return {
-          error: t("new.noPayoutTrust", { payout: shorten(config.payout, 4), asset: asset.code }),
-          fix: payoutWallet ? async () => (await send((signer) => addTrustline(signer, asset))) !== null : undefined,
-        };
-      }
-      if (!(await canReceive(asset, config.feeRecipient))) return { error: t("new.noFeeTrust", { asset: asset.code }) };
+      const found = await whoCannotReceive(contract);
+      return found === null ? null : { error: t(found.who === "payout" ? "new.noPayoutTrust" : "new.noFeeTrust", vars), fix: found.fix };
     } catch (error) {
       return { error: t("dash.failed", { reason: reason(error) }) };
     }
-    return null;
   };
 
   const refund = (invoice: InvoiceView, to: string) => {
@@ -525,6 +535,7 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
 
   /* --------------------------------------------------------------- render */
 
+  const waitingFor = views.find((invoice) => invoice.id.toString() === data.waiting?.invoice) ?? null;
   const board = data.status === "ready" || data.status === "loading";
   const setup = data.status === "none" || data.status === "missing";
   const config = data.config;
@@ -569,6 +580,22 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
 
       <main className="dash">
         <Banner status={data.status} config={config} wallet={wallet} isOwner={isOwner} onConnect={() => void connect()} />
+        {waitingFor === null || data.waiting === null || config === null ? null : (
+          <WaitingBanner
+            invoice={waitingFor}
+            code={data.waiting.code}
+            payout={config.payout}
+            // Another invoice or another wallet starts with a question of its own.
+            key={`${waitingFor.id} ${wallet?.publicKey() ?? ""}`}
+            look={whoCannotReceive}
+            off={busy !== null}
+            onShow={() => {
+              setFilter("all");
+              setQuery("");
+              setSelected(waitingFor.id);
+            }}
+          />
+        )}
         <div aria-live="polite">
           {busy !== null ? (
             <div className="msg">
@@ -740,6 +767,48 @@ function Banner(props: { status: Data["status"]; config: VaultConfig | null; wal
         {readOnly ? t("wallet.connect") : t("wallet.switch")}
         <RightIcon />
       </button>
+    </div>
+  );
+}
+
+/**
+ * A paid invoice whose token refuses to pay it out, and what to do about it.
+ * The service says that one waits; whose account is the trouble is read here.
+ */
+function WaitingBanner(props: {
+  invoice: InvoiceView;
+  code: number;
+  payout: string;
+  look: (asset: string) => Promise<{ who: "payout" | "fee"; fix?: () => Promise<boolean> } | null>;
+  off: boolean;
+  onShow: () => void;
+}) {
+  const t = useT();
+  const [found, setFound] = useState<Awaited<ReturnType<typeof props.look>>>(null);
+  const { asset, id } = props.invoice;
+  // Asked again and again: the first question can fail, and once one account
+  // is put right the other can be the trouble. Without an answer the token's
+  // own error is shown, which is always known.
+  usePoll(() => props.look(asset).then(setFound, () => undefined), POLL_MS);
+
+  const vars = { asset: codeOf(asset), payout: shorten(props.payout, 4), code: props.code };
+  return (
+    <div className="msg msg--warn banner" role="status">
+      <span>
+        <b>{t("wait.title", { n: invoiceLabel(id) })}</b>
+        {t(found === null ? "wait.other" : `wait.${found.who}`, vars)} {t("wait.rest")}
+      </span>
+      {found?.fix === undefined ? (
+        <button type="button" className="link" onClick={props.onShow}>
+          {t("wait.show")}
+          <RightIcon />
+        </button>
+      ) : (
+        <button type="button" className="link" disabled={props.off} onClick={() => void found.fix?.()}>
+          {t("new.fixTrust", vars)}
+          <RightIcon />
+        </button>
+      )}
     </div>
   );
 }

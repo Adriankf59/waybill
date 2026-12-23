@@ -5,6 +5,17 @@ Part of [Waybill](../README.md).
 - Expiry is checked when `settle` runs, not when the payer's transfer landed.
   A payment made just before expiry and reported after it stays in the vault
   as unallocated funds until the owner refunds or withdraws it.
+- A payment the token will not pay out to the merchant waits, and every later
+  payment to that vault waits behind it. That happens when the payout address
+  or the fee account has no trustline for the asset, is not authorized for it,
+  or cannot hold that much. The vault's cursor only moves forward, so going on
+  would leave the invoice open for good. It is settled within seconds of the
+  account being put right, and given up when the owner cancels the invoice or
+  the invoice expires; an invoice behind it can expire in the meantime. The
+  dashboard says which invoice waits and why, `GET /api/vaults/<id>` says it
+  under `waiting`, and nobody is sent a message about it. Whoever holds the
+  checkout key can cause this on purpose, with an invoice in a token of their
+  own; the owner cancels it and names another key.
 - An overpayment is released in full to the merchant; there is no automatic
   change back to the payer. The dashboard and the receipt name the
   difference, and returning it is up to the merchant, from their own wallet.
@@ -21,6 +32,11 @@ Part of [Waybill](../README.md).
   vault yourself with `npm run record` while the RPC still serves its
   events. A recording holds at most 2,000 events; a vault with more is
   recorded up to there.
+- Anyone can send a vault any number of transfers, of any token. A pass over
+  that vault then has more to read, so its own payments are seen that much
+  later; it keeps one of the service's four workers busy meanwhile, and the
+  other vaults are passed over by the rest. With over 1,000 transfers to
+  numbers the vault has not given out, each pass reads them all again.
 - A transfer the reconciler skips (unknown number, closed or expired invoice)
   stays in the vault as unallocated funds until the owner sends it out. The
   dashboard lists these transfers with the reason and sends each one back to
@@ -47,8 +63,8 @@ Part of [Waybill](../README.md).
 - USDC needs a trustline on every account it reaches. The dashboard checks
   the payout address before it opens a USDC invoice, the pay page checks the
   payer's wallet, and the reconciler service opens one for the fee account
-  when it holds that account's key. A fee account without one makes `settle`
-  fail for USDC invoices.
+  when it holds that account's key. Invoices made in code are not checked:
+  see the payments that wait, above.
 - The pay page's swap from XLM to test USDC uses the testnet DEX and is
   offered on testnet only.
 - Descriptions are kept in the browser that created the invoice and in its

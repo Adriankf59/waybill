@@ -346,6 +346,8 @@ test("transfers no invoice took are listed with the reason, newest first", () =>
     incoming(104, 2n, 8_0000000n), // behind the cursor, never settled
     incoming(106, 2n, 9_0000000n), // the reconciler has not come to it yet
     incoming(107, null, 1n, { token: OTHER_TOKEN }), // a token nobody asked about
+    incoming(99, 2n, 0n), // nothing, which anyone can send
+    incoming(108, null, 0n),
   ];
   const found = findStrays({
     transfers,

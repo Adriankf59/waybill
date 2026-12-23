@@ -1,5 +1,6 @@
 import { held, positionKey } from "../../sdk/src/index.ts";
-import type { ReconcileReport } from "./reconcile.ts";
+import { errorText } from "./errors.ts";
+import type { Outcome, ReconcileReport } from "./reconcile.ts";
 import type { VerifyReport } from "./verify.ts";
 
 /** Stellar assets have 7 decimals. */
@@ -14,6 +15,9 @@ export function formatUnits(amount: bigint): string {
   return `${sign}${abs / base}${fraction === "" ? "" : `.${fraction}`}`;
 }
 
+/** Tells outcomes apart for whoever prints each one once: a transfer that was skipped can still be settled later. */
+export const outcomeKey = (outcome: Outcome): string => `${positionKey(outcome.transfer.position)} ${outcome.kind}`;
+
 export function reconcileLines(report: ReconcileReport): string[] {
   if (report.scannedTo === 0) return ["The vault has no invoices yet, so there is nothing to settle."];
   const lines = [`Read ledgers ${report.scannedFrom}–${report.scannedTo}.`];
@@ -22,7 +26,7 @@ export function reconcileLines(report: ReconcileReport): string[] {
       "Warning: the vault's cursor is older than what this RPC still serves. Transfers in between were not seen.",
     );
   }
-  if (report.outcomes.length === 0) lines.push("No new transfers.");
+  if (report.outcomes.length === 0 && report.stopped === null) lines.push("No new transfers.");
   for (const outcome of report.outcomes) {
     const { transfer } = outcome;
     const what = `${formatUnits(transfer.amount)} at ${positionKey(transfer.position)}`;
@@ -31,6 +35,11 @@ export function reconcileLines(report: ReconcileReport): string[] {
         ? `  settled  ${what} → invoice ${outcome.invoiceId} is ${outcome.status}  (tx ${outcome.hash})`
         : `  skipped  ${what}: ${outcome.reason}`,
     );
+  }
+  if (report.stopped !== null) {
+    const { transfer, error } = report.stopped;
+    const what = transfer === null ? "" : `${formatUnits(transfer.amount)} at ${positionKey(transfer.position)}: `;
+    lines.push(`  waiting  ${what}${errorText(error)}`);
   }
   return lines;
 }

@@ -283,9 +283,31 @@ vault is a payment.
   `ContractError.ledger`). One that is behind is asked again and then stops
   the pass, or the cursor would pass a payment it never settled. Do not stop
   at every unknown number or refusal: a stray transfer would block the vault.
+- A refused `settle` is not always the vault's word: a covered invoice is paid
+  out in the same call, and the token can refuse that. `refusedByVault` tells
+  them apart by what the vault holds as of the transfer's ledger, never by the
+  error's number: both count from 1, and a token can use any. Only the vault's
+  own refusal is final. The token's ends the
+  pass there (`stopped`, a `PayoutRefused`): settling a later transfer would
+  pass a paid invoice for good.
+- A pass that cannot settle a payment returns with `stopped`; it throws only
+  when the vault or its transfers cannot be read. Whoever calls `reconcileOnce`
+  looks at `stopped`. The service goes on delivering webhooks then, or one
+  account without a trustline would keep a shop from hearing about its other
+  orders, and says in the vault's status which invoice waits.
+- What a pass asks the vault must not grow with the transfers it finds
+  (`Reader`): anyone can send any number of them. One question covers all
+  numbers not given out, each invoice is read once, and a transfer that can
+  never be settled, one of nothing among them, leaves the carry. "Unknown
+  invoice" is not one of those: the number can still be given out.
+- The service has no round that all vaults share: each worker takes the vault
+  that has waited longest. Do not make one vault's pass wait for another's,
+  and give anything a pass waits for an end: a webhook gets five seconds in
+  all, however slowly the shop's server talks.
 - A pass settles nothing when its answer does not join on to the ledgers read
-  last. It knows those only from its `Carry`: without one it cannot tell, so
-  keep the carry when a pass had to stop.
+  last. It knows those only from its `Carry`: without one it cannot tell.
+  Whoever makes more than one pass over a vault makes them through `follow`,
+  which hands the carry on.
 - State files (`service.json`, the shop's orders and inbox, recordings) go
   through `store.ts`: written as a whole with the old file kept as `.bak`,
   and a file that does not read stops the start. Do not add a fallback to

@@ -121,7 +121,17 @@ export async function vaultRecording(id: string): Promise<Recording | null> {
   return recording;
 }
 
-export async function isWatched(id: string): Promise<boolean | null> {
-  const result = await api<{ watched: boolean }>(`/api/vaults/${id}`);
-  return result === null ? null : result.watched;
+/** A paid invoice whose token refuses to pay it out, and that every later payment waits behind. */
+export interface WaitingPayout {
+  /** Its number, as text. */
+  invoice: string;
+  /** The token contract's own error code. */
+  code: number;
+}
+
+/** What the service says about a vault, or null when it can't be reached. */
+export async function vaultWatch(id: string): Promise<{ watched: boolean; waiting: WaitingPayout | null } | null> {
+  // A service from before it said so leaves `waiting` out.
+  const result = await api<{ watched: boolean; waiting?: WaitingPayout | null }>(`/api/vaults/${id}`);
+  return result === null ? null : { watched: result.watched, waiting: result.waiting ?? null };
 }
