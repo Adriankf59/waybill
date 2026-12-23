@@ -1,11 +1,11 @@
 "use client";
-// The wallet picker: the demo wallet at once, browser extensions as soon as
-// Stellar Wallets Kit has found them.
+// The wallet picker: the demo wallet at once and on top, browser extensions
+// below it as soon as Stellar Wallets Kit has found them.
 import { useCallback, useRef, useState } from "react";
 
 import { useAsk } from "../hooks/ask.ts";
 import { useT } from "../hooks/language.tsx";
-import { connectWallet, DEMO_ID, installedWallets, type Approval, type Role, type Wallet } from "../lib/wallet.ts";
+import { connectWallet, DEMO_ID, installedWallets, pickerOptions, type Approval, type Role, type Wallet } from "../lib/wallet.ts";
 import { Dialog, DialogHead } from "./ui.tsx";
 
 interface Found {
@@ -40,17 +40,16 @@ export function useWalletPicker(role: Role, approve?: Approval) {
   );
 
   const dialog = (
-    <Dialog open={open !== null} onClose={() => answer("")} labelledBy="wallet-title">
+    <Dialog open={open !== null} onClose={() => answer("")} labelledBy="wallet-title" className="picker">
       <form method="dialog" onSubmit={(event) => event.preventDefault()}>
         <DialogHead id="wallet-title" title={t("wallet.title")} onClose={() => answer("")} />
         <p>{open?.hint}</p>
         <div className="options">
-          {[...found.map((wallet) => ({ ...wallet, badge: wallet.name.slice(0, 1).toUpperCase(), sub: "" })),
-            { id: DEMO_ID, name: t("wallet.demo"), badge: "T", sub: t("wallet.demoSub") }].map((option) => (
+          {pickerOptions(found, { name: t("wallet.demo"), sub: t("wallet.demoSub") }).map((option) => (
             <button key={option.id} type="button" onClick={() => answer(option.id)}>
               <i>{option.badge}</i>
               <span>{option.name}</span>
-              <small>{option.sub}</small>
+              {option.sub ? <small>{option.sub}</small> : null}
             </button>
           ))}
         </div>

@@ -135,10 +135,10 @@ npm run dev
 
 Open the dashboard link it prints (http://localhost:5173/dashboard/) and:
 
-1. Pick **Testnet demo wallet** when asked to connect. It is a throwaway key
-   made in your browser and funded by friendbot, so no extension is needed.
-   Freighter, xBull, Albedo and other wallets found by Stellar Wallets Kit are
-   listed next to it.
+1. Pick **Testnet demo wallet**, the first in the list, when asked to connect.
+   It is a throwaway key made in your browser and funded by friendbot, so no
+   extension is needed. Freighter, xBull, Albedo and other wallets found by
+   Stellar Wallets Kit are listed below it.
 2. Deploy a vault, create an invoice, and open its pay page.
 3. Pay it there with the demo wallet. The page shows the transfer, then turns
    to "Paid in full" by itself when the reconciler has settled it.
@@ -711,7 +711,7 @@ which were.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 403 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 404 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run demo:recovery:testnet   # the same, around a recorded testnet payment; no network

@@ -557,6 +557,10 @@ vault is a payment.
   out of anything rendered at build time.
 - Polling replaces state, and React keeps the DOM nodes, so a poll never pulls
   a button out from under a click. Keep form state apart from polled data.
+  The wallet picker follows the same rule: the demo wallet is first
+  (`pickerOptions`), what the kit finds a moment later goes below it, and the
+  dialog is held by its top edge (`.picker`), because one that is centred
+  slides up as its list grows.
 - Every string shown in the app screens lives in `web/lib/strings.ts`, the
   landing page's in `web/lib/site-strings.ts`, both in both languages (a test
   checks the keys match); the guide's prose lives in `web/lib/docs-content.ts`.

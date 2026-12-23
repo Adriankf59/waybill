@@ -127,6 +127,27 @@ export async function installedWallets(): Promise<{ id: string; name: string }[]
   }
 }
 
+/** A line of the wallet picker. */
+export interface PickerOption {
+  id: string;
+  name: string;
+  /** The letter in front of the name. */
+  badge: string;
+  sub: string;
+}
+
+/**
+ * What the wallet picker lists, in order. The demo wallet comes first: it is
+ * the one a visitor without a wallet can use, and the only one that is known
+ * at once. The wallets the kit finds a moment later go below it, and the
+ * dialog is held by its top edge (`.picker`), so no line moves from under a
+ * click.
+ */
+export const pickerOptions = (found: { id: string; name: string }[], demo: { name: string; sub: string }): PickerOption[] => [
+  { id: DEMO_ID, name: demo.name, badge: "T", sub: demo.sub },
+  ...found.map(({ id, name }) => ({ id, name, badge: name.slice(0, 1).toUpperCase(), sub: "" })),
+];
+
 function remember(role: Role, id: string | null) {
   try {
     if (id === null) sessionStorage.removeItem(chosenKey(role));
