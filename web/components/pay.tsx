@@ -13,7 +13,7 @@ import { useHydrated } from "../hooks/hydrated.ts";
 import { useLanguage, useT } from "../hooks/language.tsx";
 import { usePoll } from "../hooks/poll.ts";
 import { assetOf, chain, explorerTx, vaultRecording } from "../lib/config.ts";
-import { attentionOf, loadPaidRecord, metaFromLink, owesTheSame, toView, type InvoiceView, type PaidRecord } from "../lib/data.ts";
+import { attentionOf, loadPaidRecord, metaFromLink, owesTheSame, qrWord, toView, type InvoiceView, type PaidRecord } from "../lib/data.ts";
 import { money } from "../lib/format.ts";
 import { qrPath } from "../lib/qr.ts";
 import { addTrustline, buyWithXlm, describe, holding, type Holding } from "../lib/tokens.ts";
@@ -412,7 +412,7 @@ function Pay() {
   /* --------------------------------------------------------------- render */
 
   let card: ReactNode;
-  let qr: { on: boolean; text: string } = { on: false, text: t("pay.qrClosed") };
+  const qr = qrWord({ named: vaultId !== null && invoiceId !== null, loaded: data.loaded, status: invoice?.status ?? null, sent: phase === "sent" });
   let steps: Step[] = [];
   if (vaultId === null || invoiceId === null) card = <EmptyCard id={invoiceId} title={t("pay.noVault")} detail={t("pay.missingAsk")} />;
   else if (!data.loaded) card = <EmptyCard id={invoiceId} title={data.offline ? t("pay.offline") : t("pay.loading")} />;
@@ -467,10 +467,6 @@ function Pay() {
         </div>
       </section>
     );
-    qr = {
-      on: !(closed || paid || sent),
-      text: paid ? t("pay.qrPaid") : closed ? t("pay.qrClosed") : sent ? t("pay.qrSent") : t("pay.qr"),
-    };
     steps = progress({ invoice, phase, merchant, tx: shownTx, wallet, balance: held.balance, code, wrongNetwork, noTrust, poor, t, lang });
   }
 
@@ -480,10 +476,10 @@ function Pay() {
       <main className="pay">
         {card}
         <aside className="side">
-          <section className={`card qr${qr.on ? "" : " is-off"}`}>
+          <section className={`card qr${qr === "qr" ? "" : " is-off"}`}>
             <Qr text={invoice?.address ?? null} />
-            <p>{qr.text}</p>
-            <small>{t("pay.qrNote")}</small>
+            <p>{t(`pay.${qr}`)}</p>
+            {invoice === null ? null : <small>{t("pay.qrNote")}</small>}
           </section>
           <section className="card progress">
             <h2>{t("prog.title")}</h2>
@@ -529,14 +525,11 @@ function EmptyCard({ id, title, detail }: { id: bigint | null; title: string; de
 
 function Qr({ text }: { text: string | null }) {
   const art = useMemo(() => (text === null ? null : qrPath(text)), [text]);
+  // No address yet: the place is kept, and nothing is announced as a code.
+  if (art === null) return <svg viewBox="0 0 33 33" aria-hidden="true" />;
   return (
-    <svg
-      viewBox={art === null ? "0 0 33 33" : `0 0 ${art.size} ${art.size}`}
-      shapeRendering="crispEdges"
-      role="img"
-      aria-label="QR code of the deposit address"
-    >
-      {art === null ? null : <path d={art.path} fill="currentColor" />}
+    <svg viewBox={`0 0 ${art.size} ${art.size}`} shapeRendering="crispEdges" role="img" aria-label="QR code of the deposit address">
+      <path d={art.path} fill="currentColor" />
     </svg>
   );
 }

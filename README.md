@@ -711,7 +711,7 @@ which were.
 ### Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 404 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 405 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run demo:recovery:testnet   # the same, around a recorded testnet payment; no network

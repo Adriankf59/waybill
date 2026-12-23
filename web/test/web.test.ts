@@ -19,6 +19,7 @@ import {
   owesTheSame,
   paidRecord,
   payLink,
+  qrWord,
   toParam,
   toView,
   withinFunds,
@@ -155,6 +156,30 @@ test("closed invoices keep their closing status", () => {
   assert.equal(toView(VAULT, 1n, invoice({ status: "Cancelled" }), null, NOW).status, "cancelled");
   assert.equal(toView(VAULT, 1n, invoice({ status: "Refunded" }), null, NOW).status, "refunded");
   assert.equal(toView(VAULT, 1n, invoice({ status: "Cancelled" }), null, NOW).due, 0n);
+});
+
+test("the pay page says an invoice cannot be paid only of one it has read and found closed", () => {
+  const page = { named: true, loaded: true, status: null, sent: false };
+  const statuses = ["awaiting", "partial", "paid", "expired", "cancelled", "refunded"] as const;
+
+  // Not read yet, or the network out of reach: it may well be open, whatever this browser has just done.
+  for (const sent of [false, true]) assert.equal(qrWord({ ...page, loaded: false, sent }), "qrWait");
+  // A link that names no invoice, and one that names an invoice the vault does not have.
+  assert.equal(qrWord({ ...page, named: false, loaded: false }), "qrNone");
+  assert.equal(qrWord(page), "qrNone");
+  // Read: open, on its way, paid, and closed.
+  assert.deepEqual(statuses.map((status) => qrWord({ ...page, status })), ["qr", "qr", "qrPaid", "qrClosed", "qrClosed", "qrClosed"]);
+  assert.deepEqual(statuses.map((status) => qrWord({ ...page, status, sent: true })), ["qrSent", "qrSent", "qrPaid", "qrClosed", "qrClosed", "qrClosed"]);
+
+  // Each has its words in both languages, and none of them is another's.
+  const words = ["qr", "qrSent", "qrPaid", "qrClosed", "qrWait", "qrNone"].map((word) => `pay.${word}`);
+  for (const lang of ["en", "id"] as const) assert.equal(new Set(words.map((key) => STRINGS[lang][key]).filter((text) => (text ?? "") !== "")).size, words.length, lang);
+
+  // The page takes its word from here, starts from nothing else, and says "encodes the address above" only with an address above.
+  const source = readFileSync("web/components/pay.tsx", "utf8");
+  assert.match(source, /const qr = qrWord\(\{ named: vaultId !== null && invoiceId !== null, loaded: data\.loaded, status: invoice\?\.status \?\? null, sent: phase === "sent" \}\);/);
+  assert.doesNotMatch(source, /pay\.qr(Closed|Paid|Sent|Wait|None)?"/);
+  assert.match(source, /\{invoice === null \? null : <small>\{t\("pay\.qrNote"\)\}<\/small>\}/);
 });
 
 test("an invoice needs attention when it is short, paid over, or closed with funds inside", () => {

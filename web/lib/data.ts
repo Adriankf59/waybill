@@ -156,6 +156,40 @@ export interface InvoiceView {
   metaJson: string | null;
 }
 
+/**
+ * What the pay page's box with the QR code says, by the name of its copy.
+ * - `qr`: the code can be scanned;
+ * - `qrSent`, `qrPaid`: it need not be any more;
+ * - `qrClosed`: the invoice was read, and it takes no payment;
+ * - `qrWait`: it has not been read yet, or the network is out of reach;
+ * - `qrNone`: the link names no invoice, or one its vault does not have.
+ */
+export type QrWord = "qr" | "qrSent" | "qrPaid" | "qrClosed" | "qrWait" | "qrNone";
+
+/**
+ * That an invoice cannot be paid is said only of one that was read and is
+ * closed. One that is still on its way may well be open, and a payer who is
+ * told otherwise leaves. `status` is null while nothing is read and when
+ * there is nothing to read; `sent` says this browser has just paid it.
+ */
+export function qrWord(page: { named: boolean; loaded: boolean; status: ViewStatus | null; sent: boolean }): QrWord {
+  if (!page.named) return "qrNone";
+  if (!page.loaded) return "qrWait";
+  switch (page.status) {
+    case null:
+      return "qrNone";
+    case "paid":
+      return "qrPaid";
+    case "expired":
+    case "cancelled":
+    case "refunded":
+      return "qrClosed";
+    case "awaiting":
+    case "partial":
+      return page.sent ? "qrSent" : "qr";
+  }
+}
+
 export function toView(vault: string, id: bigint, invoice: Invoice, json: string | null, now = Date.now()): InvoiceView {
   const expires = invoice.expiresAt === 0n ? null : Number(invoice.expiresAt) * 1000;
   let status: ViewStatus;
