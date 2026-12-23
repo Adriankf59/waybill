@@ -52,9 +52,9 @@ npm run demo
 ```
 
 It takes about two minutes and runs everything on Stellar testnet: it creates
-throwaway accounts, deploys a new vault, opens three invoices, pays them with
-plain transfers to their `W` addresses, lets the reconciler settle them, shows
-the vault refusing two forged reports, and audits the result. Every
+throwaway accounts, deploys a new vault, opens three invoices, pays two of them
+with plain transfers to their `W` addresses, lets the reconciler settle those,
+shows the vault refusing three forged reports, and audits the result. Every
 transaction hash is printed with an explorer link.
 
 If the contract has been built locally the demo uploads that build and pays
@@ -65,7 +65,7 @@ copy of the code already on testnet and says so.
 ## Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 407 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 448 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run demo:recovery:testnet   # the same, around a recorded testnet payment; no network

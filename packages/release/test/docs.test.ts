@@ -44,6 +44,27 @@ test("every link between the repository's pages leads to a file that is there, a
   assert.equal(anchorOf("What `verify` can't show: a gap"), "what-verify-cant-show-a-gap");
 });
 
+// The hackathon's rules name this section, and what has to be in it: "your setup steps, any environment variables
+// (no secrets) and the one command that starts your demo in a "How to run" section of your README". It was gone once,
+// on 2026-12-23, when the README was made shorter.
+test("the README says how to run it under the heading the rules ask for", () => {
+  const section = /^## How to run\n([^]*?)^## /m.exec(readFileSync("README.md", "utf8").replaceAll("\r\n", "\n"))?.[1] ?? "";
+  assert.match(section, /environment variables/i);
+  assert.match(section, /^npm install\nnpm run demo\b/m);
+});
+
+test("every command the pages name is one package.json has", () => {
+  const { scripts } = JSON.parse(readFileSync("package.json", "utf8")) as { scripts: Record<string, string> };
+  let named = 0;
+  for (const page of PAGES) {
+    for (const [, name] of readFileSync(page, "utf8").matchAll(/npm\s+run\s+([a-z][\w:-]*)/g)) {
+      assert.ok((name as string) in scripts, `${page}: npm run ${name}`);
+      named += 1;
+    }
+  }
+  assert.ok(named >= 60, `only ${named} commands were found`);
+});
+
 test("the README leads to every page of docs/, and leaves the detail to them", () => {
   const reached = new Set(linksOf("README.md").map(({ file }) => file));
   assert.deepEqual(inFolder("docs").filter((page) => !reached.has(page)), []);

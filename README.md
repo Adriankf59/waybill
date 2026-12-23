@@ -125,22 +125,25 @@ runs release `v0.1.0`, which GitHub Actions built and attested. `npm run
 verify:deployment -- --strict` walks from the code on the ledger back to the
 signed build and its commit, and ends with `VERIFIED on testnet`.
 
-## Run it
+## How to run
 
-Needs Node 22.12 or newer.
+Needs Node 22.12 or newer. No environment variables, no keys and no wallet.
 
 ```sh
 npm install
-npm test                        # 407 tests, no network
-npm run demo:recovery:testnet   # the outage, replayed around a recorded testnet payment; no network
-npm run demo                    # the whole flow on testnet, about two minutes, needs no keys
-npm run dev                     # dashboard, pay page, demo shop and service on this machine
+npm run demo    # the demo: the whole flow on testnet, about two minutes
 ```
 
-`npm run demo` creates throwaway accounts, deploys a vault, opens three
-invoices, pays them with plain transfers, settles them, shows the vault
-refusing two forged reports, and audits the result. Every transaction is
-printed with an explorer link.
+It creates throwaway accounts, deploys a vault, opens three invoices, pays two
+of them with plain transfers, settles those, shows the vault refusing three
+forged reports, and audits the result. Every transaction is printed with an
+explorer link.
+
+```sh
+npm run dev                     # dashboard, pay page, demo shop and service on this machine
+npm run demo:recovery:testnet   # the outage, replayed around a recorded testnet payment; no network
+npm test                        # 448 tests, no network
+```
 
 The contract is Rust: `cargo test` (35 tests) and `stellar contract build`.
 More, from settings to a server of your own, is in
@@ -165,8 +168,9 @@ file in [`examples/`](examples/) that runs as it is:
 - Paid so far with the built-in demo wallet. Other wallets go through Stellar
   Wallets Kit and are not tested yet, and many exchanges cannot send to a `W`
   address.
-- A vault's events are delivered in order: a shop that keeps refusing one holds
-  back the ones after it.
+- A vault's payments are settled, and its events delivered, in order. One the
+  token cannot pay out (no trustline, say) or a shop keeps refusing holds back
+  the ones after it.
 - The RPC serves about seven days of events. What is older rests on a
   recording, and whatever rests on one says so.
 - A payment made just before an invoice expires and reported after it is not
