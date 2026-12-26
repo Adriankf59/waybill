@@ -277,14 +277,14 @@ export const KEYS: readonly { key: "owner" | "checkout" | "reconciler"; calls: r
  *   gh run view <id> --log | grep -E "ℹ (tests|pass|fail|duration_ms)|test result"
  */
 export const CI_RUN = {
-  id: "51312549655",
-  commit: "e14ebfc99cf4ff466b8c7e551a7c4bc0becf5d63",
+  id: "51960876275",
+  commit: "536b57292a67ad20dc8bd8d97e418aa131b274fc",
   conclusion: "success",
-  at: "2026-12-23T10:44:06Z",
-  /** What that run's two jobs did, read from its log: "ℹ tests 448 / ℹ pass 448 / ℹ fail 0" and "test result: ok. 35 passed; 0 failed". */
-  tests: { node: 448, contract: 35 },
-  /** How long its Node tests took, from the same log: "ℹ duration_ms 34071.21002". */
-  seconds: 34,
+  at: "2026-12-26T14:25:13Z",
+  /** What that run's two jobs did, read from its log: "ℹ tests 834 / ℹ pass 834 / ℹ fail 0" and "test result: ok. 35 passed; 0 failed". */
+  tests: { node: 834, contract: 35 },
+  /** How long its Node tests took, from the same log: "ℹ duration_ms 54408.556151". */
+  seconds: 54,
 } as const;
 
 const ON_GITHUB = `https://github.com/${REPOSITORY}`;

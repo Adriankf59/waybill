@@ -337,24 +337,24 @@ test("H02 the quick start runs as it stands: each comment on a line of its own, 
 // --- H03 ------------------------------------------------------------------------------------
 
 test("H03 the CI record is one run's own: its number, its commit, its time and its counts, shown as GitHub showed them on a date", () => {
-  // From `gh run view 51312549655` and its log: "ℹ tests 448", "ℹ pass 448", "ℹ fail 0", "ℹ duration_ms 34071.21002", "test result: ok. 35 passed; 0 failed".
+  // From `gh run view 51960876275` and its log: "ℹ tests 834", "ℹ pass 834", "ℹ fail 0", "ℹ duration_ms 54408.556151", "test result: ok. 35 passed; 0 failed".
   assert.deepEqual(CI_RUN, {
-    id: "51312549655",
-    commit: "e14ebfc99cf4ff466b8c7e551a7c4bc0becf5d63",
+    id: "51960876275",
+    commit: "536b57292a67ad20dc8bd8d97e418aa131b274fc",
     conclusion: "success",
-    at: "2026-12-23T10:44:06Z",
-    tests: { node: 448, contract: 35 },
-    seconds: 34,
+    at: "2026-12-26T14:25:13Z",
+    tests: { node: 834, contract: 35 },
+    seconds: 54,
   });
   const from = textOf(partOf(PAGE, "judge-from"));
-  assert.ok(from.includes("448 Node tests in 34 seconds and 35 contract tests passed for commit e14ebfc, as GitHub showed it on 23 Dec 2026, 17:44 WIB."), from);
-  assert.ok(textOf(partOf(PAGES.id, "judge-from")).includes("448 tes Node dalam 34 detik dan 35 tes kontrak lulus untuk commit e14ebfc, seperti yang ditampilkan GitHub pada"));
+  assert.ok(from.includes("834 Node tests in 54 seconds and 35 contract tests passed for commit 536b572, as GitHub showed it on 26 Dec 2026, 21:25 WIB."), from);
+  assert.ok(textOf(partOf(PAGES.id, "judge-from")).includes("834 tes Node dalam 54 detik dan 35 tes kontrak lulus untuk commit 536b572, seperti yang ditampilkan GitHub pada"));
   // The run and all the others are one click away, so the record is never taken for a live status.
   for (const lang of LANGUAGES) assert.deepEqual(hrefs(partOf(PAGES[lang], "judge-from")).slice(0, 2), [LINKS.ciRun, LINKS.ci]);
-  assert.equal(LINKS.ciRun, "https://github.com/Adriankf59/waybill/actions/runs/51312549655");
+  assert.equal(LINKS.ciRun, "https://github.com/Adriankf59/waybill/actions/runs/51960876275");
   // The same counts stand in the row about the code. No other line of the page counts tests.
-  assert.ok(textOf(partOf(PAGE, "judge-ask")).includes("448 Node and 35 contract tests pass in CI."));
-  assert.equal(textOf(PAGE).match(/\b448\b/g)?.length, 2);
+  assert.ok(textOf(partOf(PAGE, "judge-ask")).includes("834 Node and 35 contract tests pass in CI."));
+  assert.equal(textOf(PAGE).match(/\b834\b/g)?.length, 2);
   // No badge or other picture is fetched from elsewhere to stand in for a status.
   assert.doesNotMatch(PAGE, /<img|<iframe|<video|badge\.svg/);
 });
@@ -801,7 +801,7 @@ test("J03 every link leads somewhere that is there, and the page sends nothing",
   assert.deepEqual(hrefs(footOf(null)), [LINKS.repo, HACKATHON, LINKS.limits]);
   const built = footOf(builtFrom(CI_RUN.commit));
   assert.deepEqual(hrefs(built), [LINKS.repo, HACKATHON, LINKS.limits, `${LINKS.repo}/commit/${CI_RUN.commit}`]);
-  assert.ok(built.includes(">Built from commit e14ebfc<"), built);
+  assert.ok(built.includes(">Built from commit 536b572<"), built);
   assert.ok(footOf(builtFrom("e14ebfc+")).includes(">Built from commit e14ebfc, with changes on top<"));
 
   // The page and its model neither sign nor send, and bundle no wallet, no pay flow and no shop client.
