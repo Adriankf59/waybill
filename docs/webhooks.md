@@ -29,6 +29,10 @@ service sends one POST per paid invoice:
 - `amount` is what the invoice asked for, not what was received. What was
   really released is `net` + `fee`, which is more than `amount` when the payer
   sent too much: the vault releases all of it.
+- The service looks for the paid event right after it has settled a payment.
+  When the RPC does not show it yet, because the server that answered is a
+  ledger behind, it looks once more about 5 seconds later, and from then on
+  once a minute.
 - A delivery is repeated until the server answers 2xx, waiting from 5 seconds
   up to 5 minutes between tries, and nothing after it is sent before it is
   taken. Each try has 5 seconds for an answer, from start to end. Once one is
@@ -144,7 +148,8 @@ character for character.
 - `unreadable` counts events that were left out because no paid invoice can be
   read from them: an amount is missing, or a hash, a time or an address does not
   have its form. A Waybill vault makes none, so more than zero says that the
-  contract, the RPC or the recording is not what it should be.
+  contract, the RPC or the recording is not what it should be. The checkpoint
+  goes past such an event, so ask the vault about the orders still open.
 - A recording of the vault, passed as `{ recording }`, fills in what the RPC
   has dropped
   ([verify.md](verify.md#recordings-history-older-than-the-rpc-serves)).
@@ -160,6 +165,7 @@ npm run -s recover -- --vault <contract id> --json             # the events as a
 ```
 
 It needs no key and only reads. It exits with 1 when an order may be missing
-after `--after` or an invoice does not show as paid yet, and with 2 when
-nothing could be read. When `history/<contract id>.json` exists it uses that
-recording for what the RPC has dropped, and says so.
+after `--after`, when an event was left out because it could not be read as a
+paid order (`unreadable`), or when an invoice does not show as paid yet, and
+with 2 when nothing could be read. When `history/<contract id>.json` exists it
+uses that recording for what the RPC has dropped, and says so.

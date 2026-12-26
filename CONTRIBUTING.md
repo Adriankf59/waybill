@@ -291,7 +291,8 @@ vault is a payment.
 - Every string shown in the app screens lives in `web/lib/strings.ts`, the
   landing page's in `web/lib/site-strings.ts`, both in both languages (a test
   checks the keys match); the guide's prose lives in
-  `web/lib/docs-content.ts`.
+  `web/lib/docs-content.ts`. The names that only a screen reader says
+  (`aria-label`) are such strings too.
 - The README is for someone with a few minutes: what Waybill is, how to try
   it, what can be checked, how it works, what is simulated, the limits that
   matter. What a part does in detail goes into its page in `docs/`, a new
@@ -438,10 +439,11 @@ vault is a payment.
   passes, one round at a time for a vault (`tell`), and `stop()` waits for
   them. Each gets five seconds in all, however slowly the shop's server talks,
   and one whose connection closes without an answer ends there.
-- `verify` says that the totals add up only when every settlement is in view.
-  `unexplained` shows whether one is missing: the settlements in view have to
-  come to what the vault says each invoice received. Ledgers that nobody read
-  are named in a note, whatever comes of that.
+- `verify` says that the totals add up only when every settlement is in view,
+  and when it can say of each transfer to an invoice that was not counted why
+  (`complete`). `unexplained` shows whether a settlement is missing: the ones in
+  view have to come to what the vault says each invoice received. Ledgers that
+  nobody read are named in a note, whatever comes of that.
 - Between passes the service holds in memory the transfers it read after each
   vault's cursor, and what it read of each invoice (`Carry` in
   `reconcile.ts`), so a pass reads only new ledgers. That is a cache of what
@@ -468,6 +470,9 @@ vault is a payment.
 - The waits between tries double while an event is not taken and start over
   once one is (`send` in `delivery.ts`): a new event's trouble is a row of its
   own. Do not carry a count of failures past a delivery that got through.
+- A look for paid events that a payment began, and that told the shop nothing,
+  was answered by a node that is behind. One more follows after
+  `HOOK_RETRY_MS`, once; after any other look it is a minute (`deliver`).
 - A webhook goes only where `webhookUrlProblem` and the guarded lookup in
   `packages/reconciler/src/webhook.ts` allow. Do not add a way around them,
   and do not return a delivery's error text over HTTP. IPv6 is allowed, not
@@ -566,7 +571,9 @@ vault is a payment.
   code), because it sends transactions. Run it by hand after a change to it.
 - The demo reads no setting and no key (`WAYBILL_…` variables are dropped
   before anything starts), and keeps nothing: its accounts, its vaults and its
-  state folder are made for the run. A request that may be sent twice without
+  state folder are made for the run. It sets two of its own after that, what
+  its service may pay (`SERVICE_LIMITS` in `scripts/outage.ts`), and the
+  stage's first lines say so. A request that may be sent twice without
   harm is sent again (`patient` and `persist` in `scripts/testnet.ts`), and
   every wait has a limit with a name.
 
@@ -819,7 +826,10 @@ vault is a payment.
   network. What moves on it moves only on screen, in a tab that is looked at,
   and stands still for a reader who asked for less motion (`motion.ts`); each
   movement ends on the page as the server sent it, and nothing is told by a
-  movement alone. `web/test/home.test.ts` holds it to that, and to 600 words.
+  movement alone. With scripts off no button is drawn (`scripting: none` in
+  `site.css`): a new one goes into that rule. A press on the illustration's
+  switch is read out once, by its one `role="status"` line.
+  `web/test/home.test.ts` holds it to that, and to 600 words.
   When its first screen changes, change `web/og/og.html` and run
   `node web/og/render.mjs`.
 
@@ -836,9 +846,9 @@ vault is a payment.
   test runs the same ones, so what a reader copies is what was tested. Add a
   sample there, never as text in the page.
 - An example that listens does so on 127.0.0.1 unless `WAYBILL_HOST` says
-  otherwise, and on a port that `npm run dev` does not use. It keeps its whole
-  handler in one `try`, cuts the body off, and counts nothing as done before it
-  is written.
+  otherwise (set and empty says nothing), and on a port that `npm run dev` does
+  not use. It keeps its whole handler in one `try`, cuts the body off, and
+  counts nothing as done before it is written.
   `packages/sdk/test/examples.test.ts` starts each one without a network and
   hangs up on it.
 - A step of `examples/integration/` is what an integrator would write. It
@@ -895,6 +905,15 @@ vault is a payment.
   that leaves out what the reconciler passes over stays short for good. Every
   payment goes through `send`, which looks at the ledger once the transaction
   has its sequence number.
+- A payment that was signed and sent can still arrive, whatever went wrong
+  after that. Unless the network itself said no it is `Unconfirmed`: the page
+  never calls it unsent, and nothing on it asks for another one meanwhile.
+- A reason the app gives itself is thrown as `OwnWords` (`strings.ts`), which
+  carries the key of its line, and is drawn through `t`. What a wallet, the
+  network or the shop says is quoted as it came.
+- Of a vault that was just deployed, an RPC node that is behind says that there
+  is none. The dashboard asks again for half a minute before it believes that
+  (`saysNoVault`), and forgets no vault meanwhile.
 - What a link, a vault or the service says of itself is shown as theirs. It is
   not remembered, not filled into anything the owner signs, and bounded before
   it is drawn. A new vault runs `PUBLISHED_WASM_HASH`, whatever the service

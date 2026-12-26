@@ -482,8 +482,8 @@ back, put `User=waybill` and `Group=waybill` into the unit again and restart it.
 
 ## What the service does to protect itself
 
-- It listens on `127.0.0.1` unless `WAYBILL_HOST` names another address. Set
-  and empty is the same as not set.
+- It listens on `127.0.0.1` unless `WAYBILL_HOST` names another address, and on
+  port 8787 unless `PORT` names another. Set and empty is the same as not set.
 - It signs and pays for what it settles, so it takes on only a vault that runs
   the published build, names this reconciler, and pays this service's fee to
   its fee account. A settlement that would cost more than 50 XLM in network
@@ -518,7 +518,8 @@ back, put `User=waybill` and `Group=waybill` into the unit again and restart it.
 
 ## What the demo shop does to protect itself
 
-- It listens on `127.0.0.1` unless `WAYBILL_HOST` says otherwise.
+- It listens on `127.0.0.1` unless `WAYBILL_HOST` says otherwise, and on port
+  8790 unless `WAYBILL_SHOP_PORT` does.
 - Every order is a transaction the shop pays for, so orders have limits: 6
   requests a minute per client, 30 orders a day per visitor, and 240 an hour
   and 500 a day for all visitors together. At most 8 wait for their invoice at

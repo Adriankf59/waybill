@@ -26,7 +26,7 @@ error also when a source did not answer.)
 | `npm run demo:outage` | 1 to 2 min, testnet | `12 of 12 checks held, on Stellar testnet` | The second half alone |
 | `npm run demo:recovery:testnet` | 15 s, no network | `6 requests in all, and 1 right to the file` | A real payment from a recording, replayed through an outage simulated on this machine |
 | `npm run demo:integration` | 15 s, no network | `One paid invoice, four requests, one entitlement.` | An integrator's seven files, against a simulated vault |
-| `npm test` | 1 to 4 min, no network | `fail 0` | 810 tests |
+| `npm test` | 1 to 4 min, no network | `fail 0` | 834 tests |
 | `npm run verify:evidence` | 20 s, reads only | `Result: CONFIRMED` | Every contract, transaction and page the README links to, looked up on public sources: the ids exist, the transactions succeeded, the contracts run a known build. What each transaction did is printed for you to compare with the line that cites it |
 | `npm run recover -- --vault CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5` | 15 s, reads only | `The vault itself says that each is paid.` | The live shop's paid orders, with no Waybill server: testnet's RPC for the last seven days, this repository's recording before that |
 | `npm run verify -- --vault CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5` | 1 to 2 min, reads only | `No mismatches: every settlement matches a transfer` | The live vault's books, audited |

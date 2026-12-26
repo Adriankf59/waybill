@@ -1,8 +1,55 @@
 # Changelog
 
-By day, newest first; days are in UTC+7, as the commits are. The contract has
-releases of its own: `v0.1.0`, of 21 December, is the only one, and the
-contract's source has not changed since the first commit.
+By day, newest first; days are in UTC+7, as the commits are. What is under 24
+December was committed on the 26th. The contract has releases of its own:
+`v0.1.0`, of 21 December, is the only one, and the contract's source has not
+changed since the first commit.
+
+## 26 December 2026
+
+What a last review found, put right:
+
+- Webhooks: when the RPC's first answer after a settlement is a ledger behind
+  and does not show the payment, the service looks again after about five
+  seconds. Until now the shop heard of it a minute late.
+- `npm run verify` no longer says that everything adds up when it cannot say
+  why a transfer to an invoice was not counted. A note says so, and the last
+  line is `No mismatches in the settlements that could be checked.`
+- `npm run recover` ends with exit code 1 also when it left out a paid event
+  that it could not read.
+- Demo: the service it starts may pay more than a real one, up to 1,000 XLM in
+  network fees for one settlement where a service stops at 50 unless told
+  otherwise. The first lines of the second act say so. Without it a jump in the
+  price of testnet's storage could end a run before the order was settled.
+- Pay page: a payment that was signed and sent, and of which nothing was heard
+  since, is called just that. Until now the page said that it was not sent. It
+  asks not to pay from another wallet, and **Try again** looks on the ledger
+  before it sends anything.
+- Pay page: a link with a number that no invoice can have is said to name no
+  invoice, and a receipt keeps two payments of one transaction apart.
+- Dashboard: a vault that was just deployed is not taken for missing when a
+  node answers that has not got to its ledger. It is asked again for half a
+  minute. **Run verify** says that not everything could be checked, where it
+  said that the totals were not.
+- Order proofs: Horizon's line about a transfer has the number that the
+  transfer has among the payments.
+- The Indonesian pages say in Indonesian why a payment or a step of a run was
+  not made, when the reason is the app's own. When testnet's exchange gave no
+  price or has no offer, the pay page says so in either language. What a screen
+  reader calls the QR code, the search field and the field for a vault's id is
+  in the page's language too.
+- Landing page: the strip that follows the order cuts nothing off in a window
+  narrower than 360 pixels, and on a wide one larger text wraps. The phone's
+  menu closes for whoever goes on beside it, and Escape gives the focus back to
+  its button. With scripts off no button is drawn, since none could do
+  anything. The records under the four steps and the code sample's comments are
+  in Indonesian too. A press on the illustration's switch is read out once, and
+  the code sample shows when the keyboard is on it.
+- The service and the shop take a port that is set and empty for none, and the
+  service's log names the port it listens on. A webhook request that holds only
+  `null` is told what to send.
+- The workflow that plays the outage every six hours is red when an id the
+  README cites is missing, and not when the live site turned its runner away.
 
 ## 24 December 2026
 
@@ -66,9 +113,10 @@ contract's source has not changed since the first commit.
   pages can order. Its set-up no longer replaces a vault that it could not
   read. Its reasons for a refusal come in the page's language, and its log
   names the network an order was counted for, never a whole address.
-- `npm run dev` and the examples listen on this machine only. The examples get
-  over a request that breaks off, and the checkout takes its prices from a
-  list of its own and listens on port 8792, beside `npm run dev`.
+- `npm run dev` and the examples listen on this machine only, also when
+  `WAYBILL_HOST` is set and empty. The examples get over a request that breaks
+  off, and the checkout takes its prices from a list of its own and listens on
+  port 8792, beside `npm run dev`.
 - The server guide has a user for each service, copies a build's scripts
   before its pages, and keeps order ids out of the web server's log.
 - State files: a disk that takes only a part of a write no longer leaves half

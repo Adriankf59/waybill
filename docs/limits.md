@@ -73,6 +73,10 @@ an integrator can run into, with the reasons.
   and the wallet. Chrome lets a page open a window a few seconds after a press.
   A browser that is stricter may block the window of a wallet that opens one of
   its own. That was not tried with a real wallet, nor in Safari.
+- When a payment was signed and sent and what became of it could not be read,
+  the page says that and asks the buyer not to pay from another wallet. **Try
+  again** looks for the payment on the ledger before it sends anything. Whoever
+  pays from another wallet all the same can pay twice.
 - A vault works with tokens that move exactly what they say. One that keeps
   part of a transfer, changes balances by itself or can be clawed back leaves
   less in the vault than its events name, and a payment that no longer fits is
@@ -185,6 +189,11 @@ an integrator can run into, with the reasons.
   and asks again, because a vault's cursor only moves forward. It goes on
   without such ledgers after forty passes, two minutes or more: by then the
   RPC has dropped them.
+- A server that lags can also make a webhook late. When the read after a
+  settlement does not show the paid event, the service looks once more about
+  five seconds later. When one pass settled two payments and that read shows
+  only the first, the second one's webhook waits for the next regular look, up
+  to a minute.
 - Webhook delivery is in order, so a shop that keeps refusing one event with
   an error holds back its own later ones until it takes that one. Settlements
   and other shops go on meanwhile. Only an event the service itself cannot
@@ -198,6 +207,10 @@ an integrator can run into, with the reasons.
 - The service answers web pages of any site, because a dashboard may be hosted
   elsewhere. Such a page can do what anyone can: read what the service says of
   a vault, and register one.
+- A port that is set and empty (`PORT=`) counts as none for the service and the
+  shop when each is started on its own. `npm run dev` and the examples that
+  listen take it for 0: the system then picks a free port, and the addresses
+  they print or call still say 0. Leave the variable out there.
 
 ## What the RPC no longer serves
 
@@ -210,7 +223,10 @@ an integrator can run into, with the reasons.
   the totals add up when every settlement is in view, which it knows because
   they come to what the vault says each invoice received; a transfer in those
   ledgers that was not counted would not show. When a settlement is missing it
-  says that the totals were not checked.
+  says that the totals were not checked. Nor does it say that they add up when
+  a transfer to an invoice was not counted and too little is in view to say
+  why: that one may have been passed over wrongly. A recording that goes on to
+  the ledgers the RPC still serves shows whether it was.
 - `verify` calls one harmless thing a mismatch for a while: a second full
   payment of an invoice that still waits behind the first, when the owner has
   already sent its money back. Once the reconciler has passed it, that is a
@@ -296,6 +312,9 @@ an integrator can run into, with the reasons.
   the line.
 - The one-press run signs for the amount that the shop's answer names, in test
   XLM, and for no more. It does not hold that against the price on its button.
+- When a payment fails, what Waybill says of it itself is in the page's
+  language. What a wallet or the network says is quoted as it came, mostly in
+  English.
 - An order's steps go by the ledger and the shop alone. While the service has
   put a settlement off, a payment from a wallet the page does not know of
   leaves the second step at *Waiting for the customer*, although the note
@@ -311,11 +330,24 @@ an integrator can run into, with the reasons.
   its port. It is no crash of a machine, though: the shop and the service run
   inside the demo's own process, and what is started again is a new server and
   a new service in that process, on the files of the old ones.
+- The demo's own service may pay more than a real one: up to 1,000 XLM in
+  network fees for one settlement and 4,000 in a day, where a service stops at
+  50 and 200 unless told otherwise. Each run settles a new vault's first
+  payment, the dearest kind. On a day when testnet asks more than 50 XLM for
+  one, the demo goes through and a payment through another service waits. The
+  first lines of the second act say so.
 - The merchant view of an order is a demonstration of what a shop could show
   its own staff, drawn from the demo shop's public answer. Waybill has no
   merchant sign-in, and nothing in that view is private to the shop.
-- The landing page and what moves on it were looked at in Chrome only; Safari
-  and Firefox were not tried.
+- The landing page and what moves on it were looked at in Chrome. In Firefox
+  only larger text was tried on it, and in Safari nothing. With Firefox's zoom
+  for text alone at 200%, in a window as narrow as a phone's, the strip that
+  follows the order still cuts off the two 503s and the seconds, the button for
+  Indonesian lies off the screen, and in the illustration a checkout's name
+  lies over what became of its order. Zooming the whole page does none of that.
+- With scripts switched off the landing page draws no button, since none could
+  do anything. When scripts are on and the page's own do not load, the buttons
+  are there and do nothing.
 - The site's headers do not stop two things yet that they could:
   [SECURITY.md](../SECURITY.md#what-is-still-open) names them.
 

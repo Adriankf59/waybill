@@ -50,10 +50,12 @@ them.
 What is trusted besides: Stellar's RPC, for which transfers there were; and
 for who built the contract, GitHub's runner and Sigstore's log
 ([deploy/RELEASE.md](deploy/RELEASE.md)). `npm run verify` holds what a
-reconciler did against the ledger, for any vault and without a key. The
-service is not trusted for two things it says: its recording of older payments
-fills no address into a refund, and the code hash it names is not what the
-dashboard deploys a new vault with.
+reconciler did against the ledger, for any vault and without a key. Past the
+RPC's seven days it needs a recording, and its notes name what it could not
+read or judge ([docs/limits.md](docs/limits.md#what-the-rpc-no-longer-serves)).
+The service is not trusted for two things it says: its recording of older
+payments fills no address into a refund, and the code hash it names is not what
+the dashboard deploys a new vault with.
 
 ## What the vault refuses
 
@@ -127,7 +129,8 @@ kept for visitors who have had none lately. What is left open is in
 ## On your own machine
 
 On a developer's machine `npm run dev` and the examples that listen answer
-`127.0.0.1` only, unless `WAYBILL_HOST` says otherwise. On 24 December 2026
+`127.0.0.1` only, unless `WAYBILL_HOST` names another address. Set and empty is
+the same as not set, there and for the service and the shop. On 24 December 2026
 `npm audit` found nothing in what `npm install` brings
 ([docs/running.md](docs/running.md#what-npm-install-prints)).
 

@@ -96,12 +96,19 @@ again are a new server and a new service on the old files, not new processes.
 ([recovery-lab.md](recovery-lab.md)).
 
 The demo reads no setting: it ignores every `WAYBILL_` variable, so that a
-real service's key can never sign in it. If the contract has been built
-locally the first act uploads that build and pays for its storage from faucet
-accounts of its own. When there is no build, or storing it costs more than the
-faucet gives an account, it deploys from the copy of the code already on
-testnet and says so. The second act always uses that copy, which is release
-`v0.1.0`.
+real service's key can never sign in it.
+
+It lets its own service pay more than a real one: up to 1,000 XLM in network
+fees for one settlement and 4,000 in a day, out of the faucet's money, where a
+service stops at 50 and 200 unless told otherwise. Most settlements take less
+than 0.1 XLM, but a new vault's first is the dearest kind: on 22 December 2026
+testnet asked 47.7 for one. The first lines of the second act say so.
+
+If the contract has been built locally the first act uploads that build and
+pays for its storage from faucet accounts of its own. When there is no build,
+or storing it costs more than the faucet gives an account, it deploys from the
+copy of the code already on testnet and says so. The second act always uses
+that copy, which is release `v0.1.0`.
 
 ## The web app
 
@@ -203,7 +210,7 @@ wallets the app offers against the overrides.
 ## Tests
 
 ```sh
-npm test       # reconciler, SDK, shop, release and web logic, 810 tests, no network
+npm test       # reconciler, SDK, shop, release and web logic, 834 tests, no network
 npm run demo:recovery   # a receiver outage replayed locally; no network either
 npm run trace:recovery  # the recording the recovery lab replays, made again
 npm run demo:recovery:testnet   # the same, around a recorded testnet payment; no network
@@ -227,9 +234,11 @@ artifact of the run. It can publish nothing; a release is made by
 
 A [third workflow](../.github/workflows/testnet-demo.yml) plays
 `npm run demo:outage` on testnet every six hours, and then looks up what the
-README cites (`npm run verify:evidence -- --strict`). It stands apart from CI
-because it depends on other people's servers: a red run can also mean that
-testnet did not answer, and the run's summary shows what each command printed.
+README cites (`npm run verify:evidence`): a cited id that is missing ends the
+run red, and a page of the live site that turned the runner away is printed as
+`NOT CHECKED`. It stands apart from CI because it depends on other people's
+servers: a red run can also mean that testnet did not answer, and the run's
+summary shows what each command printed.
 
 ## Building the contract
 
@@ -311,6 +320,8 @@ does not stop is in [SECURITY.md](../SECURITY.md#what-is-still-open).
 - Before a wallet is asked for a payment the page looks at the ledger for what
   was sent already, and signs for no more than is left
   ([limits.md](limits.md#payments-and-tokens)).
+- Of a payment that was signed and sent, and whose result it could not read,
+  the page says just that. It does not say that nothing was sent.
 - A vault that the dashboard deploys runs the released code
   (`PUBLISHED_WASM_HASH`), whatever the service names. Only under
   `npm run dev` does it run the contract built on this machine, when there is

@@ -89,7 +89,9 @@ page asks the ledger what was sent to that order's address in the last 2,000
 ledgers, close to three hours, so a payment made from another tab, or before a
 reload, is found and not made again. It takes off only what the reconciler has
 counted or will count: with anything else taken off, the order would stay a
-little short for good ([limits.md](limits.md#payments-and-tokens)). The
+little short for good ([limits.md](limits.md#payments-and-tokens)). When
+nothing was heard of a payment since it was signed and sent, the page says so,
+and **Try again** looks for it on the ledger before it sends anything. The
 seconds a run shows at the end are counted from the first press, also when it
 stood still in between; after a reload it says that it counts from there.
 

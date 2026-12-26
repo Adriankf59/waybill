@@ -88,8 +88,14 @@ counted are left out, and the result says to ask again.
 
 Ledgers that nobody read are named in a note. When the settlements in view
 come to what the vault says each invoice received, none is missing, and the
-last line still says that the totals add up. When one is missing, the note says
-which invoice does not add up and that the totals were not checked.
+last line still says that the totals add up. It does not in two cases. When a
+settlement is missing, the note says which invoice does not add up and that the
+totals were not checked. When a transfer to an invoice was not counted, and too
+little is in view to say why, a note says that. The last line is then
+`No mismatches in the settlements that could be checked.`, and the exit code is
+0 all the same: no mismatch was found, and one is not ruled out. A recording
+that goes on to the ledgers the RPC still serves, such as the live service's
+own, lets `verify` judge both.
 
 `npm run reconcile` is one pass of the service from a terminal, with the
 service's guard on what it signs and a limit on what a settlement may cost, for

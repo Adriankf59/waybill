@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { test } from "node:test";
 
+import { SERVICE_LIMITS } from "../../../scripts/outage.ts";
 import { SITE_STRINGS } from "../../../web/lib/site-strings.ts";
 import { feeLimits, otherFeeLimits } from "../../reconciler/src/costs.ts";
 import { smallestPart } from "../../reconciler/src/decide.ts";
@@ -20,6 +21,8 @@ const inFolder = (folder: string) => readdirSync(folder).filter((name) => name.e
 const PAGES = ["README.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md", "packages/sdk/README.md", ...inFolder("docs"), ...inFolder("deploy")];
 
 const textOf = (page: string) => readFileSync(page, "utf8").replaceAll("\r\n", "\n");
+/** A page's text without its line breaks, for a sentence that runs over one. */
+const flat = (page: string) => textOf(page).replace(/\s+/g, " ");
 /** A page's text without its code blocks: a `#` or a bracket in there is neither a heading nor a link. */
 const prose = (page: string) => textOf(page).replace(/^```[^]*?^```/gm, "");
 
@@ -123,7 +126,10 @@ test("what the pages say a command ends with is what it prints, and the numbers 
     assert.ok(table.includes(words.trim().replace(/, in$/, "")), `AGENTS.md no longer says "${words}"`);
     assert.ok(textOf(by).includes(words), `${by} no longer prints "${words}"`);
   }
-  const limits = textOf("docs/limits.md").replace(/\s+/g, " ");
+  // What `verify` ends with when it could not judge everything. Its exit code is 0 then too, so the page has to say the words.
+  const unsure = "No mismatches in the settlements that could be checked.";
+  assert.ok(textOf("packages/reconciler/src/report.ts").includes(unsure) && flat("docs/verify.md").includes(unsure), unsure);
+  const limits = flat("docs/limits.md");
   const { settlement, day } = feeLimits({});
   const other = otherFeeLimits({});
   for (const said of [
@@ -138,6 +144,11 @@ test("what the pages say a command ends with is what it prints, and the numbers 
     `at most ${sdk.MAX_RECORDED_EVENTS.toLocaleString("en")} events`,
   ]) {
     assert.ok(limits.includes(said), `docs/limits.md no longer says "${said}"`);
+  }
+  // The demo's own service may pay more than that.
+  const [one, all] = [SERVICE_LIMITS.WAYBILL_MAX_SETTLE_FEE, SERVICE_LIMITS.WAYBILL_MAX_DAILY_FEES].map((xlm) => Number(xlm).toLocaleString("en"));
+  for (const page of ["docs/limits.md", "docs/running.md"]) {
+    assert.ok(flat(page).includes(`up to ${one} XLM in network fees for one settlement and ${all} in a day`), `${page} gives the demo's service another limit`);
   }
 
   // The least a part payment has to bring was a hundredth of the invoice until 2026-12-24, and half the pages said so.

@@ -199,7 +199,7 @@ export const GUIDE: Record<Language, Guide> = {
           },
           { code: "recover" },
           {
-            p: "The RPC keeps about seven days of events. After a longer outage `gap` names the ledgers nobody could show: ask the vault about the orders still open from then. In the terminal, `npm run recover -- --vault <vault ID>` prints the same list for any vault.",
+            p: "The RPC keeps about seven days of events. After a longer outage `gap` names the ledgers nobody could show: ask the vault about the orders still open from then. In the terminal, `npm run recover -- --vault <vault ID>` prints the same list for any vault. With `--after <checkpoint>` it prints only what was paid since, and ends with exit code 1 when an order may be missing.",
           },
           { h3: "Without a server" },
           {
@@ -353,7 +353,7 @@ export const GUIDE: Record<Language, Guide> = {
         title: "Audit a vault",
         blocks: [
           {
-            p: "`npm run verify -- --vault <vault ID>` replays the ledger and checks that every payment was attributed to the invoice it was addressed to, in the right asset, for the right amount. It needs no key and works on any vault.",
+            p: "`npm run verify -- --vault <vault ID>` replays the ledger and checks that every payment was attributed to the invoice it was addressed to, in the right asset, for the right amount. It needs no key and works on any vault. What the RPC no longer keeps and no recording holds, it cannot check, and the result says so.",
           },
           { p: "**Run verify** in the dashboard does the same thing in your browser." },
         ],
@@ -491,7 +491,7 @@ export const GUIDE: Record<Language, Guide> = {
           },
           { code: "recover" },
           {
-            p: "RPC menyimpan event sekitar tujuh hari. Setelah gangguan yang lebih lama, `gap` menyebut ledger yang tidak bisa ditunjukkan siapa pun: tanyakan ke vault soal pesanan yang masih terbuka sejak saat itu. Di terminal, `npm run recover -- --vault <ID vault>` mencetak daftar yang sama untuk vault mana pun.",
+            p: "RPC menyimpan event sekitar tujuh hari. Setelah gangguan yang lebih lama, `gap` menyebut ledger yang tidak bisa ditunjukkan siapa pun: tanyakan ke vault soal pesanan yang masih terbuka sejak saat itu. Di terminal, `npm run recover -- --vault <ID vault>` mencetak daftar yang sama untuk vault mana pun. Dengan `--after <checkpoint>`, yang dicetak hanya pesanan yang dibayar sesudahnya, dan perintah itu berakhir dengan exit code 1 kalau mungkin ada pesanan yang terlewat.",
           },
           { h3: "Tanpa server" },
           {
@@ -645,7 +645,7 @@ export const GUIDE: Record<Language, Guide> = {
         title: "Audit sebuah vault",
         blocks: [
           {
-            p: "`npm run verify -- --vault <ID vault>` memutar ulang ledger dan memeriksa bahwa tiap pembayaran dicatat ke invoice yang dituju, dengan aset dan jumlah yang benar. Tidak butuh kunci dan bisa dipakai untuk vault mana pun.",
+            p: "`npm run verify -- --vault <ID vault>` memutar ulang ledger dan memeriksa bahwa tiap pembayaran dicatat ke invoice yang dituju, dengan aset dan jumlah yang benar. Tidak butuh kunci dan bisa dipakai untuk vault mana pun. Yang sudah tidak disimpan RPC dan tidak ada di rekaman tidak bisa diperiksa, dan hasilnya menyebutkan hal itu.",
           },
           { p: "**Jalankan verify** di dashboard melakukan hal yang sama di browser Anda." },
         ],

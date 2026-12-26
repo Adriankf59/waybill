@@ -54,7 +54,7 @@ and prints what each did, for you to hold against these words ([more transaction
 | Working product | The demo pays for an order on testnet while the shop's server is closed, ships it once, and ends with a count of checks | `npm run demo` |
 | Innovation | A shop that was down reads its paid orders back from the ledger itself, with no Waybill server, under the same event id the webhook carries | `npm run recover -- --vault …` ([in full below](#how-to-run)) |
 | Market fit | Shops that take stablecoins and the developers who build them. Testnet only, no outside users yet | [Integration guide](https://waybill.adrianfirmansyah.com/docs/) |
-| Code quality | 810 Node and 35 contract tests, which [CI](https://github.com/Adriankf59/waybill/actions/workflows/ci.yml) runs on every push to `main`, and what this page cites on testnet can be looked up | `npm run verify:evidence` |
+| Code quality | 834 Node and 35 contract tests, which [CI](https://github.com/Adriankf59/waybill/actions/workflows/ci.yml) runs on every push to `main`, and what this page cites on testnet can be looked up | `npm run verify:evidence` |
 
 ## What is new here
 
@@ -144,7 +144,7 @@ comes with an explorer link, and the scoreboard ends with
 | `npm run demo:outage` | The second act alone, in about a minute and a half | Testnet |
 | `npm run demo:recovery:testnet` | An outage simulated around a recorded testnet payment, in seconds | None |
 | `npm run demo:integration` | A shop's seven files, from an invoice to a shipped order, on a simulated vault | None |
-| `npm test` | 810 tests | None |
+| `npm test` | 834 tests | None |
 | `npm run verify:evidence` | Looks up what this page cites: that the ids exist, the transactions succeeded and the contracts run a known build. Prints what each transaction did, and ends with `Result: CONFIRMED` | Reads only |
 | `npm run recover -- --vault CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5` | The live shop's paid orders, with no Waybill server: testnet's RPC for the last seven days, this repository's recording before that | Reads only |
 | `npm run verify:deployment -- --strict` | Walks from the live contract back to its signed build: `VERIFIED on testnet`. Needs the [GitHub CLI](https://cli.github.com), signed in; without it the signature is reported as not checked and the result is `NOT VERIFIED` | Reads only |
