@@ -52,7 +52,7 @@ if (keys === null) {
   process.exit(1);
 }
 const shop = await startShop({
-  port: Number(process.env.WAYBILL_SHOP_PORT ?? 8790),
+  port: Number(process.env.WAYBILL_SHOP_PORT || 8790),
   host: process.env.WAYBILL_HOST,
   stateDir,
   keys,

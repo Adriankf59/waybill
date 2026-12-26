@@ -643,14 +643,15 @@ test("an event that is too large is nobody's: not counted, not recorded, and the
 
 // --- ledgers that nobody read ----------------------------------------------------------
 
-/** A vault with a paid invoice and an open one, recorded, and seen long after: the RPC has dropped what `happens` right after the recording ended. */
-async function seenLater(happens: (m: MemoryVault) => void = () => {}) {
+/** A vault with a paid invoice and an open one, recorded, and seen long after: the RPC has dropped what `happens` right after the recording ended. What happened `before` is in it. */
+async function seenLater(happens: (m: MemoryVault) => void = () => {}, before: (m: MemoryVault) => void = () => {}) {
   const m = new MemoryVault(KEY.publicKey());
   m.open(1000n);
   m.open(1000n);
   m.settle(parseEventId(m.pay(CUSTOMER, 1n, 1000n)), 1n, 1000n);
+  before(m);
   const vault = m.vault();
-  const record = (before?: Recording) => recordVault(vault.chain.server, vault.chain.networkPassphrase, vault.id, before);
+  const record = (held?: Recording) => recordVault(vault.chain.server, vault.chain.networkPassphrase, vault.id, held);
   const recording = await record();
   happens(m);
   m.wait(300);
@@ -723,6 +724,38 @@ test("the totals are not said to add up when a settlement lies in ledgers that n
   m.oldest = m.ledger - 100;
   const found = told(await verify(m.vault(), 0, cut));
   assert.deepEqual([found.ok, found.notes[0], found.notes.length], [true, `Transfer ${paid} to invoice 1 may have been counted by a settlement that is not in view.`, 2]);
+});
+
+// Found on 2026-12-26 (VER-1): once the RPC had dropped the end of a recording, a payment in it that had been passed over was no mismatch
+// any more. A note said that nobody can tell why it was not counted, and the last line cleared the vault of everything.
+test("a vault is not cleared of everything when nobody can say any more why a transfer was not counted", async () => {
+  // Invoice 2 is paid in full, and a crooked reconciler counts only what somebody pays after that.
+  let missed = "";
+  const old = await seenLater(undefined, (m) => {
+    missed = m.pay(CUSTOMER, 2n, 1000n);
+    const later = m.open(1000n);
+    m.settle(parseEventId(m.pay(ANOTHER, later, 1000n)), later, 1000n);
+  });
+  const report = await verify(old.vault, 0, old.recording);
+  assert.deepEqual([report.complete, told(report)], [
+    false,
+    {
+      ok: true,
+      mismatches: [],
+      notes: [
+        `Transfer ${missed} to invoice 2 was not counted: too little of the vault's history is in view to say why. No return of it to its sender is in view.`,
+        `${old.unread(report)} No settlement is in them: the ones in view add up to what the vault says each invoice received. A transfer in them that was not counted would not show here.`,
+      ],
+      says: "No mismatches in the settlements that could be checked.",
+    },
+  ]);
+  // In a recording that goes on to where the RPC begins, as the service's own does, it is still what it was.
+  assert.deepEqual(told(await verify(old.vault, 0, old.carriedOn)), {
+    ok: false,
+    mismatches: [`Transfer ${missed} of 1000 to invoice 2 was passed over while the invoice was open. A later transfer was counted before it, so it never will be.`],
+    notes: [],
+    says: "1 mismatch found.",
+  });
 });
 
 // --- all three, on histories nobody thought of ----------------------------------------

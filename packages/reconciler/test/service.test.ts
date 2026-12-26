@@ -292,8 +292,8 @@ async function running(t: TestContext, world: ReturnType<typeof testnet>, key: K
     register: (vaultId: unknown, client?: string) => call("POST", "/api/vaults", { id: vaultId }, client),
     status: async (vaultId: string) => (await call("GET", `/api/vaults/${vaultId}`)).body as unknown as Status,
     listed: () => service.info().vaults,
-    /** The address it listens on. */
-    host: () => (service.server.address() as AddressInfo).address,
+    /** The address and the port it listens on. */
+    at: () => service.server.address() as AddressInfo,
     /** Asks for a one-time value, signs a webhook request with it as `by`, and sends that so many times at the same moment. */
     setWebhook: async (vaultId: string, by: Keypair, times = 1) => {
       const { nonce } = (await call("POST", `/api/vaults/${vaultId}/webhook/challenge`)).body as { nonce: string };
@@ -779,6 +779,19 @@ test("a key that the owner has taken out of the account, or that needs others be
   assert.equal((await service.setWebhook(HERE, Keypair.random()))[0]?.body.error, "Not signed by the key of this vault's owner");
 });
 
+// Found on 2026-12-26 (SVC-2): `null` is JSON too. It was answered 500, "try again", and the operator's log had an error of the code's.
+test("a webhook request that lacks what it has to bring is told what to send, whatever JSON it is", async (t) => {
+  const key = Keypair.random();
+  const world = testnet(key);
+  world.add(HERE);
+  const service = await running(t, world, key, { vaults: [HERE] });
+  for (const body of [null, 5, "text", true, [], {}, { url: 1 }]) {
+    const answer = await service.call("PUT", `/api/vaults/${HERE}/webhook`, body);
+    assert.deepEqual(answer, { status: 400, body: { error: "Send url (or null), nonce and proof" } }, JSON.stringify(body));
+  }
+  assert.deepEqual(service.lines.filter((line) => line.startsWith("Request ")), []);
+});
+
 /* --------------------------------------------------------- where it listens */
 
 // Found on 2026-12-24 (F-4): `WAYBILL_HOST=` in a unit file is a setting, and
@@ -788,7 +801,9 @@ test("an empty WAYBILL_HOST is none, and not every address there is", async (t) 
   const key = Keypair.random();
   for (const options of [{}, { host: "" }]) {
     const service = await running(t, testnet(key), key, {}, options);
-    assert.equal(service.host(), "127.0.0.1");
-    assert.ok(service.lines.some((line) => line.startsWith("Listening on 127.0.0.1:")));
+    const { address, port } = service.at();
+    assert.equal(address, "127.0.0.1");
+    // Asked for any port that is free, as here, it says which one it got.
+    assert.ok(port !== 0 && service.lines.includes(`Listening on 127.0.0.1:${port}, counting clients by X-Real-IP`), service.lines.join("\n"));
   }
 });

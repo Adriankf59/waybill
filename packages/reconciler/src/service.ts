@@ -43,6 +43,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { Keypair, Networks, Operation, StrKey } from "@stellar/stellar-sdk";
 
@@ -562,8 +563,8 @@ export async function startService(
    * Sets, replaces or removes (`url: null`) a vault's webhook. The request
    * must be signed by the vault's owner over a nonce this service issued.
    */
-  async function setWebhook(id: string, body: { url?: unknown; nonce?: unknown; proof?: unknown }): Promise<[number, unknown]> {
-    const { url, nonce, proof } = body;
+  async function setWebhook(id: string, body: { url?: unknown; nonce?: unknown; proof?: unknown } | null): Promise<[number, unknown]> {
+    const { url, nonce, proof } = body ?? {};
     if ((url !== null && typeof url !== "string") || typeof nonce !== "string" || typeof proof !== "string") {
       return [400, { error: "Send url (or null), nonce and proof" }];
     }
@@ -647,7 +648,7 @@ export async function startService(
         }
         if (request.method === "GET") return send(response, 200, deliveries.status(id));
         if (request.method === "PUT") {
-          const [status, result] = await setWebhook(id, (await readJson(request)) as Record<string, unknown>);
+          const [status, result] = await setWebhook(id, (await readJson(request)) as Record<string, unknown> | null);
           return send(response, status, result);
         }
         return send(response, 404, { error: "Not found" });
@@ -680,7 +681,8 @@ export async function startService(
     server.once("error", reject);
     server.listen(options.port, host, resolve);
   });
-  log(`Listening on ${host}:${options.port}${trustProxy ? ", counting clients by X-Real-IP" : ""}`);
+  const { port } = server.address() as AddressInfo;
+  log(`Listening on ${host}:${port}${trustProxy ? ", counting clients by X-Real-IP" : ""}`);
   const { settlement, day } = spending.limits;
   log(`Pays at most ${formatUnits(settlement)} XLM in network fees for one settlement, and ${formatUnits(day)} for one vault in a day`);
   const other = spendingOnOthers.limits;

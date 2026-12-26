@@ -357,8 +357,9 @@ export interface VerifyReport {
   scannedTo: number;
   /**
    * Every settlement the vault ever made was in view, and so was the transfer
-   * each of them reports, so the totals were checked. There can be ledgers
-   * that nobody read all the same: a note names them.
+   * each of them reports, so the totals were checked. Of every transfer to an
+   * invoice that was not counted, the reason was in view as well. There can be
+   * ledgers that nobody read all the same: a note names them.
    */
   complete: boolean;
   invoices: Map<bigint, Invoice>;
@@ -510,10 +511,12 @@ async function snapshot(
 
   return (moving) => {
     const findings = [...audit({ transfers, settlements, invoices, allocated, cursor, scannedFrom, ranges, complete, gaps, vault: reading, moving }), ...asides];
+    // Why a transfer was not counted can be out of view. It may have been passed over then: no mismatch, and no clearance either.
+    const unjudged = findings.some(({ message }) => message.includes(WHY["not in view"]));
     return {
       scannedFrom: recording === null ? own.startLedger : scannedFrom,
       scannedTo,
-      complete: allInView && allChecked && !moving,
+      complete: allInView && allChecked && !unjudged && !moving,
       invoices,
       transfers: transfers.length,
       settlements: settlements.length,

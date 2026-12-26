@@ -284,9 +284,14 @@ export class Deliveries {
     if (hook === undefined) return;
     const health = this.health.get(id) ?? { failures: 0, nextAt: 0 };
     if (deps.now() < health.nextAt && !(paidJustNow && health.failures === 0)) return;
+    // `send` takes it out again, which shows below whether the shop was told anything in this call.
+    this.health.set(id, health);
     try {
       while (await this.round(id, hook));
-      if (this.hooks[id] === hook) this.health.set(id, { failures: 0, nextAt: deps.now() + HOOK_CATCH_UP_MS });
+      if (this.hooks[id] !== hook) return;
+      // An invoice was just paid, and there was nothing to tell: a node that is behind has answered. One more look follows soon, and not in a minute.
+      const missed = paidJustNow && this.health.get(id) === health;
+      this.health.set(id, { failures: 0, nextAt: deps.now() + (missed ? HOOK_RETRY_MS : HOOK_CATCH_UP_MS) });
     } catch (error) {
       // What went wrong at an address that was replaced meanwhile says nothing about the new one.
       if (this.hooks[id] !== hook) return;

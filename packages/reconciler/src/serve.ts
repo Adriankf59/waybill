@@ -5,7 +5,8 @@
  *
  * Settings, all optional (see `deploy/README.md` for a server set-up):
  *
- *   PORT                         port to listen on (8787)
+ *   PORT                         port to listen on (8787, also when it is set
+ *                                and empty)
  *   WAYBILL_HOST                 address to listen on (127.0.0.1, also when it
  *                                is set and empty); keep it behind a reverse
  *                                proxy with TLS
@@ -45,7 +46,7 @@ import { Chain } from "../../sdk/src/index.ts";
 import { startService } from "./service.ts";
 
 const service = await startService({
-  port: Number(process.env.PORT ?? 8787),
+  port: Number(process.env.PORT || 8787),
   host: process.env.WAYBILL_HOST,
   stateDir: process.env.WAYBILL_STATE_DIR ?? fileURLToPath(new URL("../../../.waybill", import.meta.url)),
   chain: new Chain(process.env.WAYBILL_RPC_URL, process.env.WAYBILL_NETWORK_PASSPHRASE),

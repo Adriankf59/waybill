@@ -20,7 +20,8 @@
  * prints one JSON object whose events are the ones a webhook carries
  * (`npm run -s recover -- …` keeps npm's own lines out of it). It exits with
  * 1 when an order may be missing: ledgers after `--after` that nobody could
- * show, or an invoice the vault does not call paid yet.
+ * show, an event that could not be read as a paid order, or an invoice the
+ * vault does not call paid yet.
  *
  * Settings come from the environment:
  *   WAYBILL_RECONCILER_SECRET   reconciler's secret key (reconcile only)
@@ -176,7 +177,7 @@ if (command === "recover") {
   const text = values.json ? JSON.stringify({ vault: vaultId, network: chain.networkPassphrase, after, ...found }, null, 2) : recoverLines(found, after).join("\n");
   // Waits until it is written: into a pipe that can go on in the background, and `process.exit` would cut off the end.
   await new Promise<void>((resolve) => process.stdout.write(`${text}\n`, () => resolve()));
-  process.exit(found.unconfirmed !== null || (after !== null && found.gap !== null) ? 1 : 0);
+  process.exit(found.unconfirmed !== null || found.unreadable > 0 || (after !== null && found.gap !== null) ? 1 : 0);
 }
 
 if (command === "record") {

@@ -378,6 +378,53 @@ test("events that are read in pieces are all told in one round, and a piece with
   assert.deepEqual([state.posts.length, hooks[VAULT_A].after, engine.status(VAULT_A).failing], [5, endOfLedger(299), false]);
 });
 
+// Found on 2026-12-26 (SVC-1): the round after a settlement found nothing when a node answered that was a ledger behind, and the
+// next one was a minute away. For that minute a shop had an order that was paid on the ledger and not in its own books.
+test("a payment that the first read after its settlement does not show is told on the next look, seconds later and not a minute", async () => {
+  // A shop that sold something lately, and one whose checkpoint is so far back that a round moves it also when there is nothing to tell.
+  for (const after of [19_990, 100]) {
+    const hooks = { [VAULT_A]: hook(idAt(after, 9)) };
+    const { state, deps } = world(hooks);
+    const reads: number[] = [];
+    const engine = new Deliveries(hooks, {
+      ...deps,
+      ownEvents: (vault, from) => {
+        reads.push(state.now - T0);
+        return deps.ownEvents(vault, from);
+      },
+    });
+    /** What the service does after every pass, one each three seconds. */
+    const passes = async (count: number) => {
+      for (let n = 0; n < count; n++) {
+        state.now += 3000;
+        await engine.deliver(VAULT_A, false);
+      }
+    };
+    state.invoices.set(`${VAULT_A}:7`, paidInvoice());
+
+    // Settled in ledger 20,001. The node that is asked has seen the one before it.
+    state.latest = 20_000;
+    await engine.deliver(VAULT_A, true);
+    state.latest = 20_001;
+    state.events.set(VAULT_A, [paidRaw(VAULT_A, 20_001, 7n)]);
+    await passes(25);
+    assert.deepEqual(state.posts.map(({ at, invoice }) => [at - T0, invoice]), [[6000, "7"]], `the first round past ${HOOK_RETRY_MS} ms`);
+    // One look more, and no row of them: with the shop told it is a minute to the next, as it is after any other round.
+    assert.deepEqual(reads, [0, 6000, 66_000]);
+    assert.equal(engine.status(VAULT_A).failing, false, "nothing has failed, so the shop's owner is not told that something has");
+
+    // Told in the very round that the settlement began, it is a minute at once.
+    state.now = T0 + 200_000;
+    state.latest = 20_040;
+    state.events.set(VAULT_A, [paidRaw(VAULT_A, 20_001, 7n), paidRaw(VAULT_A, 20_040, 8n)]);
+    state.invoices.set(`${VAULT_A}:8`, paidInvoice());
+    await engine.deliver(VAULT_A, true);
+    await passes(21);
+    assert.deepEqual(reads.slice(3), [200_000, 260_000]);
+    assert.deepEqual(state.posts.map(({ invoice }) => invoice), ["7", "8"]);
+  }
+});
+
 // Found on 2026-12-24 (SRV-14): a round went on with the address it had begun with, to the end of what was owed.
 test("an address that is replaced or removed in the middle of a round hears no more, and the new one goes on from the same checkpoint at once", async () => {
   for (const next of ["https://new.example/hook", null]) {
