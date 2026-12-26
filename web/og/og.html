@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<!--
+  What a shared link to the site shows: 1200 x 630, drawn into
+  web/public/og.png by render.mjs. Its look is the landing page's own
+  stylesheet, and its words are the landing page's first screen: a test
+  compares them with web/lib/site-strings.ts and web/lib/home.ts.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Waybill, as a link preview</title>
+    <link rel="stylesheet" href="../styles/site.css" />
+    <style>
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 424px;
+        gap: 48px;
+        height: 630px;
+        padding: 0 56px;
+        background: var(--ink);
+        color: var(--paper);
+      }
+      main > div {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 52px 0;
+      }
+      .logo {
+        font-size: 34px;
+      }
+      .logo svg {
+        width: 47px;
+        height: 36px;
+      }
+      h1 {
+        font-size: 61px;
+      }
+      p {
+        max-width: 22em;
+        margin-top: 26px;
+        font-size: 28px;
+        line-height: 1.35;
+        letter-spacing: -0.015em;
+        color: var(--body-dark);
+      }
+      .tape {
+        margin-top: 0;
+        padding: 150px 36px 44px;
+      }
+      .tape figcaption p {
+        max-width: none;
+        margin-top: 0;
+        font-size: 17px;
+        line-height: 1.5;
+        letter-spacing: 0;
+        color: var(--body);
+      }
+      .tape figcaption p + p {
+        font-size: 15px;
+      }
+      .tape b,
+      .tape__after {
+        font-size: 34px;
+      }
+      .tape__said {
+        font-size: 18px;
+      }
+      .tape > * {
+        animation: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div>
+        <span class="logo">
+          <svg viewBox="0 0 26 20" aria-hidden="true">
+            <path d="M3 3 L7.25 17 L11.5 6.5 L15.75 17 L20 3" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="square" />
+            <rect x="21" y="13.5" width="5" height="5" />
+          </svg>
+          <span>Waybill</span>
+        </span>
+        <div>
+          <h1><span>Paid on Stellar.</span> <span class="soft">Still waiting for the file?</span></h1>
+          <p>Stablecoin checkout on Stellar for online shops. A paid order still ships, even if your server was down when the money arrived.</p>
+        </div>
+      </div>
+      <figure class="tape">
+        <figcaption class="mono">
+          <p>Real testnet order, 23 Dec 2026</p>
+          <p>Refusals and timing: the shop’s own log</p>
+        </figcaption>
+        <ol>
+          <li data-s="paid">
+            <svg class="mark" data-kind="done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" /><path d="m7.4 12.5 3.1 3.1 6.1-6.8" /></svg>
+            <b>Paid on Stellar</b>
+          </li>
+          <li data-s="down">
+            <svg class="mark" data-kind="refused" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" /><path d="m8.6 8.6 6.8 6.8m0-6.8-6.8 6.8" /></svg>
+            <b>Shop offline</b> <span class="tape__said mono"><span>503</span> <span>503</span></span>
+          </li>
+          <li data-s="done">
+            <svg class="mark" data-kind="done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" /><path d="m7.4 12.5 3.1 3.1 6.1-6.8" /></svg>
+            <b>File released</b> <span class="tape__after">+34 s</span>
+          </li>
+        </ol>
+      </figure>
+    </main>
+  </body>
+</html>

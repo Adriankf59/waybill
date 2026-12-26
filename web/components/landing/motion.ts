@@ -1,293 +1,162 @@
 "use client";
-// The landing page's motion: eased wheel scrolling, the pinned flow section,
-// the dot cursor and the magnetic buttons. Each hook listens on the window
-// while the page is mounted and writes styles straight to the elements it
-// moves, so a frame never waits for React.
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+// When the landing page may move. Nothing moves that is off screen, in a tab
+// nobody looks at, or for a reader whose system asks for less motion: every
+// piece asks `useLive` first. How a piece moves is in `site.css`, and each
+// movement ends on the page as the server sent it. Scrolling is the reader's:
+// it is listened to here and never steered.
+import { useEffect, useState, type RefObject } from "react";
 
-import { clamp } from "./pieces.tsx";
-
-/** Follows the system setting, and marks <html> with `rm` so CSS can stand still too. */
-export function useReducedMotion() {
-  const [reduce, setReduce] = useState(false);
-  const ref = useRef(reduce);
+/** False on the server, and for a reader who asked for less motion. */
+export function useMotion(): boolean {
+  const [welcome, setWelcome] = useState(false);
   useEffect(() => {
-    const query = matchMedia("(prefers-reduced-motion: reduce)");
-    const sync = () => {
-      ref.current = query.matches;
-      setReduce(query.matches);
-      document.documentElement.classList.toggle("rm", query.matches);
-    };
+    const less = matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => setWelcome(!less.matches);
     sync();
-    query.addEventListener("change", sync);
-    return () => query.removeEventListener("change", sync);
+    less.addEventListener("change", sync);
+    return () => less.removeEventListener("change", sync);
   }, []);
-  return [reduce, ref] as const;
+  return welcome;
 }
 
-/* ---------------------------------------------------------- smooth scroll */
-
-const SCROLL_EASE = 0.1;
-
 /**
- * Wheel input eases toward its target instead of jumping. Touch, keyboard
- * and scrollbar dragging stay native and simply resync the target. In-page
- * links glide with the same easing. Returns `glideTo(top)`.
+ * Whether `part` may move now: it is on screen, the tab is looked at, and
+ * motion is welcome. With a `share`, that much of it has to have come into
+ * view first; from then on it counts until it has left.
  */
-export function useSmoothScroll(reduce: RefObject<boolean>) {
-  const state = useRef({ target: 0, current: 0, gliding: false });
-
-  const glideTo = useCallback((top: number) => {
-    const scroll = state.current;
-    const max = document.documentElement.scrollHeight - innerHeight;
-    scroll.target = clamp(top, 0, max);
-    if (scroll.gliding) return;
-    scroll.gliding = true;
-    scroll.current = scrollY;
-    const glide = () => {
-      scroll.current += (scroll.target - scroll.current) * SCROLL_EASE;
-      if (Math.abs(scroll.target - scroll.current) < 0.5) scroll.current = scroll.target;
-      scrollTo({ top: scroll.current, behavior: "instant" });
-      if (scroll.current === scroll.target) scroll.gliding = false;
-      else requestAnimationFrame(glide);
-    };
-    requestAnimationFrame(glide);
-  }, []);
-
+export function useLive(part: RefObject<Element | null>, share = 0): boolean {
+  const welcome = useMotion();
+  const [live, setLive] = useState(false);
   useEffect(() => {
-    const scroll = state.current;
-    scroll.target = scroll.current = scrollY;
-    const onWheel = (event: WheelEvent) => {
-      if (event.ctrlKey || reduce.current) return;
-      event.preventDefault();
-      const delta = event.deltaMode === 1 ? event.deltaY * 32 : event.deltaY;
-      glideTo((scroll.gliding ? scroll.target : scrollY) + delta);
-    };
-    const onScroll = () => {
-      if (!scroll.gliding) scroll.target = scroll.current = scrollY;
-    };
-    const onClick = (event: MouseEvent) => {
-      const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a[href^="#"]');
-      const hash = link?.getAttribute("href") ?? "";
-      const target = hash.length > 1 ? document.querySelector(hash) : null;
-      if (target === null || reduce.current) return;
-      event.preventDefault();
-      glideTo(target.getBoundingClientRect().top + scrollY);
-      history.replaceState(null, "", hash);
-    };
-    addEventListener("wheel", onWheel, { passive: false });
-    addEventListener("scroll", onScroll, { passive: true });
-    document.addEventListener("click", onClick);
+    const element = part.current;
+    if (element === null || !welcome) return;
+    let shown = false;
+    const sync = () => setLive(shown && document.visibilityState === "visible");
+    const watch = new IntersectionObserver(
+      (entries) => {
+        const now = entries.at(-1);
+        shown = now !== undefined && now.isIntersecting && (shown || now.intersectionRatio >= share);
+        sync();
+      },
+      { threshold: [0, share] },
+    );
+    watch.observe(element);
+    document.addEventListener("visibilitychange", sync);
     return () => {
-      removeEventListener("wheel", onWheel);
-      removeEventListener("scroll", onScroll);
-      document.removeEventListener("click", onClick);
+      watch.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+      setLive(false);
     };
-  }, [glideTo, reduce]);
-
-  return glideTo;
+  }, [part, share, welcome]);
+  return live;
 }
 
-/* -------------------------------------------------------- scroll timeline */
-
-const PANEL_OFFSET = 14; // how far each landed panel sits from the one beneath it
-const PANEL_GAP = 16;
+/** How long a page has to be still to be at rest, in milliseconds. */
+const STILL = 500;
 
 /**
- * What the page does as it scrolls: the nav's states, the hero leaving once
- * covered, and the flow section, where vertical scroll slides each panel in
- * from the right until it lands on the stack.
+ * What has `data-rise` rises into its place when the reader first gets to it.
+ * It waits out of sight only while the page is on the move. At rest every part
+ * of the page can be seen, reached or not: by whoever prints it, searches it,
+ * or takes a picture of the whole of it. What was on screen before it could
+ * wait is "seen": it stays where it is, and only what is drawn in it plays.
  */
-export function useScrollScene(parts: {
-  nav: RefObject<HTMLElement | null>;
-  hero: RefObject<HTMLElement | null>;
-  main: RefObject<HTMLElement | null>;
-  flow: RefObject<HTMLElement | null>;
-  reduce: RefObject<boolean>;
-  onStep: (step: number) => void;
-  onLeave: () => void;
-}) {
-  const latest = useRef(parts);
-  latest.current = parts;
-
+export function useArrivals(page: RefObject<HTMLElement | null>) {
+  const welcome = useMotion();
   useEffect(() => {
-    const wide = matchMedia("(min-width: 981px)");
-    let ticking = false;
-
-    const update = () => {
-      ticking = false;
-      const { nav, hero, main, flow, reduce, onStep, onLeave } = latest.current;
-      if (nav.current === null || hero.current === null || main.current === null || flow.current === null) return;
-      // The ledger readout in the nav belongs to the hero only.
-      nav.current.classList.toggle("is-top", scrollY < innerHeight * 0.5);
-      // Once the sheet has covered the hero, take it away so the sheet's closing
-      // lines uncover the footer rather than the hero still pinned behind it.
-      hero.current.classList.toggle("is-gone", scrollY > innerHeight * 1.5);
-      // As the footer comes into view the nav slides up and out of the way.
-      const leaving = main.current.getBoundingClientRect().bottom < innerHeight * 0.82;
-      if (leaving && !nav.current.classList.contains("is-away")) onLeave();
-      nav.current.classList.toggle("is-away", leaving);
-
-      const panels = [...flow.current.querySelectorAll<HTMLElement>(".panel")];
-      const first = panels[0];
-      if (first === undefined) return;
-      const pinned = wide.matches && !reduce.current;
-      const rect = flow.current.getBoundingClientRect();
-      const travel = Math.max(1, rect.height - innerHeight);
-      const q = clamp(-rect.top / travel) * (panels.length - 1);
-      const width = first.offsetWidth + PANEL_GAP;
-      panels.forEach((panel, index) => {
-        if (!pinned) {
-          panel.style.transform = "";
-          panel.classList.add("is-in");
-          return;
+    if (!welcome || page.current === null) return;
+    // What was not reached yet, in the order of the page.
+    let ahead = [...page.current.querySelectorAll<HTMLElement>("[data-rise]")];
+    let still = 0;
+    let moving = false;
+    const mark = (part: HTMLElement, state: "" | "wait" | "in" | "seen") => {
+      if (part.dataset.rise !== state) part.dataset.rise = state;
+    };
+    const watch = new IntersectionObserver(
+      (entries) => {
+        const reached = new Set(entries.filter((entry) => entry.isIntersecting).map((entry) => entry.target));
+        // Whoever jumps has passed what lies between.
+        const passed = Math.max(0, ...ahead.map((part, index) => (reached.has(part) ? index + 1 : 0)));
+        for (const part of ahead.splice(0, passed)) {
+          mark(part, !reached.has(part) ? "" : part.dataset.rise === "wait" ? "in" : "seen");
+          watch.unobserve(part);
         }
-        const x = index * PANEL_OFFSET + Math.max(0, index - q) * width;
-        panel.style.transform = `translate3d(${x.toFixed(1)}px, 0, 0)`;
-        if (q > index - 0.45 && rect.top < innerHeight * 0.6) panel.classList.add("is-in");
-      });
-      onStep(Math.round(q));
+      },
+      { rootMargin: "0px 0px -8% 0px" },
+    );
+    const rest = () => {
+      moving = false;
+      for (const part of ahead) mark(part, part.getBoundingClientRect().top < innerHeight && part.dataset.rise === "wait" ? "in" : "");
     };
-    const request = () => {
-      if (ticking) return;
-      ticking = true;
-      requestAnimationFrame(update);
+    const move = () => {
+      clearTimeout(still);
+      still = window.setTimeout(rest, STILL);
+      if (moving) return;
+      moving = true;
+      // What is on screen already stays as it is.
+      const below = ahead.map((part) => part.getBoundingClientRect().top >= innerHeight);
+      ahead.forEach((part, index) => below[index] && mark(part, "wait"));
     };
-    update();
-    addEventListener("scroll", request, { passive: true });
-    addEventListener("resize", request);
-    wide.addEventListener("change", request);
+    for (const part of ahead) watch.observe(part);
+    addEventListener("scroll", move, { passive: true });
     return () => {
-      removeEventListener("scroll", request);
-      removeEventListener("resize", request);
-      wide.removeEventListener("change", request);
+      removeEventListener("scroll", move);
+      clearTimeout(still);
+      watch.disconnect();
+      for (const part of ahead) mark(part, "");
+      ahead = [];
     };
-  }, []);
+  }, [page, welcome]);
 }
 
-/* ---------------------------------------------------------------- cursor */
+/** How long, in milliseconds, the light needs for about two thirds of the way to the pointer. */
+const LIGHT_LAG = 130;
 
 /**
- * A dot follows the pointer. It becomes a ring over links and buttons, and a
- * small label where the section asks for one (`data-cursor` names the text).
- * The hero's x/y readout and the magnetic buttons follow the same pointer.
+ * Lets the layers of `sky` follow the pointer over the section around it, each
+ * by its own `data-depth`: 1 goes where the pointer is, a small number shifts a
+ * little. Frames are asked for only while there is a way left to go.
  */
-export function usePointer(parts: {
-  cursor: RefObject<HTMLElement | null>;
-  label: RefObject<HTMLElement | null>;
-  x: RefObject<HTMLElement | null>;
-  y: RefObject<HTMLElement | null>;
-  reduce: RefObject<boolean>;
-  text: (key: string) => string;
-}) {
-  const latest = useRef(parts);
-  latest.current = parts;
-
+export function useLight(sky: RefObject<HTMLElement | null>, live: boolean) {
   useEffect(() => {
-    const root = document.documentElement;
-    const at = { x: -40, y: -40 };
-    let goal: { x: number; y: number } | null = null;
-    let cursorFrame = 0;
-    let pointerFrame = 0;
-
-    const follow = () => {
-      const cursor = latest.current.cursor.current;
-      if (goal === null || cursor === null) return;
-      at.x += (goal.x - at.x) * 0.3;
-      at.y += (goal.y - at.y) * 0.3;
-      cursor.style.setProperty("--x", `${at.x.toFixed(1)}px`);
-      cursor.style.setProperty("--y", `${at.y.toFixed(1)}px`);
-      const settled = Math.abs(goal.x - at.x) + Math.abs(goal.y - at.y) < 0.3;
-      cursorFrame = settled ? 0 : requestAnimationFrame(follow);
-    };
-
-    const MAGNET_RADIUS = 80;
-    const MAGNET_PULL = 8;
-    const onPointerFrame = () => {
-      pointerFrame = 0;
-      const { x, y } = latest.current;
-      if (goal === null) return;
-      if (x.current) x.current.textContent = String(Math.round(goal.x));
-      if (y.current) y.current.textContent = String(Math.round(goal.y));
-      for (const node of document.querySelectorAll<HTMLElement>(".magnetic")) {
-        const rect = node.getBoundingClientRect();
-        const dx = Math.max(rect.left - goal.x, 0, goal.x - rect.right);
-        const dy = Math.max(rect.top - goal.y, 0, goal.y - rect.bottom);
-        const strength = clamp(1 - Math.hypot(dx, dy) / MAGNET_RADIUS);
-        const cx = goal.x - (rect.left + rect.width / 2);
-        const cy = goal.y - (rect.top + rect.height / 2);
-        const length = Math.hypot(cx, cy) || 1;
-        const reach = Math.min(MAGNET_PULL, length) * strength;
-        node.style.setProperty("--mx", `${((cx / length) * reach).toFixed(2)}px`);
-        node.style.setProperty("--my", `${((cy / length) * reach).toFixed(2)}px`);
+    const section = sky.current?.parentElement;
+    if (!live || !section || !matchMedia("(hover: hover)").matches) return;
+    const layers = [...(sky.current as HTMLElement).querySelectorAll<HTMLElement>("[data-depth]")];
+    const light = layers[0] as HTMLElement;
+    const now = { x: 0, y: 0 };
+    let goal = { x: 0, y: 0 };
+    let frame = 0;
+    let last = 0;
+    const step = (time: number) => {
+      const part = 1 - Math.exp(-(time - last) / LIGHT_LAG);
+      last = time;
+      now.x += (goal.x - now.x) * part;
+      now.y += (goal.y - now.y) * part;
+      for (const layer of layers) {
+        const depth = Number(layer.dataset.depth);
+        layer.style.translate = `${(now.x * depth).toFixed(1)}px ${(now.y * depth).toFixed(1)}px`;
       }
+      frame = Math.hypot(goal.x - now.x, goal.y - now.y) > 0.5 ? requestAnimationFrame(step) : 0;
     };
-
-    const onMove = (event: PointerEvent) => {
-      const { cursor, label, reduce, text } = latest.current;
-      if (event.pointerType !== "mouse" || reduce.current || cursor.current === null) return;
-      if (goal === null) {
-        at.x = event.clientX;
-        at.y = event.clientY;
-        root.classList.add("has-cursor");
-      }
-      goal = { x: event.clientX, y: event.clientY };
-      if (!cursorFrame) cursorFrame = requestAnimationFrame(follow);
-      if (!pointerFrame) pointerFrame = requestAnimationFrame(onPointerFrame);
-
-      const target = event.target as Element | null;
-      const link = target?.closest?.("a, button, .row");
-      const labelled = link ? null : target?.closest?.<HTMLElement>("[data-cursor]");
-      cursor.current.classList.toggle("is-link", Boolean(link));
-      cursor.current.classList.toggle("is-label", Boolean(labelled));
-      if (labelled && label.current) label.current.textContent = text(labelled.dataset.cursor ?? "");
+    const go = (x: number, y: number) => {
+      goal = { x, y };
+      if (frame !== 0) return;
+      last = performance.now();
+      frame = requestAnimationFrame(step);
     };
-    const onLeave = () => root.classList.remove("has-cursor");
-    const onEnter = () => {
-      if (goal !== null) root.classList.add("has-cursor");
+    const follow = (event: PointerEvent) => {
+      if (event.pointerType === "touch") return;
+      const box = section.getBoundingClientRect();
+      // From where the light rests, which is where the stylesheet puts it.
+      go(event.clientX - box.left - light.offsetLeft - light.offsetWidth / 2, event.clientY - box.top - light.offsetTop - light.offsetHeight / 2);
     };
-
-    addEventListener("pointermove", onMove);
-    document.addEventListener("pointerleave", onLeave);
-    document.addEventListener("pointerenter", onEnter);
+    const home = () => go(0, 0);
+    section.addEventListener("pointermove", follow, { passive: true });
+    section.addEventListener("pointerleave", home);
     return () => {
-      removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerleave", onLeave);
-      document.removeEventListener("pointerenter", onEnter);
-      cancelAnimationFrame(cursorFrame);
-      cancelAnimationFrame(pointerFrame);
-      root.classList.remove("has-cursor");
+      section.removeEventListener("pointermove", follow);
+      section.removeEventListener("pointerleave", home);
+      cancelAnimationFrame(frame);
     };
-  }, []);
-}
-
-/* ------------------------------------------------------------ live ledger */
-
-/** The latest testnet ledger, read every few seconds while the page is visible. Null until known. */
-export function useLatestLedger(ms = 6000) {
-  const [ledger, setLedger] = useState<number | null>(null);
-  useEffect(() => {
-    const poll = async () => {
-      if (document.hidden) return;
-      try {
-        const response = await fetch("https://soroban-testnet.stellar.org", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getLatestLedger" }),
-        });
-        const sequence = ((await response.json()) as { result?: { sequence?: unknown } })?.result?.sequence;
-        if (typeof sequence === "number" && Number.isInteger(sequence)) setLedger(sequence);
-      } catch {
-        /* offline or blocked: keep the last known value */
-      }
-    };
-    void poll();
-    const timer = setInterval(() => void poll(), ms);
-    document.addEventListener("visibilitychange", poll);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", poll);
-    };
-  }, [ms]);
-  return ledger;
+  }, [sky, live]);
 }
