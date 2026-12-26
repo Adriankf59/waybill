@@ -3,10 +3,33 @@
 // Real wallets go through Stellar Wallets Kit, loaded on demand so a page
 // works without it. The demo wallet is a throwaway testnet key kept in this
 // browser, for trying the app with no extension installed.
-import { Keypair, TransactionBuilder, type Transaction } from "@stellar/stellar-sdk";
+import { Buffer } from "buffer";
+import type { Networks as KitNetworks } from "@creit.tech/stellar-wallets-kit/types";
+import { Address, Keypair, nativeToScVal, Networks, scValToNative, TransactionBuilder, type Transaction } from "@stellar/stellar-sdk";
 
-import { isFeeBump, type Signable, type Signer } from "../../packages/sdk/src/index.ts";
-import { chain } from "./config.ts";
+import { decide, openingsOf } from "../../packages/reconciler/src/decide.ts";
+import {
+  aboutInvoice,
+  comparePositions,
+  ContractError,
+  depositAddress,
+  fetchEvents,
+  held,
+  isFeeBump,
+  parseSettlement,
+  parseTransfer,
+  transfersTo,
+  Vault,
+  type Chain,
+  type Invoice,
+  type Position,
+  type Receipt,
+  type Signable,
+  type Signer,
+  type Transfer,
+} from "../../packages/sdk/src/index.ts";
+import { chain, XLM } from "./config.ts";
+import { owesTheSame, toView, type InvoiceView } from "./data.ts";
 
 /** The user said no in their wallet. Nothing was signed. */
 export class Declined extends Error {
@@ -34,13 +57,27 @@ export const DEMO_ID = "demo";
 const demoKey = (role: Role) => `waybill:demo-wallet:${role}`;
 const chosenKey = (role: Role) => `waybill:wallet:${role}`;
 
-async function demoWallet(role: Role, name: string, approve?: Approval): Promise<Wallet> {
-  let secret: string | null = null;
+/** The demo key this browser keeps. Null when there is none yet, and in private mode: a new key every visit. */
+function savedSecret(role: Role): string | null {
   try {
-    secret = localStorage.getItem(demoKey(role));
+    return localStorage.getItem(demoKey(role));
   } catch {
-    /* private mode: a new key every visit */
+    return null;
   }
+}
+
+/**
+ * The demo key lies in this browser in plain text, for test money. So it is
+ * neither opened nor used on another network, whatever the rest of the app is
+ * set to one day.
+ */
+function onlyOnTestnet(networkPassphrase: string) {
+  if (networkPassphrase !== Networks.TESTNET) throw new Error("The demo wallet is for testnet only");
+}
+
+async function demoWallet(role: Role, name: string, approve?: Approval): Promise<Wallet> {
+  onlyOnTestnet(chain.networkPassphrase);
+  const secret = savedSecret(role);
   let keypair: Keypair;
   if (secret === null) {
     keypair = Keypair.random();
@@ -60,6 +97,8 @@ async function demoWallet(role: Role, name: string, approve?: Approval): Promise
     publicKey: () => keypair.publicKey(),
     networkPassphrase: async () => chain.networkPassphrase,
     signTransaction: async (tx) => {
+      // The network is part of what is signed, so it is asked of the transaction itself.
+      onlyOnTestnet(tx.networkPassphrase);
       // A fee bump moves nothing: it pays the network, in test XLM, for the
       // transaction the customer has just approved. That is asked once.
       if (!isFeeBump(tx) && approve !== undefined && !(await approve(tx))) throw new Declined();
@@ -73,14 +112,31 @@ type Kit = typeof import("@creit.tech/stellar-wallets-kit/sdk").StellarWalletsKi
 let kitPromise: Promise<Kit> | null = null;
 function loadKit(): Promise<Kit> {
   kitPromise ??= (async () => {
-    const [{ StellarWalletsKit }, { defaultModules }] = await Promise.all([
+    const [{ StellarWalletsKit }, { defaultModules }, { GHOSTSIG_ID, GhostsigModule }] = await Promise.all([
       import("@creit.tech/stellar-wallets-kit/sdk"),
       import("@creit.tech/stellar-wallets-kit/modules/utils"),
+      import("@creit.tech/stellar-wallets-kit/modules/ghostsig"),
     ]);
-    StellarWalletsKit.init({ modules: defaultModules() });
+    // GHOSTSIG is a web page and no extension, so every browser is offered it. Unless it is told, it starts on mainnet, and nothing
+    // here can be paid from there.
+    const network = chain.networkPassphrase as KitNetworks;
+    const modules = defaultModules({ filterBy: ({ productId }) => productId !== GHOSTSIG_ID });
+    StellarWalletsKit.init({ network, modules: [...modules, new GhostsigModule({ network })] });
     return StellarWalletsKit;
   })();
   return kitPromise;
+}
+
+/** The one transfer of a token that `tx` makes, read from the transaction itself, or null when it does anything else. */
+export function transferIn(tx: Transaction): { asset: string; to: string; amount: bigint } | null {
+  const [operation, more] = tx.operations;
+  if (operation?.type !== "invokeHostFunction" || more !== undefined) return null;
+  if (operation.func.type !== "hostFunctionTypeInvokeContract") return null;
+  const { contractAddress, functionName, args } = operation.func.value;
+  if (functionName.toString() !== "transfer") return null;
+  const [, to, amount] = args.map((arg) => scValToNative(arg) as unknown);
+  if (typeof to !== "string" || typeof amount !== "bigint") return null;
+  return { asset: Address.fromScAddress(contractAddress).toString(), to, amount };
 }
 
 function looksDeclined(error: unknown): boolean {
@@ -184,4 +240,254 @@ export async function restoreWallet(role: Role, name: string, approve?: Approval
 
 export function forgetWallet(role: Role) {
   remember(role, null);
+}
+
+/* ------------------------------------------------ the demo wallet, paying by itself */
+// For a page that pays on one press: the press is the approval, so there is
+// no dialog. A payment by hand goes through `payShown`, below.
+
+/** Stays in an account that pays in XLM, for its minimum balance and the network's fee. */
+const XLM_RESERVE = 15_000_000n;
+
+/** XLM in an account, in its smallest unit. Nothing when there is no such account, as after a reset of testnet. */
+async function xlmIn(account: string): Promise<bigint> {
+  try {
+    return BigInt(scValToNative(await chain.read(XLM, "balance", new Address(account).toScVal())));
+  } catch (error) {
+    if (error instanceof ContractError) return 0n;
+    throw error; // it was not read, which says nothing of what is there
+  }
+}
+
+/**
+ * The customer's demo wallet with `amount` of XLM to spend. Friendbot fills
+ * it when this browser has none yet, and when what it holds does not do;
+ * `filled` says whether it had to. The press was a yes to that amount, and
+ * nobody is asked again. What is due is the vault's word, so a transfer of
+ * more, or of another token, is not signed.
+ */
+export async function filledDemoWallet(name: string, amount: bigint, approve: Approval): Promise<{ wallet: Wallet; filled: boolean }> {
+  const isNew = savedSecret("customer") === null;
+  const wallet = await connectWallet({ id: DEMO_ID, name }, "customer", async (tx) => {
+    const transfer = transferIn(tx);
+    if (transfer?.asset !== XLM || transfer.amount > amount) throw new Error("The vault asks for something else than the order's price. Nothing was signed");
+    return approve(tx);
+  });
+  if (isNew) return { wallet, filled: true }; // connecting has made and filled it
+  if ((await xlmIn(wallet.publicKey())) >= amount + XLM_RESERVE) return { wallet, filled: false };
+  await chain.fund(wallet.publicKey());
+  return { wallet, filled: true };
+}
+
+/** Where this browser notes the payment it signed for a deposit address. Every tab of it reads the same note. */
+const sentKey = (address: string) => `waybill:sent:${address}`;
+/** Looks at the ledger for such a payment, a second apart: longer than a transaction takes to get into one. */
+const SENT_LOOKS = 8;
+
+function noteSent(address: string, hash: string) {
+  try {
+    localStorage.setItem(sentKey(address), hash);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** The payment this browser signed for `address` before, if the ledger took it. */
+async function sentBefore(address: string): Promise<string | null> {
+  let hash: string | null = null;
+  try {
+    hash = localStorage.getItem(sentKey(address));
+  } catch {
+    /* ignore */
+  }
+  if (hash === null) return null;
+  const { status } = await chain.server.pollTransaction(hash, { attempts: SENT_LOOKS });
+  return status === "SUCCESS" ? hash : null;
+}
+
+/* ------------------------------------------------------ paying an invoice, once */
+// The vault does not know of a payment until it is reported, a few seconds
+// later, or as long as it takes when the service is down. By then it can have
+// been made: from another tab, by hand before a reload, or from somebody
+// else's wallet. So before anything is signed the ledger itself is asked what
+// was sent to the invoice, and what is there is not paid again; when it does
+// not answer, nothing is signed either.
+
+/** Ledgers a payment is looked for in, close to three hours of them: an order of the demo shop can be paid for one. */
+const LOOK_BACK = 2_000;
+/** Reads of those ledgers, a second apart, until one goes as far as what was already read of the invoice. */
+const CATCH_UP_LOOKS = 10;
+
+/** An invoice as its vault has it, and the newest ledger of the node that said so: what happened to it since is in later ones. */
+async function readInvoice(vault: string, id: bigint): Promise<{ invoice: Invoice | null; asOf: number }> {
+  let asOf = 0;
+  const noting: Chain = Object.create(chain);
+  noting.read = async (...ask) => {
+    const { value, ledger } = await chain.readAt(...ask);
+    asOf = ledger;
+    return value;
+  };
+  const invoice = await new Vault(noting, vault).invoice(id);
+  return { invoice, asOf };
+}
+
+/**
+ * The transfers into a vault and its events about one invoice, and the
+ * ledger's clock. Behind one address there can be several nodes. One that has
+ * not got to `asOf` shows a payment as not counted that is, or not where the
+ * invoice was opened, so it is asked again.
+ */
+async function eventsUntil(asOf: number, vault: string, id: bigint) {
+  for (let look = 1; look <= CATCH_UP_LOOKS; look++) {
+    const { sequence, closeTime } = await chain.server.getLatestLedger();
+    const { events, latestLedger } = await fetchEvents(chain.server, [transfersTo(vault), aboutInvoice(vault, id)], sequence - LOOK_BACK);
+    if (latestLedger >= asOf) return { events, now: Number(closeTime) };
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error("The network does not show its newest ledgers yet; try again in a moment");
+}
+
+/** What a vault will have received for an invoice, and the last payment in it: null when that one is older than the ledgers that were read. */
+interface Sent {
+  received: bigint;
+  last: { hash: string; ledger: number } | null;
+}
+
+/**
+ * What was sent to an invoice, by the rules the reconciler goes by: what the
+ * vault had counted when it was read, what it has counted since, and what
+ * `decide` will have it count next. Anybody can send to an invoice's address,
+ * as little as they like and before it is opened, and the reconciler passes
+ * over that. So it may not be left out of a payment either: an invoice that is
+ * one unit short is never paid.
+ */
+async function sentTo(vault: string, id: bigint, invoice: Invoice, asOf: number): Promise<Sent> {
+  const { events, now } = await eventsUntil(asOf, vault, id);
+  // What reaches the vault after the expiry is not counted, and it goes by the ledger's clock, not by this device's.
+  if (toView(vault, id, invoice, null, now * 1000).status === "expired") throw new Error("This invoice is expired");
+  let received = invoice.received;
+  let counted: Position | null = null;
+  for (const event of events) {
+    const settlement = parseSettlement(event);
+    if (settlement?.invoiceId !== id) continue;
+    counted = settlement.reported;
+    if (event.ledger > asOf) received += settlement.amount;
+  }
+  const opened = openingsOf(events).get(id);
+  let last: Transfer | null = null;
+  for (const event of events) {
+    const one = parseTransfer(event);
+    if (one === null || one.to !== vault || one.muxId !== id) continue;
+    // The vault counts in the order of the ledger. What lies before the last one it has counted is counted too, or passed over for good.
+    const isNext = counted === null || comparePositions(one.position, counted) > 0;
+    if (isNext && decide(one, { ...invoice, received }, now, opened).action === "skip") continue;
+    if (isNext) received += one.amount;
+    last = one;
+  }
+  return { received, last: last === null ? null : { hash: last.txHash, ledger: last.ledger } };
+}
+
+/** Thrown in place of a signature: by what the ledger shows, less is left to pay than the transaction would send. */
+class OnItsWay extends Error {
+  constructor(
+    readonly sent: Sent,
+    /** What is left to pay. */
+    readonly left: bigint,
+  ) {
+    super("Another payment of this invoice is on the ledger already");
+    this.name = "OnItsWay";
+  }
+}
+
+/**
+ * Sends `amount` to an invoice's deposit address in a plain transfer, unless
+ * the ledger shows that less is left to pay. That is asked once the
+ * transaction has its sequence number: a payment from this same wallet that
+ * gets into a ledger from then on carries the same number, and the ledger
+ * takes only one of the two. And what is signed is noted in this browser, so
+ * that a run that comes in the seconds before it is in a ledger waits for that
+ * one instead of making another.
+ */
+function send(wallet: Wallet, vault: string, id: bigint, { invoice, asOf }: { invoice: Invoice; asOf: number }, amount: bigint, onSigned?: () => void): Promise<Receipt> {
+  const address = depositAddress(vault, id);
+  const signer: Signer = {
+    publicKey: () => wallet.publicKey(),
+    signTransaction: async (tx, networkPassphrase) => {
+      // A fee bump carries a payment that was looked for a moment ago.
+      if (!isFeeBump(tx)) {
+        const sent = await sentTo(vault, id, invoice, asOf);
+        const left = invoice.amount - held({ ...invoice, received: sent.received });
+        if (left < amount) throw new OnItsWay(sent, left);
+      }
+      const signed = await wallet.signTransaction(tx, networkPassphrase);
+      noteSent(address, Buffer.from(signed.hash()).toString("hex"));
+      onSigned?.();
+      return signed;
+    },
+  };
+  return chain.invoke(
+    signer,
+    invoice.asset,
+    "transfer",
+    new Address(wallet.publicKey()).toScVal(),
+    new Address(address).toScVal(),
+    nativeToScVal(amount, { type: "i128" }),
+  );
+}
+
+/**
+ * Pays an invoice from `wallet` without asking: the invoice is read again
+ * right before, and what it still owes is sent. `fresh` says that this call
+ * sent the payment; one that was there already is not made twice, and its
+ * transaction is null when only the vault's word says that it was.
+ */
+export async function payInvoice(wallet: Wallet, vault: string, id: bigint): Promise<{ tx: string | null; fresh: boolean }> {
+  const before = await sentBefore(depositAddress(vault, id));
+  if (before !== null) return { tx: before, fresh: false };
+  const { invoice, asOf } = await readInvoice(vault, id);
+  if (invoice === null) throw new Error("The vault has no such invoice");
+  const { status, due } = toView(vault, id, invoice, null);
+  if (status === "paid") return { tx: null, fresh: false };
+  if (due === 0n) throw new Error(`This invoice is ${status}`);
+  let amount = due;
+  for (;;) {
+    try {
+      const receipt = await send(wallet, vault, id, { invoice, asOf }, amount);
+      return { tx: receipt.hash, fresh: true };
+    } catch (error) {
+      if (!(error instanceof OnItsWay)) throw error;
+      if (error.left <= 0n) return { tx: error.sent.last?.hash ?? null, fresh: false };
+      amount = error.left; // a part of it is there: the rest is paid, and no more
+    }
+  }
+}
+
+/** What came of a press on a page's Pay button. */
+export type Pressed =
+  /** The ledger shows all of it: sent by this press (`fresh`), or there before it. */
+  | { paid: true; fresh: boolean; tx: { hash: string; ledger: number } | null }
+  /** Nothing was signed: the invoice asks for something else than the page showed. */
+  | { paid: false; invoice: Invoice | null; seen: bigint };
+
+/**
+ * Pays what a page shows of an invoice, by hand. What the page shows can be
+ * one poll old, and a payment on its way to the vault is not in it at all. So
+ * the invoice is read again and the ledger is asked, and when less is left
+ * than was shown nothing is signed: the page takes the new state, and the
+ * payer decides from that. `seen` is what the last such look brought
+ * (`toView`). `onSigned` is called once the wallet has said yes.
+ */
+export async function payShown(wallet: Wallet, vault: string, id: bigint, shown: InvoiceView, seen: bigint, onSigned: () => void): Promise<Pressed> {
+  const { invoice, asOf } = await readInvoice(vault, id);
+  if (invoice === null) return { paid: false, invoice, seen };
+  const now = toView(vault, id, invoice, null, Date.now(), seen);
+  if (now.asset !== shown.asset || !owesTheSame(shown, now)) return { paid: false, invoice, seen };
+  try {
+    const { hash, ledger } = await send(wallet, vault, id, { invoice, asOf }, shown.due, onSigned);
+    return { paid: true, fresh: true, tx: { hash, ledger } };
+  } catch (error) {
+    if (!(error instanceof OnItsWay)) throw error;
+    if (error.left <= 0n) return { paid: true, fresh: false, tx: error.sent.last };
+    return { paid: false, invoice, seen: error.sent.received };
+  }
 }

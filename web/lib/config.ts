@@ -2,6 +2,7 @@
 // that `npm run dev` starts next to it.
 import { Asset } from "@stellar/stellar-sdk";
 
+import type { PutOffBy } from "../../packages/reconciler/src/costs.ts";
 import { Chain, knownAssets, parseRecording, type KnownAsset, type Recording } from "../../packages/sdk/src/index.ts";
 
 export const chain = new Chain();
@@ -129,9 +130,28 @@ export interface WaitingPayout {
   code: number;
 }
 
+/** A payment that has arrived and that the service does not settle for now, because of what that costs. Every later one waits behind it. */
+export interface PutOff {
+  /** The number of its invoice, as text. */
+  invoice: string;
+  /** Position of the payment's transfer, as text. */
+  transfer: string;
+  by: PutOffBy;
+  /** When the service tries it again, as an ISO date. */
+  until: string;
+}
+
+export interface VaultWatch {
+  watched: boolean;
+  waiting: WaitingPayout | null;
+  putOff: PutOff | null;
+  /** What ended the service's last pass over the vault, in its own words. They are English. */
+  lastError: string | null;
+}
+
 /** What the service says about a vault, or null when it can't be reached. */
-export async function vaultWatch(id: string): Promise<{ watched: boolean; waiting: WaitingPayout | null } | null> {
-  // A service from before it said so leaves `waiting` out.
-  const result = await api<{ watched: boolean; waiting?: WaitingPayout | null }>(`/api/vaults/${id}`);
-  return result === null ? null : { watched: result.watched, waiting: result.waiting ?? null };
+export async function vaultWatch(id: string): Promise<VaultWatch | null> {
+  // A service from before it said so leaves the rest out, and so does one that does not watch the vault.
+  const result = await api<Pick<VaultWatch, "watched"> & Partial<VaultWatch>>(`/api/vaults/${id}`);
+  return result === null ? null : { watched: result.watched, waiting: result.waiting ?? null, putOff: result.putOff ?? null, lastError: result.lastError ?? null };
 }

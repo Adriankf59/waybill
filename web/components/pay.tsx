@@ -2,27 +2,31 @@
 // Pay page. One invoice, named by ?vault= and ?id= in the link, read from the
 // vault on testnet. Paying is a plain token transfer to the invoice's deposit
 // address; the page then waits for the reconciler to settle it.
-import { Address, nativeToScVal, Networks, StrKey, type Transaction } from "@stellar/stellar-sdk";
+import { Networks, StrKey, type Transaction } from "@stellar/stellar-sdk";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { Vault, type Invoice, type Signer } from "../../packages/sdk/src/index.ts";
+import { smallestPart } from "../../packages/reconciler/src/decide.ts";
+import { Vault, type Invoice } from "../../packages/sdk/src/index.ts";
 import { useAsk } from "../hooks/ask.ts";
 import { useHydrated } from "../hooks/hydrated.ts";
 import { useLanguage, useT } from "../hooks/language.tsx";
 import { usePoll } from "../hooks/poll.ts";
-import { assetOf, chain, explorerTx, vaultRecording } from "../lib/config.ts";
-import { attentionOf, loadPaidRecord, metaFromLink, owesTheSame, qrWord, toView, type InvoiceView, type PaidRecord } from "../lib/data.ts";
+import { assetOf, chain, explorerTx, vaultRecording, vaultWatch, type PutOff } from "../lib/config.ts";
+import { attentionOf, loadPaidRecord, metaFromLink, qrWord, toView, type InvoiceView, type PaidRecord } from "../lib/data.ts";
+import { EXAMPLE_INVOICE } from "../lib/example.ts";
 import { money } from "../lib/format.ts";
 import { qrPath } from "../lib/qr.ts";
 import { addTrustline, buyWithXlm, describe, holding, type Holding } from "../lib/tokens.ts";
 import { invoiceLabel, reason, shorten, when } from "../lib/ui.ts";
-import { Declined, restoreWallet, type Wallet } from "../lib/wallet.ts";
+import { Declined, payShown, restoreWallet, transferIn, type Wallet } from "../lib/wallet.ts";
 import { AppHeader, ArrowIcon, CopyButton, Dialog, Message, Spinner, StatusChip } from "./ui.tsx";
 import { useWalletPicker } from "./wallet-dialog.tsx";
 
 const POLL_MS = 4000;
+/** How often the service is asked whether it has put off settling. It asks for a price again once a minute, and waits longer than this after a failure. */
+const PUT_OFF_POLL_MS = 10_000;
 /** How often the ledger is asked again for a payment's record before the page says it cannot be read. */
 const RECORD_TRIES = 4;
 /** Left in the wallet for the account's minimum balance and the network fee, when paying in XLM. */
@@ -37,7 +41,7 @@ interface Chain {
   owner: string | null;
 }
 
-/** What the link names: a vault, an invoice number and its unchecked details. */
+/** What the link names: a vault, an invoice number and its unchecked details. `bare` when it does not try to name any. */
 function useLinkParams() {
   const params = useSearchParams();
   return useMemo(() => {
@@ -45,7 +49,7 @@ function useLinkParams() {
     const vaultId = vault !== null && StrKey.isValidContract(vault) ? vault : null;
     const id = params.get("id") ?? "";
     const invoiceId = /^\d{1,20}$/.test(id) && BigInt(id) >= 1n ? BigInt(id) : null;
-    return { vaultId, invoiceId, linkMeta: metaFromLink(params.get("d")) };
+    return { vaultId, invoiceId, linkMeta: metaFromLink(params.get("d")), bare: !["vault", "id", "d"].some((name) => params.has(name)) };
   }, [params]);
 }
 
@@ -55,9 +59,67 @@ interface Approval {
   rows: [label: string, value: string][];
 }
 
-/** The invoice comes from the link, which the server does not have: until hydration only the header is drawn. */
+/** The invoice comes from the link, which the server does not have: until hydration only the header is drawn, and for a reader without scripts what the page is. */
 export function PayPage() {
-  return useHydrated() ? <Pay /> : <AppHeader nav={false} />;
+  const t = useT();
+  if (useHydrated()) return <Pay />;
+  return (
+    <>
+      <AppHeader nav={false} />
+      <noscript>
+        <main className="shop">
+          <PayHead />
+          <p>{t("pay.noscript")}</p>
+        </main>
+      </noscript>
+    </>
+  );
+}
+
+function PayHead() {
+  const t = useT();
+  return (
+    <header className="shop__head">
+      <h1>{t("pay.title")}</h1>
+      <p>{t("pay.none.lede")}</p>
+    </header>
+  );
+}
+
+/**
+ * The page when its link names no invoice. Someone who came to the address
+ * itself is told what it is for and gets two ways to see it with an invoice. A
+ * payer whose link was meant to name one is told which part of it is missing,
+ * and is not sent anywhere else.
+ */
+export function NoInvoice({ lacks }: { lacks: "vault" | "invoice" | null }) {
+  const t = useT();
+  return (
+    <>
+      <AppHeader />
+      <main className="shop">
+        <PayHead />
+        {lacks === null ? (
+          <>
+            <Message title={t("pay.none.here")} />
+            <div className="invoice__row">
+              <Link className="btn btn--blue" href="/shop/">
+                <ArrowIcon />
+                <span>{t("pay.none.shop")}</span>
+              </Link>
+              {/* A plain link: it opens this same page anew, and what the page keeps belongs to one invoice. */}
+              <a className="btn btn--ghost" href={EXAMPLE_INVOICE}>
+                <ArrowIcon />
+                <span>{t("pay.none.example")}</span>
+              </a>
+            </div>
+          </>
+        ) : (
+          <Message kind="warn" title={t(lacks === "vault" ? "pay.noVault" : "pay.noInvoice")} detail={t("pay.missingAsk")} />
+        )}
+      </main>
+    </>
+  );
 }
 
 /**
@@ -80,11 +142,15 @@ export function usePayFlow(vaultId: string | null, invoiceId: bigint | null, lin
   const [prepareError, setPrepareError] = useState("");
   const [wrongNetwork, setWrongNetwork] = useState(false);
   const [tx, setTx] = useState<{ hash: string; ledger: number } | null>(null);
+  /** Whether the payment was on the ledger before the button was pressed, so that nothing was sent now. */
+  const [already, setAlready] = useState(false);
+  /** What the vault will have received for the invoice, by the last look at the ledger. */
+  const [seen, setSeen] = useState(0n);
   const [error, setError] = useState("");
   const [data, setData] = useState<Chain>({ loaded: false, offline: false, invoice: null, owner: null });
 
   const invoice: InvoiceView | null =
-    vaultId === null || invoiceId === null || data.invoice === null ? null : toView(vaultId, invoiceId, data.invoice, linkMeta);
+    vaultId === null || invoiceId === null || data.invoice === null ? null : toView(vaultId, invoiceId, data.invoice, linkMeta, Date.now(), seen);
   const invoiceRef = useRef(invoice);
   invoiceRef.current = invoice;
   /** The asset the invoice is in, when the app knows it (XLM or USDC). */
@@ -108,6 +174,14 @@ export function usePayFlow(vaultId: string | null, invoiceId: bigint | null, lin
     }
   }, [vault, invoiceId, data.owner]);
   usePoll(refresh, POLL_MS);
+
+  // A payment can be on the ledger and stay uncounted because of what settling
+  // it costs, and only the service that settles knows. It is asked for as long
+  // as the invoice takes a payment, not only after one was sent from here: the
+  // payer may be using a wallet this page knows nothing of.
+  const payable = invoice?.status === "awaiting" || invoice?.status === "partial";
+  const [putOff, setPutOff] = useState<PutOff | null>(null);
+  usePoll(async () => setPutOff(vaultId === null ? null : ((await vaultWatch(vaultId))?.putOff ?? null)), PUT_OFF_POLL_MS, payable);
 
   // Once the invoice is paid, the page is its receipt: who paid, when, and in
   // which transactions, read from the ledger for anyone who opens the link.
@@ -177,13 +251,14 @@ export function usePayFlow(vaultId: string | null, invoiceId: bigint | null, lin
           ],
         };
       } else {
-        const current = invoiceRef.current;
-        if (current === null) return false;
+        // What is signed, and not what the page shows of the invoice at this moment.
+        const transfer = transferIn(transaction);
+        if (transfer === null) return false;
         shown = {
           title: say("approve.title"),
           rows: [
-            [say("approve.to"), current.address],
-            [say("approve.amount"), `${money(current.due)} ${knownRef.current?.code ?? ""}`],
+            [say("approve.to"), transfer.to],
+            [say("approve.amount"), `${money(transfer.amount)} ${assetOf(transfer.asset)?.code ?? shorten(transfer.asset, 4)}`],
           ],
         };
       }
@@ -224,44 +299,20 @@ export function usePayFlow(vaultId: string | null, invoiceId: bigint | null, lin
 
   const pay = async () => {
     const current = invoiceRef.current;
-    const asset = knownRef.current;
-    if (current === null || wallet === null || asset === undefined) return connect();
-    if (vault === null || vaultId === null || invoiceId === null) return;
+    if (current === null || wallet === null || knownRef.current === undefined) return connect();
+    if (vaultId === null || invoiceId === null) return;
     setPhase("confirm");
-    // What the page shows can be one poll old. Read the invoice again, so one
-    // that was settled, closed or paid in part meanwhile is not paid a second
-    // time: the page takes the new state and the payer decides from that.
     try {
-      const found = await vault.invoice(invoiceId);
-      if (found === null || !owesTheSame(current, toView(vaultId, invoiceId, found, linkMeta))) {
-        setData((now) => ({ ...now, loaded: true, offline: false, invoice: found }));
+      const came = await payShown(wallet, vaultId, invoiceId, current, seen, () => setPhase("sending"));
+      if (!came.paid) {
+        // Nothing was signed. The page takes the new state, and the payer decides from that.
+        setSeen(came.seen);
+        setData((now) => ({ ...now, loaded: true, offline: false, invoice: came.invoice }));
         setPhase("connected");
         return;
       }
-    } catch (failure) {
-      setPhase("failed");
-      setError(reason(failure));
-      return;
-    }
-    // Tells the page when the wallet has signed, so it can say "sending".
-    const signer: Signer = {
-      publicKey: () => wallet.publicKey(),
-      signTransaction: async (transaction, passphrase) => {
-        const signed = await wallet.signTransaction(transaction, passphrase);
-        setPhase("sending");
-        return signed;
-      },
-    };
-    try {
-      const receipt = await chain.invoke(
-        signer,
-        asset.contract,
-        "transfer",
-        new Address(wallet.publicKey()).toScVal(),
-        new Address(current.address).toScVal(),
-        nativeToScVal(current.due, { type: "i128" }),
-      );
-      setTx({ hash: receipt.hash, ledger: receipt.ledger });
+      setTx(came.tx);
+      setAlready(!came.fresh);
       setPhase("sent");
     } catch (failure) {
       setPhase(failure instanceof Declined ? "declined" : "failed");
@@ -310,6 +361,9 @@ export function usePayFlow(vaultId: string | null, invoiceId: bigint | null, lin
     wrongNetwork,
     /** The payment's transaction: the one this browser sent, or else the last one the ledger shows. */
     tx: shownTx,
+    already,
+    /** The payment the service does not settle for now, in this vault: this invoice's, or one that everything after it waits behind. */
+    putOff: payable ? putOff : null,
     error,
     data,
     invoice,
@@ -358,6 +412,7 @@ export function PayActions({ flow, receipt = true }: { flow: PayFlow; receipt?: 
       prepareError={flow.prepareError}
       onPrepare={(step) => void flow.prepare(step)}
       tx={flow.tx}
+      already={flow.already}
       record={flow.record}
       receipt={receipt}
       error={flow.error}
@@ -404,18 +459,18 @@ export function PayDialogs({ flow }: { flow: PayFlow }) {
 function Pay() {
   const t = useT();
   const { lang } = useLanguage();
-  const { vaultId, invoiceId, linkMeta } = useLinkParams();
+  const { vaultId, invoiceId, linkMeta, bare } = useLinkParams();
   const flow = usePayFlow(vaultId, invoiceId, linkMeta);
   const { phase, wallet, held, wrongNetwork, data, invoice, code, isKnown, merchant, noTrust, poor } = flow;
   const shownTx = flow.tx;
+  if (vaultId === null || invoiceId === null) return <NoInvoice lacks={bare ? null : vaultId === null ? "vault" : "invoice"} />;
 
   /* --------------------------------------------------------------- render */
 
   let card: ReactNode;
   const qr = qrWord({ named: vaultId !== null && invoiceId !== null, loaded: data.loaded, status: invoice?.status ?? null, sent: phase === "sent" });
   let steps: Step[] = [];
-  if (vaultId === null || invoiceId === null) card = <EmptyCard id={invoiceId} title={t("pay.noVault")} detail={t("pay.missingAsk")} />;
-  else if (!data.loaded) card = <EmptyCard id={invoiceId} title={data.offline ? t("pay.offline") : t("pay.loading")} />;
+  if (!data.loaded) card = <EmptyCard id={invoiceId} title={data.offline ? t("pay.offline") : t("pay.loading")} />;
   else if (invoice === null) card = <EmptyCard id={invoiceId} title={t("pay.missing")} detail={t("pay.missingAsk")} />;
   else {
     const closed = invoice.status === "expired" || invoice.status === "cancelled" || invoice.status === "refunded";
@@ -446,6 +501,7 @@ function Pay() {
         </div>
         <p className="invoice__from">{t("pay.from")}</p>
         <p className="invoice__merchant">{merchant}</p>
+        <GivenName invoice={invoice} owner={data.owner} />
         <p className="invoice__amount">
           {money(invoice.amount)} <small>{unit}</small>
         </p>
@@ -462,12 +518,14 @@ function Pay() {
           <CopyButton className="copy" text={invoice.address} label={t("common.copy")} disabled={closed} />
         </div>
         {closed || paid ? null : <p className="invoice__note">{t("pay.note", { id: invoice.id })}</p>}
+        <LeastPart flow={flow} />
         <div className="invoice__actions">
+          <PutOffNote flow={flow} />
           <PayActions flow={flow} />
         </div>
       </section>
     );
-    steps = progress({ invoice, phase, merchant, tx: shownTx, wallet, balance: held.balance, code, wrongNetwork, noTrust, poor, t, lang });
+    steps = progress({ invoice, phase, merchant, tx: shownTx, payout: flow.record?.payout ?? null, wallet, balance: held.balance, code, wrongNetwork, noTrust, poor, t, lang });
   }
 
   return (
@@ -495,8 +553,8 @@ function Pay() {
         </aside>
       </main>
       <footer className="foot">
-        <span>{vaultId === null || invoiceId === null ? "" : t("pay.foot", { contract: shorten(vaultId, 4), id: invoiceId })}</span>
-        <Link className="link" href={vaultId === null ? "/dashboard/" : `/dashboard/?vault=${vaultId}`}>
+        <span>{t("pay.foot", { contract: shorten(vaultId, 4), id: invoiceId })}</span>
+        <Link className="link" href={`/dashboard/?vault=${vaultId}`}>
           {t("dash.title")}
         </Link>
       </footer>
@@ -506,15 +564,67 @@ function Pay() {
   );
 }
 
-/** The card when there is no invoice to show: bad link, unknown number, still loading. */
-function EmptyCard({ id, title, detail }: { id: bigint | null; title: string; detail?: string }) {
+/**
+ * Whose word the name on an invoice is. The hash in the vault shows that its
+ * owner wrote it, and nothing more: anybody can deploy a vault and call
+ * themselves a bank. Nothing to say when there is no name, since then the
+ * owner's address stands in its place.
+ */
+export function GivenName({ invoice, owner }: { invoice: InvoiceView; owner: string | null }) {
+  const t = useT();
+  if (invoice.meta === null) return null;
+  return (
+    <p className="invoice__given" title={owner ?? undefined}>
+      {t("pay.givenName", { owner: owner === null ? "—" : shorten(owner, 4) })}
+    </p>
+  );
+}
+
+/**
+ * How little is too little to send at once, while the invoice can be paid. The
+ * reconciler passes over a part below a floor of its own, unless it covers all
+ * that is left, and it does so for good. Somebody who tries the address with a
+ * small amount first has to hear that before, and by the rule that decides.
+ */
+export function LeastPart({ flow }: { flow: PayFlow }) {
+  const t = useT();
+  const stored = flow.data.invoice;
+  // What was just sent covers the rest. Asking for "one transfer" beside it would read as a second one.
+  if (flow.invoice === null || stored === null || flow.phase === "sent") return null;
+  const { status, due } = flow.invoice;
+  if (status !== "awaiting" && status !== "partial") return null;
+  const floor = smallestPart(stored);
+  const least = due < floor ? due : floor;
+  // Nobody can send less than one unit.
+  if (least <= 1n) return null;
+  const asset = flow.isKnown ? flow.code : t("pay.amountOther", { token: shorten(stored.asset, 4) });
+  return <p className="invoice__note">{t("pay.least", { least: money(least), asset })}</p>;
+}
+
+/**
+ * What a payer is told while the service leaves their payment alone because of
+ * what settling it costs: that it has arrived, why it is not confirmed yet, and
+ * not to pay again. The service names the payment it stopped at, and those
+ * after it wait behind that one. `sent` says a payment was made that the flow
+ * itself does not know of.
+ */
+export function PutOffNote({ flow, sent = false }: { flow: PayFlow; sent?: boolean }) {
+  const t = useT();
+  const { invoice, putOff } = flow;
+  if (invoice === null || putOff === null) return null;
+  const arrived = sent || flow.phase === "sent" || invoice.coming > 0n || putOff.invoice === invoice.id.toString();
+  if (!arrived) return null;
+  return <Message kind="warn" title={t("pay.putOff")} detail={`${t(`pay.putOff.${putOff.by}`)} ${t("pay.putOff.rest")}`} />;
+}
+
+/** The card while there is no invoice to show: an unknown number, or one that is still being read. */
+function EmptyCard({ id, title, detail }: { id: bigint; title: string; detail?: string }) {
   const t = useT();
   return (
     <section className="card invoice is-closed" aria-live="polite">
       <div className="invoice__head">
         <p className="invoice__no mono">
-          {t("pay.invoice")}
-          {id === null ? "" : ` ${invoiceLabel(id)}`}
+          {t("pay.invoice")} {invoiceLabel(id)}
         </p>
       </div>
       <hr />
@@ -568,6 +678,8 @@ function Actions(props: {
   preparing: string | null;
   prepareError: string;
   tx: { hash: string; ledger: number } | null;
+  /** Whether that payment was there before the button was pressed. */
+  already: boolean;
   /** The ledger's record of the payment, once the invoice is paid. */
   record: PaidRecord | null | undefined;
   /** Whether a paid invoice shows that record here. */
@@ -639,16 +751,22 @@ function Actions(props: {
   }
 
   const payLabel = t("pay.amountCta", { amount: money(invoice.due), asset: props.code });
-  const walletLine =
-    wallet === null ? null : (
-      <p className="walletline">
-        <code className="mono">{shorten(wallet.publicKey(), 4)}</code>
-        <span>{t("pay.available", { amount: money(props.balance), asset: props.code })}</span>
-        <button type="button" onClick={props.onConnect}>
-          {t("pay.change")}
-        </button>
-      </p>
-    );
+  const walletLine = (
+    <>
+      {wallet === null ? null : (
+        <p className="walletline">
+          <code className="mono">{shorten(wallet.publicKey(), 4)}</code>
+          <span>{t("pay.available", { amount: money(props.balance), asset: props.code })}</span>
+          <button type="button" onClick={props.onConnect}>
+            {t("pay.change")}
+          </button>
+        </p>
+      )}
+      {invoice.coming === 0n ? null : (
+        <Message kind="warn" title={t("pay.coming", { amount: money(invoice.coming), due: money(invoice.due), asset: props.code })} />
+      )}
+    </>
+  );
   const txLine = tx === null ? "" : `tx ${shorten(tx.hash, 4)} · ledger ${tx.ledger}`;
 
   switch (phase) {
@@ -735,7 +853,7 @@ function Actions(props: {
     case "sent":
       return (
         <>
-          <Message title={t("pay.sent")} detail={txLine} />
+          <Message title={t(props.already ? "pay.already" : "pay.sent")} detail={txLine} />
           <p className="invoice__fine">
             {t("pay.sentFine")} {tx === null ? null : txLink(tx.hash)}
           </p>
@@ -768,10 +886,12 @@ function Actions(props: {
 }
 
 /**
- * The paid invoice as a receipt: when it was paid, by whom, and the
- * transactions that show it, each one a link anyone can follow.
+ * The paid invoice as a receipt: when it was paid, by whom and to whom, and
+ * the transactions that show it, each one a link anyone can follow. The
+ * address it was paid out to stands there in full: it is what tells a payment
+ * to the merchant from one that somebody made to a vault of their own.
  */
-function ReceiptBlock({ record, code }: { record: PaidRecord | null | undefined; code: string }) {
+export function ReceiptBlock({ record, code }: { record: PaidRecord | null | undefined; code: string }) {
   const t = useT();
   const { lang } = useLanguage();
   if (record === undefined) return <p className="invoice__fine">{t("receipt.loading")}</p>;
@@ -808,6 +928,10 @@ function ReceiptBlock({ record, code }: { record: PaidRecord | null | undefined;
           </div>
         ))}
         <div>
+          <dt>{t("receipt.paidOut")}</dt>
+          <dd className="mono">{record.payout}</dd>
+        </div>
+        <div>
           <dt>{t("receipt.settlement")}</dt>
           <dd>{txLink(record.settleTx)}</dd>
         </div>
@@ -828,6 +952,8 @@ function progress(input: {
   phase: Phase;
   merchant: string;
   tx: { hash: string; ledger: number } | null;
+  /** Where the paid invoice was released to, once its record has been read. */
+  payout: string | null;
   wallet: Wallet | null;
   balance: bigint;
   code: string;
@@ -846,7 +972,7 @@ function progress(input: {
     steps.push(
       [t("prog.sent"), tx ? `tx ${shorten(tx.hash, 4)}` : "", "done"],
       [t("prog.seen"), tx ? `ledger ${tx.ledger}` : "", "done"],
-      [t("prog.paidOut", { merchant }), "", "done"],
+      [t("prog.paidOut", { merchant }), input.payout === null ? "" : shorten(input.payout, 6), "done"],
     );
   } else if (invoice.status === "expired") rest([t("prog.expired"), when(input.lang, invoice.expires ?? 0, true), "ended"]);
   else if (invoice.status === "cancelled" || invoice.status === "refunded") rest([t("prog.cancelled", { merchant }), "", "ended"]);

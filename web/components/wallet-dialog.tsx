@@ -1,7 +1,7 @@
 "use client";
 // The wallet picker: the demo wallet at once and on top, browser extensions
 // below it as soon as Stellar Wallets Kit has found them.
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useAsk } from "../hooks/ask.ts";
 import { useT } from "../hooks/language.tsx";
@@ -23,6 +23,13 @@ export function useWalletPicker(role: Role, approve?: Approval) {
   const { open, ask, answer } = useAsk<{ hint: string }>();
   const [found, setFound] = useState<Found[]>([]);
   const foundRef = useRef<Found[]>([]);
+
+  // A site that opened this page in a window of its own can send that window somewhere else later: to a look-alike, long after
+  // the visitor has checked the address. Browsers grant that to a window's opener, so a page that asks for signatures lets go of
+  // it. The wallets that open a window from here answer to this page, and are not touched by it.
+  useEffect(() => {
+    window.opener = null;
+  }, []);
 
   const pick = useCallback(
     async (hint: string, onChosen?: () => void): Promise<Wallet | null> => {
