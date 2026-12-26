@@ -4,10 +4,13 @@
  * before believing it (is it signed, is it whole, and is it about what the
  * shop asked for).
  */
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { StrKey } from "@stellar/stellar-sdk";
 
-import type { PaidEvent } from "../../reconciler/src/webhook.ts";
+import { readPaidEvent, type PaidEvent } from "../../sdk/src/index.ts";
+import { signedByWaybill as signed, WEBHOOK_TOLERANCE_SECONDS } from "../../sdk/src/server.ts";
+
+// Every field of a paid event is checked before it is believed, because some of them end up in the file the buyer downloads.
+export { readPaidEvent };
 
 export type Currency = "USDC" | "XLM";
 export const CURRENCIES: readonly Currency[] = ["USDC", "XLM"];
@@ -68,58 +71,14 @@ export interface Order {
 }
 
 /** How old a delivery may be. Stops someone who saw one from sending it again much later. */
-export const MAX_AGE_SECONDS = 300;
+export const MAX_AGE_SECONDS = WEBHOOK_TOLERANCE_SECONDS;
 
-/** Whether `header` is the service's signature over `body` under `secret`, made a moment ago. */
-export function signedByWaybill(header: string | undefined, body: string, secret: string, nowSeconds: number): boolean {
-  const match = /^t=(\d{1,12}),v1=([0-9a-f]{64})$/.exec(header ?? "");
-  if (match?.[1] === undefined || match[2] === undefined) return false;
-  if (Math.abs(nowSeconds - Number(match[1])) > MAX_AGE_SECONDS) return false;
-  const expected = createHmac("sha256", secret).update(`${match[1]}.${body}`).digest();
-  return timingSafeEqual(expected, Buffer.from(match[2], "hex"));
-}
+/** The SDK's check of a webhook's signature, on a clock that is given in seconds. */
+export const signedByWaybill = (header: string | undefined, body: string, secret: string, nowSeconds: number): boolean =>
+  signed(header, body, secret, { now: nowSeconds * 1000 });
 
 const isText = (value: unknown, pattern: RegExp): value is string => typeof value === "string" && pattern.test(value);
 const UNITS = /^\d{1,39}$/;
-
-/**
- * The event in a webhook's body, or null when the body is not a whole
- * `invoice.paid` event. Every field is checked, because some of them end up
- * in the file the buyer downloads.
- */
-export function readPaidEvent(body: string): PaidEvent | null {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(body);
-  } catch {
-    return null;
-  }
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const event = raw as Record<string, unknown>;
-  if (event.type !== "invoice.paid") return null;
-  if (!isText(event.id, /^\d{1,24}-\d{1,10}$/) || !isText(event.invoice, /^\d{1,20}$/)) return null;
-  if (typeof event.vault !== "string" || !StrKey.isValidContract(event.vault)) return null;
-  if (typeof event.asset !== "string" || !StrKey.isValidContract(event.asset)) return null;
-  if (!isText(event.amount, UNITS) || !isText(event.net, UNITS) || !isText(event.fee, UNITS)) return null;
-  if (!isText(event.payout, /^[GCM][A-Z2-7]{55,68}$/)) return null;
-  if (typeof event.ledger !== "number" || !Number.isInteger(event.ledger) || event.ledger < 0) return null;
-  if (!isText(event.tx, /^[0-9a-f]{64}$/)) return null;
-  if (!isText(event.paidAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/)) return null;
-  return {
-    id: event.id,
-    type: "invoice.paid",
-    vault: event.vault,
-    invoice: event.invoice,
-    asset: event.asset,
-    amount: event.amount,
-    net: event.net,
-    fee: event.fee,
-    payout: event.payout,
-    ledger: event.ledger,
-    tx: event.tx,
-    paidAt: event.paidAt,
-  };
-}
 
 /**
  * What a verified event did to an order:
@@ -184,16 +143,40 @@ export const eventKey = (network: string, vault: string, eventId: string) => `${
 export interface BookLimits {
   /** Unpaid orders past their grace that are still kept. More than this, and the oldest of them go. */
   keepClosed: number;
-  /** How long after its invoice expired an unpaid order is kept whatever the count: a payment made in time can be reported late. */
+  /** How long after its invoice expired an unpaid order is kept, while there is room: a payment made in time can be reported late. */
   graceMs: number;
-  /** Orders at most. Past this no new order is taken, because none of the ones held may be dropped. */
-  maxOrders: number;
+  /** Unpaid orders at most. Past this the ones that expired longest ago go before their grace is over. */
+  maxUnpaid: number;
+  /** But none that expired less than this ago. When all of them are younger than that, no new order is taken. */
+  leastGraceMs: number;
+  /** Shipped orders in the book. The ones before them are put away (`putAway`), and none is ever dropped. */
+  keepShipped: number;
   /** Events held for a match or for review at most. Past this an event is refused, so the sender keeps it. */
   maxInbox: number;
 }
 
-/** The RPC serves a week of events, so that is how late a paid event can still be delivered; a day more for slack. */
-export const LIMITS: BookLimits = { keepClosed: 300, graceMs: 8 * 86_400_000, maxOrders: 5000, maxInbox: 500 };
+const DAY_MS = 86_400_000;
+
+/**
+ * The RPC serves a week of events, so that is how late a paid event can still
+ * be delivered; a day more for slack.
+ *
+ * The book is written as a whole on every change, so what it may hold is what
+ * a change may cost. The shop takes 500 orders a day (`shop.ts`), so within
+ * the two days for which every unpaid one is surely kept there are far fewer
+ * than 3,000, whoever orders: strangers who never pay cannot fill it.
+ */
+export const LIMITS: BookLimits = {
+  keepClosed: 300,
+  graceMs: 8 * DAY_MS,
+  maxUnpaid: 3000,
+  leastGraceMs: 2 * DAY_MS,
+  keepShipped: 1000,
+  maxInbox: 500,
+};
+
+/** How many orders one change puts away at most: each is a file to write. */
+const PUT_AWAY_AT_ONCE = 50;
 
 /** The book cannot take what it was given without dropping something it must keep. */
 export class BookFull extends Error {}
@@ -225,10 +208,7 @@ export class Book {
     inbox: InboxEntry[] = [],
     readonly limits: BookLimits = LIMITS,
   ) {
-    for (const order of orders) {
-      this.byId.set(order.id, order);
-      this.idByInvoice.set(order.invoice, order.id);
-    }
+    for (const order of orders) this.enter(order);
     for (const entry of inbox) this.inbox.set(entry.key, entry);
   }
 
@@ -259,32 +239,66 @@ export class Book {
     return this.entries().find((entry) => entry.status === "review" && entry.event.vault === this.shop.vault && entry.event.invoice === order.invoice);
   }
 
-  /**
-   * Forgets unpaid orders nobody can pay any more, oldest first, once there
-   * are more of them than `keepClosed`. A paid order is never forgotten, and
-   * neither is an unpaid one still inside its grace: its payment may have
-   * been made in time and be reported late.
-   */
-  prune(now: number) {
-    const expendable = this.list().filter((order) => order.fulfilledAt === null && Date.parse(order.expiresAt) + this.limits.graceMs < now);
-    for (const order of expendable.slice(0, Math.max(0, expendable.length - this.limits.keepClosed))) {
-      this.byId.delete(order.id);
-      this.idByInvoice.delete(order.invoice);
-    }
+  private enter(order: Order) {
+    this.byId.set(order.id, order);
+    this.idByInvoice.set(order.invoice, order.id);
   }
 
-  /** Whether a new order would not fit. */
+  private remove(order: Order) {
+    this.byId.delete(order.id);
+    this.idByInvoice.delete(order.invoice);
+  }
+
+  /**
+   * The unpaid orders nobody can pay any more that go to make room for
+   * `more`, oldest first, and how many unpaid ones there are in all. One
+   * inside its grace stays for as long as there is room for it: its payment
+   * may have been made in time and be reported late.
+   */
+  private expendable(now: number, more: number): { unpaid: number; go: Order[] } {
+    const { keepClosed, graceMs, maxUnpaid, leastGraceMs } = this.limits;
+    let unpaid = 0;
+    let closed = 0;
+    const could: Order[] = [];
+    for (const order of this.byId.values()) {
+      if (order.fulfilledAt !== null) continue;
+      unpaid += 1;
+      const expiredFor = now - Date.parse(order.expiresAt);
+      if (expiredFor > graceMs) closed += 1;
+      if (expiredFor > leastGraceMs) could.push(order);
+    }
+    return { unpaid, go: could.slice(0, Math.max(closed - keepClosed, unpaid + more - maxUnpaid, 0)) };
+  }
+
+  /** Forgets the unpaid orders that are too many. A paid order is never forgotten. */
+  prune(now: number, more = 0) {
+    for (const order of this.expendable(now, more).go) this.remove(order);
+  }
+
+  /** Whether a new order would not fit. Changes nothing. */
   full(now: number): boolean {
-    this.prune(now);
-    return this.byId.size >= this.limits.maxOrders;
+    const { unpaid, go } = this.expendable(now, 1);
+    return unpaid - go.length >= this.limits.maxUnpaid;
   }
 
   /** Adds an order. An event that was waiting for its invoice is applied at once. */
   add(order: Order, now: number): Taken | null {
     if (this.full(now)) throw new BookFull("the order book is full");
-    this.byId.set(order.id, order);
-    this.idByInvoice.set(order.invoice, order.id);
+    this.prune(now, 1);
+    this.enter(order);
     return this.match(order, new Date(now).toISOString());
+  }
+
+  /**
+   * Takes the oldest shipped orders past `keepShipped` out of the book, some
+   * at a time. They are not forgotten: whoever calls this keeps them
+   * elsewhere (`shelf.ts`), or their buyers lose what they paid for.
+   */
+  putAway(): Order[] {
+    const shipped = this.list().filter((order) => order.fulfilledAt !== null);
+    const away = shipped.slice(0, Math.min(PUT_AWAY_AT_ONCE, Math.max(0, shipped.length - this.limits.keepShipped)));
+    for (const order of away) this.remove(order);
+    return away;
   }
 
   /** Applies every waiting event whose order is there. For after the two files were read. */

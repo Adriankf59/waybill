@@ -67,6 +67,8 @@ async function rig(t: TestContext, options: { issue?: Issue; seed?: Order[]; rec
       stateDir: dir,
       keys,
       site: "http://localhost:5173",
+      // A request that names no visitor counts by its own address, which here is the same for all of them.
+      trustProxy: true,
       issue: options.issue ?? (async (invoice) => ledger.issue(invoice)),
       now: () => clock.now,
       log: (line) => logs.push(line),
@@ -172,11 +174,11 @@ async function rig(t: TestContext, options: { issue?: Issue; seed?: Order[]; rec
       return made.body;
     },
     view: async (id: string) => (await json<OrderView>(`/shop-api/orders/${id}`)).body,
-    /** Presses the outage switch of an order, as its page does. Anything but a boolean is sent as it is. */
-    outage: (id: string, on: unknown) =>
+    /** Presses the outage switch of an order, as its page does, from the address of `visitor` if one is given. Anything but a boolean is sent as it is. */
+    outage: (id: string, on: unknown, visitor?: string) =>
       json<OrderView & { error?: string }>(`/shop-api/orders/${id}/outage`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(visitor === undefined ? {} : { "X-Real-IP": visitor }) },
         body: typeof on === "string" ? on : JSON.stringify({ on }),
       }),
     download: async (id: string) => (await fetchOnce(`${shopUrl()}/shop-api/orders/${id}/download`)).status,
@@ -736,12 +738,13 @@ test("R16: the switch is limited per client, and new outages for everyone togeth
   for (let n = 0; n < 21; n++) answers.push((await world.outage(seeded(1).id, n % 2 === 0)).status);
   assert.deepEqual([answers.slice(0, 20).every((status) => status === 200), answers[20]], [true, 429]);
 
-  // Forty orders in an hour, the first one among them, whoever presses. Slow enough here for the limit
-  // per client: in these two minutes one more comes free, so the forty-second is the first turned down.
+  // Forty orders in an hour, the first one among them, whoever presses. Each press is of a visitor of its own: until
+  // 2026-12-24 one visitor could have all forty, and the button was gone for everybody else (`limits.test.ts`). In these
+  // two minutes one more comes free, so the forty-second is the first turned down.
   const down: number[] = [];
   for (let index = 2; index <= 45; index++) {
     world.clock.now += 3000;
-    const answer = await world.outage(seeded(index).id, true);
+    const answer = await world.outage(seeded(index).id, true, `198.51.100.${index}`);
     if (answer.status === 200) continue;
     down.push(index);
     assert.equal(answer.status, 429);

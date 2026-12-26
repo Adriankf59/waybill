@@ -12,18 +12,13 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { recordTrace, runScenario } from "../src/lab.ts";
-import { parseTrace, SCENARIOS, TRACE_SCHEMA, type Delivery, type Scenario, type Step, type Trace } from "../src/trace.ts";
+import { parseTrace, SCENARIOS, TRACE_SCHEMA, type Delivery, type Scenario, type Step } from "../src/trace.ts";
 
 /** The recording the site is built with. */
 const SHIPPED = "web/lib/recovery-trace.json";
 const shipped = (): unknown => JSON.parse(readFileSync(SHIPPED, "utf8"));
 
 const deliveries = (scenario: Scenario): Delivery[] => scenario.steps.filter((step): step is Delivery => step.kind === "delivery");
-const scenarioOf = (trace: Trace, id: string): Scenario => {
-  const found = trace.scenarios.find((scenario) => scenario.id === id);
-  assert.ok(found !== undefined, `the recording holds ${id}`);
-  return found;
-};
 
 test("A01 the replay of the outage still runs, and still ends with one right to the file", () => {
   const run = spawnSync(process.execPath, ["node_modules/tsx/dist/cli.mjs", "scripts/recovery.ts"], { encoding: "utf8" });

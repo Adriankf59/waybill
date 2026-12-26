@@ -12,8 +12,9 @@
  *                                behind a reverse proxy with TLS
  *   WAYBILL_TRUST_PROXY=1        count clients by the proxy's X-Real-IP header
  *   WAYBILL_SHOP_STATE_DIR       folder with shop.json and the orders file
- *   WAYBILL_SITE                 origin of the site, for pay links
- *                                (http://localhost:5173)
+ *   WAYBILL_SITE                 origin of the site (http://localhost:5173).
+ *                                Pay links lead there, and in a browser only
+ *                                its pages can place orders
  *   WAYBILL_RPC_URL, WAYBILL_NETWORK_PASSPHRASE
  *
  * `shop:setup` also reads:

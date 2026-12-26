@@ -13,14 +13,20 @@
  *                    machine that runs the shop.
  *
  * Running it again changes nothing that is already in place. It starts over
- * with a new vault only when the old one names another reconciler than the
- * service it is pointed at.
+ * with a new vault only when the network says that the old one is not there,
+ * or when the old one names another reconciler than the service it is pointed
+ * at, and then only in a folder without orders: an order does not say which
+ * vault it was made in, and a new vault counts its invoices from 1 again. A
+ * vault that could not be read is no reason to replace it.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Keypair, Networks, Operation, StrKey } from "@stellar/stellar-sdk";
 
-import { Chain, knownAssets, Vault, webhookProof } from "../../sdk/src/index.ts";
+import { errorText } from "../../reconciler/src/errors.ts";
+import { backupOf, writeFileAtomic } from "../../reconciler/src/store.ts";
+import { executableOf } from "../../release/src/ledger.ts";
+import { Chain, knownAssets, PUBLISHED_WASM_HASH, Vault, webhookProof } from "../../sdk/src/index.ts";
 
 /** What the shop's server needs to run. */
 export interface ShopKeys {
@@ -80,6 +86,13 @@ export interface SetUpOptions {
   serviceUrl: string;
   /** Where the service is to send the shop's webhooks. */
   webhookUrl: string;
+  /**
+   * The code a new vault is made from: the released build unless given. Not
+   * the one the service names, because a vault keeps its code for good and
+   * whoever runs the service could name any. `npm run dev` gives the build
+   * that its own service has uploaded.
+   */
+  wasmHash?: string;
   chain?: Chain;
   log?: (line: string) => void;
 }
@@ -88,6 +101,29 @@ interface Answer<T> {
   status: number;
   body: T & { error?: string };
 }
+
+/**
+ * Why the shop's vault cannot be used with this service, or null when it can.
+ * Throws when the vault could not be read. That says nothing about it: one
+ * answer that did not come must not cost the shop its vault.
+ */
+async function whyReplace(chain: Chain, vaultId: string, reconciler: string): Promise<string | null> {
+  try {
+    const named = (await new Vault(chain, vaultId).config()).reconciler;
+    return named === reconciler ? null : "names another reconciler than this service";
+  } catch (error) {
+    // Was that the network saying that there is no such vault, or saying nothing? The ledger entry itself tells.
+    const gone = await executableOf(chain.server, vaultId).then(
+      (runs) => runs === null,
+      () => false,
+    );
+    if (gone) return "is not on the network any more, as after a reset of testnet";
+    throw new Error(`The shop's vault ${vaultId} could not be read: ${errorText(error).split("\n")[0]}. Nothing was changed; try again.`);
+  }
+}
+
+/** Whether a shop has kept books in this folder: its orders, its inbox, a backup of either, or the orders it put away. */
+const holdsOrders = (stateDir: string): boolean => readdirSync(stateDir).some((name) => /^shop-(orders|inbox|shipped)\b/.test(name));
 
 export async function setUpShop(options: SetUpOptions): Promise<ShopKeys> {
   const log = options.log ?? console.log;
@@ -102,8 +138,13 @@ export async function setUpShop(options: SetUpOptions): Promise<ShopKeys> {
   const ownerRaw = readObject(ownerFile);
   const ownerKeys: OwnerKeys = { ownerSecret: secretKey(ownerRaw.ownerSecret), payoutSecret: secretKey(ownerRaw.payoutSecret) };
   const save = () => {
-    writeFileSync(keysFile, `${JSON.stringify(keys, null, 2)}\n`, { mode: 0o600 });
-    writeFileSync(ownerFile, `${JSON.stringify(ownerKeys, null, 2)}\n`, { mode: 0o600 });
+    for (const [file, what] of [[keysFile, keys], [ownerFile, ownerKeys]] as const) {
+      const whole = `${JSON.stringify(what, null, 2)}\n`;
+      // A file that is right is left alone: whatever interrupts a write of it could cost a key.
+      if (!existsSync(file) || readFileSync(file, "utf8") !== whole) writeFileAtomic(file, whole);
+    }
+    // Whoever moves the owner's keys off this machine should not leave a copy behind.
+    rmSync(backupOf(ownerFile), { force: true });
   };
 
   const service = async <T>(path: string, init?: RequestInit): Promise<Answer<T>> => {
@@ -116,7 +157,7 @@ export async function setUpShop(options: SetUpOptions): Promise<ShopKeys> {
     body: JSON.stringify(body),
   });
 
-  const info = await service<{ reconciler: string; feeRecipient: string; feeBps: number; wasmHash: string }>("/api/info");
+  const info = await service<{ reconciler: string; feeRecipient: string; feeBps: number }>("/api/info");
   if (info.status !== 200) throw new Error(`The reconciler service at ${options.serviceUrl} did not answer /api/info`);
 
   /** An account from its saved key, or a new one funded by the testnet faucet. */
@@ -152,19 +193,19 @@ export async function setUpShop(options: SetUpOptions): Promise<ShopKeys> {
   }
 
   if (keys.vault !== undefined) {
-    const named = await new Vault(chain, keys.vault).config().then(
-      (config) => config.reconciler,
-      () => null,
-    );
-    if (named !== info.body.reconciler) {
-      log(`The shop's vault ${keys.vault} names another reconciler than this service; deploying a new one`);
+    const why = await whyReplace(chain, keys.vault, info.body.reconciler);
+    if (why !== null) {
+      if (holdsOrders(options.stateDir)) {
+        throw new Error(`The shop's vault ${keys.vault} ${why}, and ${options.stateDir} holds orders made in it. Nothing was changed. To set the shop up anew, move that folder away or name another one.`);
+      }
+      log(`The shop's vault ${keys.vault} ${why}; deploying a new one`);
       keys.vault = undefined;
       keys.webhookSecret = undefined;
       keys.webhookUrl = undefined;
     }
   }
   if (keys.vault === undefined) {
-    const { vault } = await Vault.deploy(chain, owner, Buffer.from(info.body.wasmHash, "hex"), {
+    const { vault } = await Vault.deploy(chain, owner, Buffer.from(options.wasmHash ?? PUBLISHED_WASM_HASH, "hex"), {
       owner: owner.publicKey(),
       payout: payout.publicKey(),
       reconciler: info.body.reconciler,
