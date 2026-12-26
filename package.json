@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "tsx scripts/dev.ts",
     "demo": "tsx scripts/demo.ts",
+    "demo:outage": "tsx scripts/demo.ts outage",
     "demo:recovery": "tsx scripts/recovery.ts",
     "trace:recovery": "tsx scripts/recovery.ts --write web/lib/recovery-trace.json",
     "demo:recovery:testnet": "tsx scripts/recovery.ts --recording history/replay/CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5.json",
@@ -25,9 +26,13 @@
     "reconcile": "tsx packages/reconciler/src/cli.ts reconcile",
     "verify": "tsx packages/reconciler/src/cli.ts verify",
     "record": "tsx packages/reconciler/src/cli.ts record",
+    "recover": "tsx packages/reconciler/src/cli.ts recover",
     "rent": "tsx scripts/rent.ts",
     "verify:deployment": "tsx packages/release/src/cli.ts verify",
+    "verify:evidence": "tsx packages/release/src/cli.ts evidence",
     "release:manifest": "tsx packages/release/src/cli.ts manifest",
+    "sdk:pack": "npm pack ./packages/sdk --pack-destination packages/sdk",
+    "sdk:smoke": "tsx scripts/sdk-smoke.ts",
     "test": "tsx --test --test-timeout=240000 --test-reporter=spec packages/*/test/*.test.ts web/test/*.test.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web"
   },
@@ -38,13 +43,25 @@
     "next": "16.5.2",
     "qrcode-generator": "^2.0.4",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "tsx": "^4.23.16"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "tsx": "^4.23.16",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "axios": "1.22.0",
+    "semver": "7.8.6",
+    "@hot-wallet/sdk": "npm:empty-npm-package@1.0.0",
+    "@ledgerhq/hw-app-str": "npm:empty-npm-package@1.0.0",
+    "@ledgerhq/hw-transport": "npm:empty-npm-package@1.0.0",
+    "@ledgerhq/hw-transport-webusb": "npm:empty-npm-package@1.0.0",
+    "@reown/appkit": "npm:empty-npm-package@1.0.0",
+    "@trezor/connect-web": "npm:empty-npm-package@1.0.0",
+    "@walletconnect/sign-client": "npm:empty-npm-package@1.0.0",
+    "@walletconnect/types": "npm:empty-npm-package@1.0.0"
   }
 }
