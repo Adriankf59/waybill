@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Resolver } from "node:dns";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTcpServer, type AddressInfo, type Socket } from "node:net";
@@ -9,10 +10,11 @@ import { setTimeout as wait } from "node:timers";
 import { Address, Keypair, nativeToScVal, Networks, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
 
 import type { Invoice, Position, RawEvent, Settlement, Transfer } from "../../sdk/src/index.ts";
-import { decide, refusedByVault, type AfterRefusal } from "../src/decide.ts";
-import { clientKey, Nonces, RateLimiter } from "../src/guard.ts";
+import { decide, refusedByVault, smallestPart, type AfterRefusal } from "../src/decide.ts";
+import { clientKey, Nonces, RateLimiter, SaidBefore } from "../src/guard.ts";
 import {
   follow,
+  MoreToSettle,
   PayoutRefused,
   pendingTransfers,
   reconcileOnce,
@@ -23,7 +25,7 @@ import {
 } from "../src/reconcile.ts";
 import { formatUnits, recordedOnly, reconcileLines, verifyLines } from "../src/report.ts";
 import { errorText } from "../src/errors.ts";
-import { loadRecordings, maxVaults, parseState, servedText, startService } from "../src/service.ts";
+import { loadRecordings, maxVaults, parseState, servedText, startService, waitingAfter } from "../src/service.ts";
 import { isPublicAddress, paidEvent, post, signatureHeader, webhookUrlProblem } from "../src/webhook.ts";
 import { audit, reachesBack, verify, type AuditInput, type VerifyReport } from "../src/verify.ts";
 import {
@@ -109,7 +111,7 @@ test("a transfer of nothing is no payment, whatever number it names", () => {
   for (const amount of [0n, -1n]) {
     for (const named of [invoice(), null]) assert.deepEqual(decide(transfer({ amount }), named, NOW), { action: "skip", reason: "nothing sent" });
   }
-  assert.equal(decide(transfer({ amount: 1n }), invoice(), NOW).action, "settle");
+  assert.equal(decide(transfer({ amount: 1n }), invoice({ amount: 1n }), NOW).action, "settle");
 });
 
 test("a transfer to a number that names no invoice is left alone", () => {
@@ -142,6 +144,53 @@ test("an invoice is payable up to its expiry second, not after", () => {
     action: "skip",
     reason: "invoice expired",
   });
+});
+
+// Found on 2026-12-24 (SC-02): every transfer of one unit or more was settled,
+// one ledger after another. Eleven transactions of a stranger's made 704
+// settlements, and the customer who paid after them was not counted: the order
+// had expired by then. A floor of a hundredth came the same day, and was found
+// to be too low where money is free (SRV-02, `flood.test.ts`).
+test("a part payment counts from a tenth of the invoice, and whatever covers the rest counts", () => {
+  const skipped = { action: "skip", reason: "too small to count" };
+  const settled = { action: "settle", invoiceId: 1n };
+  const paid = (amount: bigint, overrides: Partial<Invoice>) => decide(transfer({ amount }), invoice(overrides), NOW);
+  // Rounded up, so the least there is: a tenth of 10,000 is 1000, and of 10,001 it is 1001.
+  for (const [asked, least] of [[10_000n, 1000n], [10_001n, 1001n], [10n, 1n], [9n, 1n], [1n, 1n]] as const) {
+    assert.equal(smallestPart(invoice({ amount: asked })), least);
+    assert.deepEqual(paid(least, { amount: asked }), settled, `${least} of ${asked}`);
+    if (least > 1n) assert.deepEqual(paid(least - 1n, { amount: asked }), skipped, `${least - 1n} of ${asked}`);
+  }
+  // The rest is what the invoice asks less what is held for it: what went back to a payer is due again.
+  const nearly = { amount: 10_000n, received: 9_950n, status: "Partial" } as const;
+  assert.deepEqual([paid(50n, nearly), paid(49n, nearly)], [settled, skipped]);
+  assert.deepEqual(paid(50n, { ...nearly, refunded: 60n }), skipped);
+  // So no invoice takes more than ten settlements, however little each brings.
+  for (const asked of [1n, 7n, 100n, 101n, 12_345n, 10n ** 9n]) {
+    let [received, settlements] = [0n, 0];
+    for (; received < asked; settlements++) received += smallestPart(invoice({ amount: asked }));
+    assert.ok(settlements <= 10, `${settlements} for ${asked}`);
+  }
+  // And whoever pays from a few wallets, or splits a bill, is counted each time: two, three or five, or ten in equal parts.
+  for (const [asked, by] of [[100n, 2n], [1000n, 3n], [12_345n, 5n], [250_000_000n, 10n]] as const) {
+    let received = 0n;
+    for (let n = 1n; n <= by; n++) {
+      const amount = n < by ? asked / by : asked - received;
+      assert.deepEqual(paid(amount, { amount: asked, received, status: received === 0n ? "Open" : "Partial" }), settled, `${amount} of ${asked}, after ${received}`);
+      received += amount;
+    }
+  }
+});
+
+// Found on 2026-12-24 (SC-03), see below at "a transfer from before its invoice was opened".
+test("a transfer from before its invoice was opened is no payment of it, by their places on the ledger", () => {
+  const sent = transfer({ position: at(100, 4) });
+  for (const [opened, action] of [[at(99), "settle"], [at(100, 3), "settle"], [at(100, 5), "skip"], [at(101), "skip"], [null, "settle"]] as const) {
+    assert.equal(decide(sent, invoice(), NOW, opened).action, action, String(opened?.toid));
+  }
+  assert.deepEqual(decide(sent, invoice(), NOW, at(101)), { action: "skip", reason: "sent before the invoice" });
+  // What the reconciler can say without asking where the invoice was opened, the dashboard says as well.
+  assert.deepEqual(decide(sent, invoice({ status: "Paid" }), NOW, at(101)), { action: "skip", reason: "invoice closed" });
 });
 
 // Found on 2026-12-22 (PAYMENT-01): `settle` pays a covered invoice out in the
@@ -927,42 +976,87 @@ test("a flood of transfers costs a pass a few questions, not some for each of th
   assert.deepEqual([first.outcomes.length, net.settled], [1201, [1n]]);
   assert.deepEqual(net.asked, { config: 1, cursor: 1, next_invoice_id: 1, get_invoice: 1, now: 1 });
 
-  // What can never be settled is not looked at again. A number can still be given out, so those are.
+  // None of them is looked at again. Until 2026-12-24 the 400 to numbers no invoice had were, in every pass, because
+  // the number could still be given out. It can, and a transfer from before that is no payment (below).
   const idle = severalNodes({ 1: 1000 }, flood);
-  await idle.pass();
+  assert.equal((await idle.pass()).outcomes.length, 1200);
   const again = await idle.pass();
-  assert.equal(again.carry?.transfers.length, 400);
-  assert.deepEqual(new Set(said(again)), new Set(again.outcomes.map((one) => `${one.transfer.muxId}: unknown invoice`)));
-  assert.deepEqual(idle.net.asked, { config: 2, cursor: 2, next_invoice_id: 2, get_invoice: 1, now: 2 });
+  assert.deepEqual([again.outcomes, again.carry?.transfers], [[], []]);
+  assert.deepEqual(idle.net.asked, { config: 2, cursor: 2, next_invoice_id: 1, get_invoice: 1, now: 1 });
 });
 
-test("a payment to a number that is given out only later is settled then, if nothing after it was", async () => {
-  const { net, pass } = severalNodes({ 1: 1000, 2: 1105 }, [{ ledger: 1100, muxId: 2n }]);
-  assert.deepEqual(said(await pass()), ["2: unknown invoice"]);
-  net.tip = 1110;
-  assert.deepEqual(said(await pass()), ["2: settled"]);
+// Found on 2026-12-24 (SC-03). Until then this test held the opposite: a
+// transfer to a number that was given out only later was settled then. But the
+// dashboard shows such a transfer as one that names no invoice, and the owner
+// sends it back. Its sender then ordered, got the number, and the next
+// customer's money paid the order. Nobody can have been given the address of
+// an invoice that is not there yet, so nothing honest is lost.
+test("a transfer from before its invoice was opened is never settled, whether a pass sees it before or only afterwards", async () => {
+  const network = () => severalNodes({ 1: 1000, 2: 1105, 3: 1106 }, [{ ledger: 1100, muxId: 2n }, { ledger: 1110, muxId: 3n }, { ledger: 1120, muxId: 2n }]);
+  // Seen while the number was free, and gone from the list of what waits by the time it is not.
+  const seen = network();
+  assert.deepEqual(said(await seen.pass()), ["2: unknown invoice"]);
+  // Seen only once there is such an invoice: by a service that was down, or was started again.
+  const late = network();
+  late.net.tip = 1108;
+  assert.deepEqual(said(await late.pass()), ["2: sent before the invoice"]);
+  late.restart();
+  assert.deepEqual(said(await late.pass()), ["2: sent before the invoice"]);
+
+  for (const { net, pass } of [seen, late]) {
+    // The owner has sent it back. What another customer pays is that customer's.
+    net.withdrawn = 100n;
+    net.tip = 1110;
+    assert.deepEqual(said(await pass()), ["3: settled"]);
+    // The invoice itself is as good as any other: a payment of it counts.
+    net.tip = 1120;
+    assert.deepEqual(said(await pass()), ["2: settled"]);
+  }
+});
+
+test("a node that has not seen the invoice being opened is not believed about when that was", async (t) => {
+  const waits = noWaiting(t);
+  // The vault's numbers come from a node that has the invoice, and the vault's events from one that has not.
+  const early = severalNodes({ 1: 1000, 2: 1100 }, [{ ledger: 1098, muxId: 2n }]);
+  const whole = early.chain.server.getEvents;
+  let answers = 0;
+  early.chain.server.getEvents = async (ask) => {
+    if (ask.filters[0]?.contractIds === undefined || ++answers > 7) return whole(ask);
+    const page = await whole(ask);
+    return { ...page, events: page.events.filter((one) => one.ledger < 1100), latestLedger: 1099 };
+  };
+  const report = await early.pass();
+  assert.deepEqual([said(report), early.net.settled, waits.splice(0)], [["2: waiting"], [], [1500, 1500, 1500, 1500]]);
+  assert.match(why(report), /1099.*1100/);
+  // One more such answer is left for this pass, and then it knows.
+  assert.deepEqual(said(await early.pass()), ["2: sent before the invoice"]);
 });
 
 /**
  * The service itself, over the networks of the vaults it watches and with a
- * shop's server for the webhooks of the first one. Its clock is this test's.
+ * shop's server for the webhooks of the first one, or of the first `hooked`.
+ * Its clock is this test's.
  */
-async function runningService(t: TestContext, networks: Record<string, ReturnType<typeof severalNodes>>, key: Keypair, passTakes = 0) {
+async function runningService(t: TestContext, networks: Record<string, ReturnType<typeof severalNodes>>, key: Keypair, passTakes = 0, hooked = 1) {
   const dir = mkdtempSync(join(tmpdir(), "waybill-service-"));
   const ids = Object.keys(networks);
-  const shop = { answers: 204, told: [] as string[] };
+  /** `meanwhile` runs before each answer: a shop is as slow as that. `asked` are the events that reached it, `told` the ones it answered. */
+  const shop = { answers: 204, told: [] as string[], asked: [] as string[], meanwhile: async () => {} };
   /** Every pass that began: over which vault, and when. */
   const turns: { id: string; at: number }[] = [];
   const server = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
-    shop.told.push(`${(JSON.parse(body) as { invoice: string }).invoice}: ${shop.answers}`);
+    const { vault, invoice } = JSON.parse(body) as { vault: string; invoice: string };
+    shop.asked.push(`${ids.indexOf(vault)} ${invoice}`);
+    await shop.meanwhile();
+    shop.told.push(`${invoice}: ${shop.answers}`);
     response.writeHead(shop.answers, { Connection: "close" }).end();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/hook`;
   const hook = { url, secret: "ab".repeat(32), after: `${1000n << 32n}-0` };
-  writeFileSync(join(dir, "service.json"), JSON.stringify({ secret: key.secret(), vaults: ids, webhooks: { [ids[0] as string]: hook } }));
+  writeFileSync(join(dir, "service.json"), JSON.stringify({ secret: key.secret(), vaults: ids, webhooks: Object.fromEntries(ids.slice(0, hooked).map((id) => [id, hook])) }));
 
   let clock = Date.now();
   t.mock.method(Date, "now", () => clock);
@@ -1083,6 +1177,16 @@ test("while one payment waits, the service says which, and still tells the shop 
   assert.equal(lines.filter((line) => line.includes("settled")).length, 3, lines.join("\n"));
 });
 
+test("a payment is said to wait until a pass has got past it, also one that ends because there is more to read", () => {
+  const waited = { invoice: "1", transfer: `${1100n << 32n}-0`, code: 13, since: "2026-12-24T00:00:00.000Z" };
+  const ended = (error: Error, one: Transfer | null) => waitingAfter(waited, { transfer: one, invoiceId: null, error });
+  assert.equal(ended(new Error("socket hang up"), null), waited);
+  assert.equal(ended(new Error("socket hang up"), transfer({ position: at(1100) })), waited);
+  assert.equal(ended(new MoreToSettle(), transfer({ position: at(1101) })), null);
+  assert.equal(ended(new MoreToSettle(), null), null);
+  assert.equal(waitingAfter(waited, null), null);
+});
+
 test("while the network says nothing about a payment, the shop's webhook is left alone and not counted as failing more", async (t) => {
   const key = Keypair.random();
   const network = severalNodes({ 1: 1000, 2: 1000 }, [{ ledger: 1090, muxId: 1n }, { ledger: 1110, muxId: 2n }], { key });
@@ -1105,15 +1209,23 @@ test("while the network says nothing about a payment, the shop's webhook is left
   assert.ok(seconds < 30, `told after ${seconds} seconds`);
 });
 
-test("a payment that was left alone and is settled after all is in the log both times", async (t) => {
+// Until 2026-12-24 this one held that the log has such a transfer twice, once
+// left alone and once settled: that was the way to be paid with the next
+// customer's money (SC-03).
+test("a running service leaves a transfer alone for good, says so once, and settles the next customer's payment as that customer's", async (t) => {
   const key = Keypair.random();
-  const network = severalNodes({ 1: 1000, 2: 1105 }, [{ ledger: 1100, muxId: 2n }], { key });
+  const network = severalNodes({ 1: 1000, 2: 1105 }, [{ ledger: 1100, muxId: 2n }, { ledger: 1110, muxId: 1n }], { key });
   const { lines, status, until } = await runningService(t, { [VAULT]: network }, key);
   await until("a pass over it", async () => (await status(VAULT)).lastPassAt !== null);
+  // Sent back, and then its sender orders and gets that number.
+  network.net.withdrawn = 100n;
   network.net.tip = 1110;
-  await until("the payment", () => network.net.settled.length === 1);
+  await until("the customer's payment", () => network.net.settled.length > 0);
   await until("the end of that pass", () => lines.some((line) => line.includes("settled")));
-  assert.deepEqual(lines.filter((line) => /skipped|settled/.test(line)).map((line) => /skipped|settled/.exec(line)?.[0]), ["skipped", "settled"]);
+  await until("a few more passes", () => true);
+  assert.deepEqual(network.net.settled, [1n]);
+  const log = lines.join("\n");
+  assert.deepEqual([log.match(/skipped .*/g), log.match(/→ invoice .* is \w+/g)], [["skipped  0.00001 at 4724464025600-0: unknown invoice"], ["→ invoice 1 is Paid"]]);
 });
 
 // Found on 2026-12-22 (PAYMENT-02): the round waited for its slowest pass, so
@@ -1130,6 +1242,66 @@ test("a vault whose pass does not come to an end keeps no other vault waiting", 
   network.net.tip = 1110;
   await until("the next one, in a later pass", () => network.net.settled.length === 2);
   assert.equal((await status(VAULT)).lastPassAt, null);
+});
+
+// Found on 2026-12-24 (SRV-04): a worker told a vault's shop all that it was owed before it went on, up to five seconds an
+// event. Four shops that were slow, or back from an outage with a day of orders to hear of, held all four workers, and no
+// payment to any vault was settled meanwhile. A server that let a delivery hang stopped the service for good (SRV-01).
+test("shops that take long to answer keep no payment waiting, their own ones neither, and hear of each paid invoice once and in order", async (t) => {
+  const key = Keypair.random();
+  const ids = Array.from({ length: 5 }, (_, n) => StrKey.encodeContract(Buffer.alloc(32, n + 1)));
+  const two = [{ ledger: 1090, muxId: 1n }, { ledger: 1110, muxId: 2n }];
+  const networks = Object.fromEntries(ids.map((id, n) => [id, severalNodes({ 1: 1000, 2: 1000 }, n < 4 ? two : [{ ledger: 1110, muxId: 1n }], { key, id })]));
+  const settled = () => ids.map((id) => networks[id]?.net.settled.length);
+  const { shop, until } = await runningService(t, networks, key, 0, 4);
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  shop.meanwhile = () => held;
+  await until("four shops that were told and do not answer", () => shop.asked.length === 4);
+  assert.deepEqual([settled(), shop.told], [[1, 1, 1, 1, 0], []]);
+
+  for (const id of ids) (networks[id] as ReturnType<typeof severalNodes>).net.tip = 1110;
+  const seconds = await until("the payments that came meanwhile", () => settled().join() === "2,2,2,2,1");
+  assert.ok(seconds <= 10, `settled after ${seconds} seconds`);
+  assert.deepEqual([shop.asked.length, shop.told], [4, []], "nobody has answered yet, and no shop is told twice at a time");
+
+  // The payment that came while a shop was being told is told right after, and not with the next minute's round.
+  answer();
+  const after = await until("the rest", () => shop.told.length === 8);
+  assert.ok(after <= 10, `told after ${after} seconds`);
+  for (const n of [0, 1, 2, 3]) assert.deepEqual(shop.asked.filter((one) => one.startsWith(`${n} `)), [`${n} 1`, `${n} 2`]);
+});
+
+// Found on 2026-12-24 (SC-02): with small payments to four vaults all four workers were busy, for as long as there were any.
+// Ten at a time was the first answer to it, and with ten such vaults everybody else still waited for ten minutes (SRV-06).
+test("a vault with many payments is served three at a time between the others, and counts as behind until all are settled", async (t) => {
+  const key = Keypair.random();
+  const ids = Array.from({ length: 5 }, (_, n) => StrKey.encodeContract(Buffer.alloc(32, n + 1)));
+  // Five invoices, each paid in as many parts as count.
+  const [five, parts] = [{ 1: 1000, 2: 1000, 3: 1000, 4: 1000, 5: 1000 }, Array.from({ length: 50 }, (_, index) => ({ ledger: 1090, muxId: BigInt(1 + Math.floor(index / 10)), index, amount: 10n }))];
+  const networks = Object.fromEntries(ids.map((id, n) => [id, severalNodes(five, n < 4 ? parts : [{ ledger: 1090, muxId: 1n }], { key, id })]));
+  const settled = (n: number) => networks[ids[n] as string]?.net.settled.length;
+  /** Whose settlements went out, one after another: all of them go through one queue. */
+  const order: number[] = [];
+  for (const [n, id] of ids.entries()) {
+    const { chain } = networks[id] as ReturnType<typeof severalNodes>;
+    const invoke = chain.invoke;
+    chain.invoke = async (...call) => (order.push(n), invoke(...call));
+  }
+  const { status, until } = await runningService(t, networks, key, 4000);
+  let through = 0;
+  await until("the one payment of the fifth vault", async () => {
+    if ((await status(ids[0] as string)).lastPassAt !== null) through += 1;
+    return settled(4) === 1;
+  });
+  // It came after three or so of each of the others' fifty, and not after them all.
+  assert.ok(order.indexOf(4) <= 15, `${order.indexOf(4)} settlements came first`);
+  await until("the others", async () => {
+    if ((settled(0) as number) < 5 && (await status(ids[0] as string)).lastPassAt !== null) through += 1;
+    return [0, 1, 2, 3].every((n) => settled(n) === 5);
+  });
+  assert.equal(through, 0, "it was said to be through while payments waited");
+  await until("a pass that is", async () => (await status(ids[0] as string)).lastPassAt !== null);
 });
 
 test("with more vaults than workers the one that has waited longest is next, and none is passed over again at once", async (t) => {
@@ -1149,6 +1321,13 @@ test("with more vaults than workers the one that has waited longest is next, and
   const one = await runningService(t, { [VAULT]: alone }, key);
   await one.until("four passes", () => one.turns.length >= 4);
   for (const [n, { at: began }] of one.turns.slice(1).entries()) assert.ok(began - (one.turns[n]?.at ?? 0) >= 3000);
+
+  // Only one that has more to settle is, and only where nobody waits: it is not slower for its share being small.
+  const busy = severalNodes({ 1: 1000 }, Array.from({ length: 10 }, (_, index) => ({ ledger: 1090, muxId: 1n, index, amount: 10n })), { key });
+  const only = await runningService(t, { [VAULT]: busy }, key);
+  await only.until("all ten parts, and a pass more", () => busy.net.settled.length === 1 && only.turns.length >= 5);
+  const gaps = only.turns.slice(1).map(({ at: began }, n) => began - (only.turns[n]?.at ?? 0));
+  assert.ok(gaps.slice(0, 3).every((ms) => ms < 3000) && (gaps[3] as number) >= 3000, `the passes began ${gaps.slice(0, 4).join(", ")} ms after one another`);
 });
 
 test("a clock that is set back does not stop the passes until it has caught up", async (t) => {
@@ -1275,13 +1454,16 @@ test("a vault first read from a node with one ledger to give is not held up afte
 });
 
 test("ledgers the RPC has really dropped hold a vault up for a while, not for good, and what was read before them is kept", async () => {
-  // The first payment cannot be settled while its money is gone, so it waits; by now only the carry knows it.
+  // The first payment cannot be settled while no transaction gets through, so it waits; by now only the carry knows
+  // it. (It used to be one whose money the owner had taken out. That one is given up now, and not paid for with the
+  // next customer's money.)
   const { net, pass } = severalNodes({ 1: 1000, 2: 1000 }, [{ ledger: 1050, muxId: 1n }, { ledger: 200_000, muxId: 2n }]);
-  net.withdrawn = 100n;
-  assert.deepEqual(said(await pass()), ["1: refused by vault: ExceedsUnallocated"]);
-  net.withdrawn = 0n;
+  net.down = true;
+  assert.deepEqual(said(await pass()), ["1: waiting"]);
+  net.down = false;
   net.tip = 200_010;
-  net.health = Array.from({ length: 41 }, () => [79_050, 200_010]);
+  // One more for the last pass: it also reads on in the vault's own events, and those ledgers are gone as well.
+  net.health = Array.from({ length: 42 }, () => [79_050, 200_010]);
   for (let n = 0; n < 40; n++) assert.deepEqual(said(await pass()), ["ledgers left out"]);
   const report = await pass();
   assert.deepEqual([said(report), report.gap, report.scannedFrom], [["1: settled", "2: settled"], true, 79_060]);
@@ -1312,6 +1494,7 @@ test("verify does not say every settlement matches when it could not look for a 
       id: VAULT,
       chain: {
         networkPassphrase: Networks.TESTNET,
+        now: async () => NOW,
         server: {
           getHealth: async () => ({ oldestLedger: 1, latestLedger: 1100 }),
           getEvents: async (ask: { filters: { contractIds?: string[] }[] }) =>
@@ -1322,6 +1505,7 @@ test("verify does not say every settlement matches when it could not look for a 
       nextInvoiceId: async () => 2n,
       invoice: async () => invoice({ received: 100n, paidOut: 100n, status: "Paid" }),
       allocated: async () => 0n,
+      unallocatedAt: async () => ({ amount: 0n, ledger: 1100 }),
     } as unknown as Vault;
     const made = await verify(vault);
     return { ok: made.ok, complete: made.complete, says: verifyLines(made).at(-1) };
@@ -1340,18 +1524,36 @@ test("amounts print with up to seven decimals", () => {
 
 // --- service state ---------------------------------------------------------
 
-test("the state file keeps the key and only real, distinct vault ids", () => {
+// Until 2026-12-24 the list was cut here to the most the service takes on, and
+// this test held it to that. Whoever had registered a vault past the end had
+// been told that it is watched, and after the next start it was not, without a
+// word. The limit is for new vaults alone: see `service.test.ts`.
+test("the state file keeps the key and every real vault id, each once, and it is said what was passed over", () => {
+  const said: string[] = [];
   const text = JSON.stringify({ secret: "S-kept", vaults: [VAULT, "not a vault", 7, null, VAULT, XLM] });
-  assert.deepEqual(parseState(text, 10), { secret: "S-kept", vaults: [VAULT, XLM], webhooks: {} });
-  assert.deepEqual(parseState(text, 1).vaults, [VAULT]);
-  assert.deepEqual(parseState("{}", 10), { secret: undefined, vaults: [], webhooks: {} });
+  assert.deepEqual(
+    parseState(text, (line) => said.push(line)),
+    { secret: "S-kept", vaults: [VAULT, XLM], unusedSince: {}, webhooks: {} },
+  );
+  assert.deepEqual(said, ["3 of the 6 entries on the vault list are no contract ids; they are passed over"]);
+  assert.deepEqual(parseState("{}"), { secret: undefined, vaults: [], unusedSince: {}, webhooks: {} });
+
+  const many = Array.from({ length: 1000 }, (_, n) => StrKey.encodeContract(Buffer.alloc(32, `${n}`)));
+  assert.deepEqual(parseState(JSON.stringify({ vaults: many })).vaults, [...new Set(many)]);
+});
+
+test("since when a vault is unused is kept for the ones on the list, and one without a time that reads counts as used", () => {
+  const text = JSON.stringify({ vaults: [VAULT, XLM], unusedSince: { [VAULT]: 1_800_000_000_000, [XLM]: "yesterday", [USDC]: 1 } });
+  assert.deepEqual(parseState(text).unusedSince, { [VAULT]: 1_800_000_000_000 });
 });
 
 test("a damaged state file is an error, never an empty state", () => {
   // An empty state would make a new key and save it over the old one.
-  assert.throws(() => parseState('{"secret": "S-ke', 10), /not valid JSON/);
-  assert.throws(() => parseState("[]", 10), /not a JSON object/);
-  assert.throws(() => parseState('{"secret": 5}', 10), /"secret" is not text/);
+  assert.throws(() => parseState('{"secret": "S-ke'), /not valid JSON/);
+  assert.throws(() => parseState("[]"), /not a JSON object/);
+  assert.throws(() => parseState('{"secret": 5}'), /"secret" is not text/);
+  // Nor would the next save leave anything of a list that did not read.
+  assert.throws(() => parseState('{"vaults": {}}'), /"vaults" is not a list/);
 });
 
 // --- webhooks ----------------------------------------------------------------
@@ -1552,15 +1754,55 @@ test("a delivery ends in time, also at a server that never stops talking and nev
   assert.deepEqual(limits, [5000, 5000, 5000]);
 });
 
+// Found on 2026-12-24 (SRV-10): names were looked up on threads that the whole process shares, two at a time and with no
+// limit. A few webhooks at names whose server does not answer kept the service from looking up the RPC's.
+test("a webhook's name is asked of the name server itself, and refused when any of its addresses is not public or it has none", async (t) => {
+  const names: Record<string, { 4?: string[]; 6?: string[] }> = {
+    "both.example": { 4: ["93.184.216.34"], 6: ["2606:2800:220:1::1", "fd00::1"] },
+    "local.example": { 4: ["10.0.0.7", "93.184.216.34"] },
+    "nowhere.example": {},
+  };
+  const asked: string[] = [];
+  for (const family of [4, 6] as const) {
+    t.mock.method(Resolver.prototype, `resolve${family}`, (name: string, done: (error: Error | null, found: string[]) => void) => {
+      asked.push(`${name} ${family}`);
+      const found = names[name]?.[family];
+      setImmediate(() => (found === undefined ? done(new Error("no such address"), []) : done(null, found)));
+    });
+  }
+  for (const name of Object.keys(names)) {
+    await assert.rejects(post(`https://${name}/hook`, {}, "{}", false), { message: `${name} is not reachable from the internet` });
+  }
+  assert.deepEqual(asked.sort(), Object.keys(names).flatMap((name) => [`${name} 4`, `${name} 6`]).sort());
+});
+
+// Found on 2026-12-24: Node ends such a request with neither an answer nor an error. The delivery had no end, and neither had
+// the worker of the service that waited for it.
+test("a shop's server that answers with another protocol has not taken the event, and the delivery ends", async (t) => {
+  const server = createTcpServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", () => socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n"));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/hook`;
+  const ended = post(url, {}, "{}", true).then((status) => `answered with ${status}`, errorText);
+  const later = new Promise<string>((resolve) => wait(resolve, 2000, "still waiting after two seconds"));
+  assert.equal(await Promise.race([ended, later]), "The connection ended without an answer");
+});
+
 test("the state file keeps a webhook only for a watched vault, and only when it is whole", () => {
   const hook = { url: "https://shop.example/hooks", secret: "s", after: "515396075520-1" };
   const text = JSON.stringify({
     vaults: [VAULT],
     webhooks: { [VAULT]: hook, [XLM]: hook, broken: { url: 1 } },
   });
-  assert.deepEqual(parseState(text, 10).webhooks, { [VAULT]: hook });
-  assert.deepEqual(parseState(JSON.stringify({ vaults: [VAULT], webhooks: { [VAULT]: { ...hook, after: "soon" } } }), 10).webhooks, {});
-  assert.deepEqual(parseState("{}", 10).webhooks, {});
+  assert.deepEqual(parseState(text).webhooks, { [VAULT]: hook });
+  const said: string[] = [];
+  const broken = JSON.stringify({ vaults: [VAULT], webhooks: { [VAULT]: { ...hook, after: "soon" } } });
+  assert.deepEqual(parseState(broken, (line) => said.push(line)).webhooks, {});
+  assert.deepEqual(said, [`the webhook of ${VAULT} cannot be read; it is passed over, and its owner has to set it anew`]);
+  assert.deepEqual(parseState("{}").webhooks, {});
 });
 
 // --- guard -------------------------------------------------------------------
@@ -1594,6 +1836,21 @@ test("the limiter forgets the clients seen longest ago once it holds too many", 
   // "a" was forgotten, so it starts again with a full allowance; "d" was not.
   assert.equal(limiter.take("a", now), true);
   assert.equal(limiter.take("d", now), false);
+});
+
+// Beside SRV-05: the log remembered every transfer it had ever named, and anyone can send a vault as many as they like.
+test("what the log has said is remembered so far back and no further", () => {
+  const said = new SaidBefore(3);
+  assert.deepEqual(["a", "b", "a", "c", "b"].map((one) => said.isNew(one)), [true, true, false, true, false]);
+  assert.equal(said.isNew("d"), true);
+  assert.deepEqual(["b", "c", "d", "a"].map((one) => said.isNew(one)), [false, false, false, true], "the first one is forgotten, and only that");
+});
+
+test("a request with a one-time value goes on once, also when two of them were found good at the same moment", () => {
+  const nonces = new Nonces(1000);
+  const nonce = nonces.issue(VAULT);
+  assert.deepEqual([nonces.valid(nonce, VAULT), nonces.valid(nonce, VAULT)], [true, true]);
+  assert.deepEqual([nonces.spend(nonce), nonces.spend(nonce)], [true, false]);
 });
 
 test("a webhook nonce is good once, for its vault, until it expires", () => {
