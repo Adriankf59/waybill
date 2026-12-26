@@ -9,8 +9,8 @@ import type { Build, Deployment } from "../../packages/release/src/deployment.ts
 import type { OrderProof, Proofs } from "./proof.ts";
 import { scenarioOf, viewOf, type Trace } from "./recovery.ts";
 
-/** The demo video's address. Null until there is one that opens: the page then draws no button for it. */
-export const VIDEO: string | null = null;
+/** The demo video's address: 88 seconds, on YouTube. Were it null, the page would draw no button for it. */
+export const VIDEO: string | null = "https://youtu.be/Z-Z2cpdCcTo";
 
 /**
  * The source. The deployment manifest names the same repository (a test holds

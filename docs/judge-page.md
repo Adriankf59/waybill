@@ -53,5 +53,5 @@ folded away under the demo shop's, each called what it is.
 
 A page cannot hold the run of its own commit, so the CI record is always
 behind the page that shows it: it carries its date and a link to all runs, and
-a local count is never shown as a CI count. There is no video button while
-there is no video (`VIDEO`).
+a local count is never shown as a CI count. Beside the repository's link a
+button opens the demo video (`VIDEO`); the landing page has no such button.

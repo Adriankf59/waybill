@@ -22,7 +22,7 @@ import { depositAddress, knownAssets, paidSince, parseRecording, parseTransfer, 
 import { signWebhook, verifyWebhook } from "../../packages/sdk/src/server.ts";
 import { GUIDE } from "../lib/docs-content.ts";
 import { addressOf, explorerTx, nextOf, ORDER, ORDER_ADDRESS, PLACES, REPO, SAMPLE, SITE_URL, TAKEN, TRIES, waitBefore, type Home, type Notice } from "../lib/home.ts";
-import { featured, PATHS, proofPath, QUESTIONS, VIDEO } from "../lib/judge.ts";
+import { featured, PATHS, proofPath, QUESTIONS } from "../lib/judge.ts";
 import { loadProofs, type OrderProof } from "../lib/proof.ts";
 import { loadTrace, shelfOf } from "../lib/recovery.ts";
 import { SITE_STRINGS } from "../lib/site-strings.ts";
@@ -45,7 +45,7 @@ const loaded = loadProofs(json("web/lib/proofs.json"));
 assert.ok(loaded.ok);
 const PROOFS = loaded.proofs;
 /** What `app/(site)/page.tsx` hands the page. */
-const HOME: Home = { proof: proofPath(featured(PROOFS, { network: DEPLOYMENT.network.passphrase, contracts: DEPLOYMENT.contracts }).order as OrderProof), video: VIDEO };
+const HOME: Home = { proof: proofPath(featured(PROOFS, { network: DEPLOYMENT.network.passphrase, contracts: DEPLOYMENT.contracts }).order as OrderProof), video: null };
 
 const draw = (lang: Language, home: Home = HOME) => clean(renderToStaticMarkup(React.createElement(LandingView, { home, lang, onLanguage: () => {} })));
 const PAGE: Record<Language, string> = { en: draw("en"), id: draw("id") };
@@ -82,7 +82,7 @@ test("the first screen asks the buyer's question, answers it in one line, and of
     assert.deepEqual(first, { href: "/shop/?currency=XLM&run=outage", text: say(lang, "hero.cta") });
     assert.deepEqual(second, { href: "/judge/", text: say(lang, "hero.judge") });
     // The third is the video, and only when there is one.
-    assert.deepEqual(rest, VIDEO === null ? [] : [{ href: VIDEO, text: say(lang, "hero.video") }]);
+    assert.deepEqual(rest, HOME.video === null ? [] : [{ href: HOME.video, text: say(lang, "hero.video") }]);
     assert.ok(!heroOf(draw(lang, { ...HOME, video: null })).includes(say(lang, "hero.video")));
     const shown = links(heroOf(draw(lang, { ...HOME, video: "https://video.example/demo" })));
     assert.deepEqual(shown[2], { href: "https://video.example/demo", text: say(lang, "hero.video") });

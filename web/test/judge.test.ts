@@ -146,7 +146,7 @@ test("H01 the first screen says what Waybill is in one sentence, links its sourc
   for (const lang of LANGUAGES) {
     const top = topOf(PAGES[lang]);
     for (const key of ["judge.eyebrow", "judge.title", "judge.what", "judge.cmd"]) assert.ok(top.includes(say(lang, key)), `${key} ${lang}`);
-    assert.deepEqual(hrefs(top), [LINKS.repo]);
+    assert.deepEqual(hrefs(top), VIDEO === null ? [LINKS.repo] : [LINKS.repo, VIDEO]);
     assert.ok(textOf(top).includes("github.com/Adriankf59/waybill") && top.includes(`<code>${DEMO}</code>`), lang);
     // One sentence, and it names the network's name, the money and who it is for.
     assert.match(say(lang, "judge.what"), /^Waybill (is|adalah) [^.!?]+\.$/);
@@ -156,9 +156,10 @@ test("H01 the first screen says what Waybill is in one sentence, links its sourc
     assert.ok(hero.length >= 4, `only ${hero.length} lines of the hero were found`);
     for (const [key, text] of hero) assert.ok(!PAGES[lang].includes(text), `${key} is on the judge page in ${lang}: ${text}`);
   }
-  // No video exists, so nothing offers one; when there is one, a button is drawn for it and for nothing else.
-  assert.equal(VIDEO, null);
-  assert.ok(!PAGE.includes(en("judge.video")));
+  // The demo video has one button, beside the repository's, in both languages; without a video nothing would offer one.
+  assert.equal(VIDEO, "https://youtu.be/Z-Z2cpdCcTo");
+  for (const lang of LANGUAGES) assert.equal(PAGES[lang].split(`href="${VIDEO}"`).length - 1, 1, lang);
+  assert.ok(PAGE.includes(en("judge.video")));
   assert.match(read("web/components/judge.tsx"), /\{VIDEO !== null \? \(\s*<Out className="btn btn--ghost btn--small" href=\{VIDEO\}>\s*\{t\("judge\.video"\)\}/);
 });
 
@@ -772,6 +773,8 @@ test("J03 every link leads somewhere that is there, and the page sends nothing",
   const outside = new Set<string>([
     ...Object.values(LINKS),
     HACKATHON,
+    // The demo video, on YouTube: the one address here that is neither the repository's nor a ledger's.
+    ...(VIDEO === null ? [] : [VIDEO]),
     releaseOf(DEPLOYMENT).current.page as string,
     ...DEPLOYMENT.contracts.map((contract) => `https://stellar.expert/explorer/testnet/contract/${contract.id}`),
     ...list.flatMap((one) => (one.merchant?.event?.tx ? [`https://stellar.expert/explorer/testnet/tx/${one.merchant.event.tx}`] : [])),

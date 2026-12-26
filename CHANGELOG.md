@@ -12,6 +12,7 @@ changed since the first commit.
   lane names the shop and how often it is tried, and the four steps are drawn
   as who sends what to whom. What the page says and the rules it keeps are
   the same.
+- Judge page: a button opens the demo video, 88 seconds, on YouTube.
 
 ## 26 December 2026
 
