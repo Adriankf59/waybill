@@ -15,11 +15,11 @@ export type CodeKey =
   | "status"
   | "wait"
   | "webhook"
+  | "recover"
   | "event"
   | "create"
   | "checkout"
   | "orders"
-  | "verify"
   | "runIntegration"
   | "step1"
   | "step2"
@@ -43,6 +43,7 @@ export const EXAMPLE_FILES = {
   status: "check-invoice.ts",
   wait: "wait-for-payment.ts",
   webhook: "webhook-receiver.ts",
+  recover: "recover-from-ledger.ts",
   create: "create-invoice.ts",
   checkout: "checkout-server.ts",
   step1: "integration/1-create-invoice.ts",
@@ -92,17 +93,17 @@ export const GUIDE: Record<Language, Guide> = {
         title: "Before you start",
         blocks: [
           {
-            p: "You need a vault. Deploy one from the [dashboard](/dashboard/?new), then note its ID: it starts with `C` and is 56 characters long.",
+            p: "To see the whole flow before reading on, open the [integration playground](#playground): an order from its invoice to its fulfilment, one request at a time, with no wallet.",
           },
           {
-            p: "The code on this page uses the TypeScript SDK that lives in the Waybill repository. It is not on npm yet, so run the examples from a clone of the repository:",
+            p: "Then you need a vault. Deploy one from the [dashboard](/dashboard/?new), and note its ID: it starts with `C` and is 56 characters long. One that has no invoice, no checkout key and no webhook after a day is no longer watched; opening it in the dashboard brings it back.",
+          },
+          {
+            p: "The code on this page uses Waybill's TypeScript SDK. Every sample that is a file is in the repository's `examples/` and runs as it is, so begin with a clone. The last line here reads an invoice from testnet:",
           },
           { code: "setup" },
           {
             note: "Amounts are whole numbers in the asset's smallest unit. XLM has seven decimals, so 1 XLM is `10000000`.",
-          },
-          {
-            p: "To see the whole flow before reading on, the [integration playground](#playground) runs it on your machine with no wallet.",
           },
         ],
       },
@@ -125,7 +126,7 @@ export const GUIDE: Record<Language, Guide> = {
                 ["`id`", "The invoice number."],
                 [
                   "`d`",
-                  "Your business name and the description, encoded. Optional. The pay page shows them only when they match the hash stored in the vault, so an edited link cannot show false text.",
+                  "Your business name and the description, encoded. Optional. The pay page shows them only when they match the hash stored in the vault, so an edited link cannot show false text. The name can have up to 80 characters and the description up to 200, on one line and without control or bidirectional characters. Otherwise the page shows the vault owner's address in place of the name.",
                 ],
               ],
             },
@@ -142,6 +143,9 @@ export const GUIDE: Record<Language, Guide> = {
           { code: "address" },
           {
             p: "Show the address, or a QR code of it, on your own page. The customer sends an ordinary transfer of the invoice's asset to it. There is no memo to fill in and no contract to call.",
+          },
+          {
+            p: "A customer can also pay in parts. A part under a tenth of the invoice is not counted, unless it covers all that is left to pay, so tell your customers not to try the address with a small amount first. Waybill's own pay page says so under the address.",
           },
           {
             note: "The customer's wallet or exchange has to support sending to `W` contract addresses. Tokens that arrive by `mint` or `transfer_from` carry no invoice number and stay in the vault as unallocated funds.",
@@ -178,17 +182,26 @@ export const GUIDE: Record<Language, Guide> = {
           { p: "Every paid invoice becomes one POST with a JSON body:" },
           { code: "event" },
           {
-            p: "The `Waybill-Signature` header holds a time and an HMAC-SHA256 of the time and the body under your secret. Check it before believing the body. This server does, and ignores an event it has already handled:",
+            p: "The `Waybill-Signature` header holds a time and an HMAC-SHA256 of the time and the body under your secret. Check it before believing the body: `verifyWebhook` gives you the event, or null when it is not to be believed. This server uses it, and ignores an event it has already handled:",
           },
           { code: "webhook" },
           {
             list: [
               "A delivery is repeated until your server answers with a 2xx status, waiting longer each time. The same event can therefore arrive twice: tell by its `id`.",
               "Amounts are text, in the asset's smallest unit. `amount` is what the invoice asked for; `net` went to your payout address and `fee` to the fee account.",
-              "The address must start with `https://` and be reachable from the internet. A service you run yourself with `npm run dev` also accepts a local address.",
-              "Only the vault's owner can set or remove the webhook, and the owner has to be a plain account (an address starting with `G`).",
+              "The address must start with `https://` and be reachable from the internet. The server above speaks http and listens on its own machine only (`WAYBILL_HOST` sets another address), so a proxy with a certificate stands in front of it. A service you run yourself with `npm run dev` also accepts a local address.",
+              "Only the vault's owner can set or remove the webhook. The owner has to be a plain account (an address starting with `G`) for which its own key signs alone, without a second signer.",
             ],
           },
+          { h3: "Catch up after an outage" },
+          {
+            p: "The webhook is the ledger's own event, brought over. So a shop that was down can also read what it missed by itself: `paidSince` asks an RPC which of your vault's invoices were paid after your last checkpoint. It needs no key and no server of Waybill's, and gives the same events, with the same `id`. Use an RPC you trust: it is believed about the events and about the vault alike. This shop reads them when it starts, then takes webhooks, and both lead to one function:",
+          },
+          { code: "recover" },
+          {
+            p: "The RPC keeps about seven days of events. After a longer outage `gap` names the ledgers nobody could show: ask the vault about the orders still open from then. In the terminal, `npm run recover -- --vault <vault ID>` prints the same list for any vault.",
+          },
+          { h3: "Without a server" },
           {
             p: "Without a server to receive webhooks, ask the vault every few seconds and act when the status is `Paid`.",
           },
@@ -230,6 +243,9 @@ export const GUIDE: Record<Language, Guide> = {
           { code: "checkout" },
           { p: "Your shop creates an order and checks on it over HTTP:" },
           { code: "orders" },
+          {
+            p: "An order names a product, never a price: the prices are in the server, so a caller cannot choose what to pay. The server has no login and listens on its own machine only, on port 8792 (`WAYBILL_HOST` and `PORT` set others), so run it behind your shop's own backend, which keeps the invoice number with its order.",
+          },
           {
             p: "The owner can replace or remove the checkout key at any time from the same dialog. A removed key stops working at once.",
           },
@@ -279,7 +295,7 @@ export const GUIDE: Record<Language, Guide> = {
           },
           { h3: "4. Validate the signed webhook" },
           {
-            p: "The address of your server is not a secret, so a body proves nothing by itself. The `Waybill-Signature` header holds a time and an HMAC-SHA256 of the time and the body under your signing secret. Refuse anything that does not match or is older than five minutes, before reading the body.",
+            p: "The address of your server is not a secret, so a body proves nothing by itself. The `Waybill-Signature` header holds a time and an HMAC-SHA256 of the time and the body under your signing secret. Refuse anything that does not match or is older than five minutes, before reading the body. It is written out here so that it can be read, or ported to another language; in the SDK it is `verifyWebhook`.",
           },
           { code: "step4" },
           {
@@ -324,7 +340,7 @@ export const GUIDE: Record<Language, Guide> = {
               "A delivery that is not answered 2xx within 5 seconds is tried again: after 5 seconds, then twice as long each time, up to 5 minutes between tries. There is no last try.",
               "Events are sent in the order they happened. Nothing after a failed one is sent until it gets through, and then the waits start over.",
               "What is owed is read from the vault's events, not from a queue, so a restart of the service loses nothing. It can send an event you already took, which is why step 5 exists.",
-              "The RPC serves about seven days of events. A server that was down for longer shows as a gap on the webhook's status instead of being passed over in silence.",
+              "The RPC serves about seven days of events. After a longer outage the service's own recording of the vault fills in. Ledgers that are not in it either show as a gap on the webhook's status, instead of being passed over in silence.",
             ],
           },
           {
@@ -337,9 +353,8 @@ export const GUIDE: Record<Language, Guide> = {
         title: "Audit a vault",
         blocks: [
           {
-            p: "`verify` replays the ledger and checks that every payment was attributed to the invoice it was addressed to, in the right asset, for the right amount. It needs no key and works on any vault.",
+            p: "`npm run verify -- --vault <vault ID>` replays the ledger and checks that every payment was attributed to the invoice it was addressed to, in the right asset, for the right amount. It needs no key and works on any vault.",
           },
-          { code: "verify" },
           { p: "**Run verify** in the dashboard does the same thing in your browser." },
         ],
       },
@@ -350,7 +365,7 @@ export const GUIDE: Record<Language, Guide> = {
           {
             list: [
               "A ready-made pay button or widget.",
-              "An npm package for the SDK.",
+              "The SDK on the npm registry. Until it is there, `npm run sdk:pack` makes a package from the clone that installs into your own project ([how](https://github.com/Adriankf59/waybill/blob/main/packages/sdk/README.md)).",
               "Tokens other than USDC and XLM in the web app. The contract itself already accepts any token.",
               "Mainnet. Everything here is on testnet and has not been audited.",
             ],
@@ -370,17 +385,17 @@ export const GUIDE: Record<Language, Guide> = {
         title: "Sebelum mulai",
         blocks: [
           {
-            p: "Anda butuh sebuah vault. Deploy dari [dashboard](/dashboard/?new), lalu catat ID-nya: diawali `C` dan panjangnya 56 karakter.",
+            p: "Untuk melihat alur lengkapnya sebelum lanjut membaca, buka [playground integrasi](#playground): satu pesanan dari invoice sampai terpenuhi, satu permintaan demi satu permintaan, tanpa wallet.",
           },
           {
-            p: "Kode di halaman ini memakai SDK TypeScript yang ada di repositori Waybill. SDK belum terbit di npm, jadi jalankan contohnya dari hasil clone repositori:",
+            p: "Setelah itu Anda butuh sebuah vault. Deploy dari [dashboard](/dashboard/?new), dan catat ID-nya: diawali `C` dan panjangnya 56 karakter. Vault yang setelah sehari belum punya invoice, kunci checkout, maupun webhook tidak lagi dipantau; buka lagi di dashboard, dan vault itu kembali dipantau.",
+          },
+          {
+            p: "Kode di halaman ini memakai SDK TypeScript milik Waybill. Setiap contoh yang berupa berkas ada di `examples/` di repositori dan berjalan apa adanya, jadi mulailah dengan clone. Baris terakhir di sini membaca sebuah invoice dari testnet:",
           },
           { code: "setup" },
           {
             note: "Jumlah ditulis sebagai bilangan bulat dalam satuan terkecil aset. XLM punya tujuh desimal, jadi 1 XLM adalah `10000000`.",
-          },
-          {
-            p: "Untuk melihat alur lengkapnya sebelum lanjut membaca, [playground integrasi](#playground) menjalankannya di komputer Anda tanpa wallet.",
           },
         ],
       },
@@ -403,7 +418,7 @@ export const GUIDE: Record<Language, Guide> = {
                 ["`id`", "Nomor invoice."],
                 [
                   "`d`",
-                  "Nama usaha dan deskripsi, dalam bentuk terenkode. Opsional. Halaman bayar hanya menampilkannya jika cocok dengan hash yang tersimpan di vault, jadi tautan yang diubah tidak bisa menampilkan teks palsu.",
+                  "Nama usaha dan deskripsi, dalam bentuk terenkode. Opsional. Halaman bayar hanya menampilkannya jika cocok dengan hash yang tersimpan di vault, jadi tautan yang diubah tidak bisa menampilkan teks palsu. Nama paling panjang 80 karakter dan deskripsi paling panjang 200, dalam satu baris, tanpa karakter kontrol atau karakter pembalik arah teks. Kalau tidak, halaman menampilkan alamat pemilik vault sebagai ganti namanya.",
                 ],
               ],
             },
@@ -420,6 +435,9 @@ export const GUIDE: Record<Language, Guide> = {
           { code: "address" },
           {
             p: "Tampilkan alamat itu, atau QR-nya, di halaman Anda sendiri. Pelanggan mengirim transfer biasa dari aset invoice ke alamat tersebut. Tidak ada memo yang perlu diisi dan tidak ada kontrak yang perlu dipanggil.",
+          },
+          {
+            p: "Pelanggan juga boleh membayar dalam beberapa bagian. Bagian yang kurang dari sepersepuluh invoice tidak dihitung, kecuali jika menutup seluruh sisanya, jadi sampaikan ke pelanggan agar tidak mencoba alamatnya dulu dengan jumlah kecil. Halaman bayar Waybill sendiri menuliskannya di bawah alamat.",
           },
           {
             note: "Wallet atau exchange pelanggan harus mendukung pengiriman ke alamat kontrak `W`. Token yang masuk lewat `mint` atau `transfer_from` tidak membawa nomor invoice dan tertinggal di vault sebagai dana tanpa invoice.",
@@ -456,17 +474,26 @@ export const GUIDE: Record<Language, Guide> = {
           { p: "Setiap invoice yang lunas menjadi satu POST dengan body JSON:" },
           { code: "event" },
           {
-            p: "Header `Waybill-Signature` berisi waktu dan HMAC-SHA256 dari waktu serta body, memakai secret Anda. Periksa dulu sebelum mempercayai body-nya. Server berikut melakukannya, dan mengabaikan event yang sudah pernah ditangani:",
+            p: "Header `Waybill-Signature` berisi waktu dan HMAC-SHA256 dari waktu serta body, memakai secret Anda. Periksa dulu sebelum mempercayai body-nya: `verifyWebhook` mengembalikan event-nya, atau null kalau tidak bisa dipercaya. Server berikut memakainya, dan mengabaikan event yang sudah pernah ditangani:",
           },
           { code: "webhook" },
           {
             list: [
               "Pengiriman diulang sampai server Anda menjawab dengan status 2xx, dengan jeda yang makin panjang. Karena itu event yang sama bisa datang dua kali: kenali dari `id`-nya.",
               "Jumlah berupa teks, dalam satuan terkecil asetnya. `amount` adalah jumlah yang ditagih invoice; `net` masuk ke alamat payout Anda dan `fee` ke akun biaya.",
-              "Alamatnya harus diawali `https://` dan bisa dijangkau dari internet. Layanan yang Anda jalankan sendiri dengan `npm run dev` juga menerima alamat lokal.",
-              "Hanya pemilik vault yang bisa memasang atau mencabut webhook, dan pemiliknya harus akun biasa (alamat yang diawali `G`).",
+              "Alamatnya harus diawali `https://` dan bisa dijangkau dari internet. Server di atas memakai http dan hanya bisa dihubungi dari mesinnya sendiri (`WAYBILL_HOST` untuk alamat lain), jadi pasang proxy bersertifikat di depannya. Layanan yang Anda jalankan sendiri dengan `npm run dev` juga menerima alamat lokal.",
+              "Hanya pemilik vault yang bisa memasang atau mencabut webhook. Pemiliknya harus akun biasa (alamat yang diawali `G`) yang cukup ditandatangani dengan kuncinya sendiri, tanpa penanda tangan kedua.",
             ],
           },
+          { h3: "Menyusul setelah gangguan" },
+          {
+            p: "Webhook adalah event dari ledger sendiri yang diantarkan ke server Anda. Jadi toko yang sempat mati juga bisa membaca sendiri apa yang terlewat: `paidSince` bertanya ke RPC, invoice mana di vault Anda yang lunas setelah checkpoint terakhir. Tidak butuh kunci dan tidak butuh server Waybill, dan yang didapat adalah event yang sama, dengan `id` yang sama. Pakai RPC yang Anda percaya, karena jawabannya diterima begitu saja, baik soal event maupun soal isi vault. Toko berikut membacanya saat dinyalakan, lalu menerima webhook, dan keduanya menuju satu fungsi:",
+          },
+          { code: "recover" },
+          {
+            p: "RPC menyimpan event sekitar tujuh hari. Setelah gangguan yang lebih lama, `gap` menyebut ledger yang tidak bisa ditunjukkan siapa pun: tanyakan ke vault soal pesanan yang masih terbuka sejak saat itu. Di terminal, `npm run recover -- --vault <ID vault>` mencetak daftar yang sama untuk vault mana pun.",
+          },
+          { h3: "Tanpa server" },
           {
             p: "Tanpa server untuk menerima webhook, tanyakan ke vault tiap beberapa detik dan bertindak saat statusnya `Paid`.",
           },
@@ -508,6 +535,9 @@ export const GUIDE: Record<Language, Guide> = {
           { code: "checkout" },
           { p: "Toko Anda membuat pesanan dan memeriksa statusnya lewat HTTP:" },
           { code: "orders" },
+          {
+            p: "Pesanan menyebut produk, bukan harga: harganya ada di server, jadi pemanggil tidak bisa memilih berapa yang dibayar. Server ini tidak punya login dan hanya bisa dihubungi dari mesinnya sendiri, di port 8792 (`WAYBILL_HOST` dan `PORT` untuk yang lain), jadi jalankan di belakang backend toko Anda sendiri, yang menyimpan nomor invoice bersama pesanannya.",
+          },
           {
             p: "Pemilik bisa mengganti atau menghapus kunci checkout kapan saja dari dialog yang sama. Kunci yang dihapus langsung tidak berlaku.",
           },
@@ -557,7 +587,7 @@ export const GUIDE: Record<Language, Guide> = {
           },
           { h3: "4. Validasi webhook bertanda tangan" },
           {
-            p: "Alamat server Anda bukan rahasia, jadi sebuah body tidak membuktikan apa-apa dengan sendirinya. Header `Waybill-Signature` berisi waktu dan HMAC-SHA256 dari waktu serta body, memakai secret tanda tangan Anda. Tolak apa pun yang tidak cocok atau lebih tua dari lima menit, sebelum membaca body-nya.",
+            p: "Alamat server Anda bukan rahasia, jadi sebuah body tidak membuktikan apa-apa dengan sendirinya. Header `Waybill-Signature` berisi waktu dan HMAC-SHA256 dari waktu serta body, memakai secret tanda tangan Anda. Tolak apa pun yang tidak cocok atau lebih tua dari lima menit, sebelum membaca body-nya. Di sini ditulis lengkap supaya bisa dibaca, atau dipindahkan ke bahasa lain; di SDK namanya `verifyWebhook`.",
           },
           { code: "step4" },
           {
@@ -602,7 +632,7 @@ export const GUIDE: Record<Language, Guide> = {
               "Pengiriman yang tidak dijawab 2xx dalam 5 detik dicoba lagi: setelah 5 detik, lalu dua kali lebih lama tiap kali, sampai jeda 5 menit antarpercobaan. Tidak ada percobaan terakhir.",
               "Event dikirim menurut urutan kejadiannya. Tidak ada event setelah yang gagal yang dikirim sampai yang gagal itu sampai, lalu jedanya mulai lagi dari awal.",
               "Yang masih terutang dibaca dari event vault, bukan dari antrean, jadi restart layanan tidak menghilangkan apa pun. Layanan bisa mengirim event yang sudah Anda terima, dan karena itulah langkah 5 ada.",
-              "RPC menyimpan event sekitar tujuh hari. Server yang mati lebih lama dari itu tampil sebagai celah pada status webhook, bukan dilewati diam-diam.",
+              "RPC menyimpan event sekitar tujuh hari. Setelah gangguan yang lebih lama, layanan memakai rekamannya sendiri atas vault itu. Ledger yang juga tidak ada di rekaman tampil sebagai celah pada status webhook, bukan dilewati diam-diam.",
             ],
           },
           {
@@ -615,9 +645,8 @@ export const GUIDE: Record<Language, Guide> = {
         title: "Audit sebuah vault",
         blocks: [
           {
-            p: "`verify` memutar ulang ledger dan memeriksa bahwa tiap pembayaran dicatat ke invoice yang dituju, dengan aset dan jumlah yang benar. Tidak butuh kunci dan bisa dipakai untuk vault mana pun.",
+            p: "`npm run verify -- --vault <ID vault>` memutar ulang ledger dan memeriksa bahwa tiap pembayaran dicatat ke invoice yang dituju, dengan aset dan jumlah yang benar. Tidak butuh kunci dan bisa dipakai untuk vault mana pun.",
           },
-          { code: "verify" },
           { p: "**Jalankan verify** di dashboard melakukan hal yang sama di browser Anda." },
         ],
       },
@@ -628,7 +657,7 @@ export const GUIDE: Record<Language, Guide> = {
           {
             list: [
               "Tombol atau widget bayar siap pakai.",
-              "Paket npm untuk SDK.",
+              "SDK di registry npm. Sampai ada di sana, `npm run sdk:pack` membuat paket dari hasil clone yang bisa dipasang di proyek Anda sendiri ([caranya](https://github.com/Adriankf59/waybill/blob/main/packages/sdk/README.md)).",
               "Token selain USDC dan XLM di aplikasi web. Kontraknya sendiri sudah menerima token apa pun.",
               "Mainnet. Semua yang ada di sini berjalan di testnet dan belum diaudit.",
             ],

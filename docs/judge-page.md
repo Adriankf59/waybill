@@ -2,68 +2,56 @@
 
 Part of [Waybill](../README.md).
 
-`/judge/` puts the whole project on one screen, for someone with a few
-minutes. Its first screen is the problem Waybill is for: **"Paid on Stellar.
-Still waiting for the file?"**, and "Waybill retries the payment
-notification when your store comes back online." Beside it is a still from
-the recovery lab's opening, under the lab's own label (**Recorded testnet
-payment · Simulated merchant outage**): the vault has paid the merchant, the
-shop's server has not received the notification, and the file is locked
-(402). Under it is how the same recording ends: 4 notifications received, 1
-download entitlement, with a line saying that one entitlement may serve
-several downloads. Every figure is read from the recording the lab opens
-with (`openingOf` in `web/lib/judge.ts`); a recording that does not open on
-a paid order with a locked file gets no state at all.
+`/judge/` is for someone with three minutes. It adds no feature of its own.
+Its first screen says in one sentence what Waybill is, links the source and
+names the one command, `npm run demo`. Then come three things to try, in this
+order, each with what to press, what there is to see, about how long it takes
+and one label for where it comes from:
 
-Then the ways in, in this order, the first the screen's one primary action:
+1. **Cause an outage** (`/shop/?currency=XLM&run=outage`): the live demo shop,
+   with one button that plays a whole outage on an order of the reader's own,
+   on testnet, paid from the built-in demo wallet. The link only shows the
+   button; it orders and pays nothing.
+2. **Verify an order**: a published order proof, checked again as it opens,
+   against testnet's RPC and, for what the RPC has dropped, the service's
+   recording. The way in is named for the proof it leads to: a proof of the
+   ledger alone reads **Verify a payment**, a simulation is called one, and
+   "completed order" is said only of a shipped order of the shop's.
+3. **Replay an outage** (`/recovery/`): the recovery lab, with no wallet,
+   under the lab's own label (**Recorded testnet payment · Simulated merchant
+   outage**).
 
-1. **Try the recovery demo**: the recovery lab, with no wallet: a real
-   testnet payment taken from a recording, replayed through a merchant
-   outage simulated on one machine, or the same over a simulated ledger.
-2. **Verify an order**: a published order proof, one click away, read again
-   from testnet as it opens. No wallet and no login. The way in is named for
-   the proof it opens: a proof of the ledger alone reads **Verify a
-   payment** and is checked as a **Payment proof**, a simulation is called
-   one, and "completed order" is said only of a shipped order of the shop's.
-3. **Try live checkout**: the demo shop on Stellar testnet, opened on XLM
-   (`/shop/?currency=XLM`, no trustline and no swap) or on USDC as anyone
-   gets it. The link only chooses the currency. On the order's page the shop's
-   server can be taken offline before paying, for a live outage of one's own.
+The times were taken on 24 December 2026. They are `SECONDS` in
+[`web/lib/judge.ts`](../web/lib/judge.ts), with how each was timed.
 
-After the three comes the **integration playground** (`/docs/#playground`).
-The landing page's first screen says the same problem, shows the same opening
-under the same label, and leads the same ways in, in the same order, to the
-same places: `homeOf` works that out when the site is built, from the judge
-page's own `tourOf`, and only those few fields reach the browser. The landing
-page names the ways in in its own copy, which a test holds to the judge
-page's words.
+## Where every statement comes from
 
-The page adds no feature of its own. Under the ways in it checks the
-published proof as it loads and shows the three verdicts, then points at the
-customer and merchant views, the deployment manifest, the CI runs, a
-quick-start that needs no network, and the known limits. The limit about
-published proofs is chosen by the same proof as the second way in, so the
-top of the page and its foot cannot disagree.
+| On the page | Read from |
+|---|---|
+| Which proof it opens | The published list: a shipped order on the network the site reads before a payment alone, the demo shop's vault before another, the newest payment first |
+| What the replay came to | The last step of the recording the lab opens with |
+| The checked proof | Testnet's RPC as the page loads, the service's recording for what it has dropped, and Horizon beside them, by the proof page's own check |
+| What each key can call | The contract's functions. A test reads the same out of [`lib.rs`](../contracts/invoice_vault/src/lib.rs) |
+| The commands | The scripts of `package.json`. A test looks each one up |
+| The CI run | That run's page and log on GitHub, copied with its date (`CI_RUN`) |
+| The deployed release | [`deployments/testnet.json`](../deployments/testnet.json) |
+| The known limits | [limits.md](limits.md), six of them. The one about published proofs is chosen by the proof the page opens, so the top of the page and its foot cannot disagree |
 
-What it says is worked out from what the repository holds
-([`web/lib/judge.ts`](../web/lib/judge.ts)), not written in: which proof to
-show comes from the published list (a shipped order on the network the site
-reads before a payment alone, the demo shop's vault before another, the
-newest payment first, or for payments alone the later invoice), the
-recovery figures from the lab's
-recording, and the release status from the deployment manifest. With no
-release in the manifest it says **"Not a verified deployment: no release has
-been cut"**; with one it names the release and the command that checks it.
-"Verified" appears only as a record of that command's own run, with its
-date, and only while the record still matches the manifest: who built a
-vault's code is a signature's to say, and no browser checks one: the
-deployment panel says apart what the manifest names, what the command
-printed once, and what a browser checks (the vault's code hash on the
-ledger against the manifest, never the release's signature). A passing CI
-run is shown as a record of one commit, and is said not to be evidence of
-what is deployed: run
-[50737301952](https://github.com/Adriankf59/waybill/actions/runs/50737301952)
-for `fc3075b` (21 Dec 2026), 250 TypeScript tests and 35 contract tests as
-its log reports them. A page cannot hold the run of its own commit, so the
-record is always behind the page, and a local count is never shown as a CI
-count. There is no video button, because there is no video.
+The checked proof is framed by what was checked. One sentence says how many of
+the checks agree and what the browser leaves to the command line, which today
+is the release's signature. Beside it each layer has its own count and its own
+verdict; the deployment stays **Partial**, because no browser checks a
+signature. Once testnet's RPC has dropped the order's events the sentence says
+how many checks rest on the service's recording. Horizon is named beside them
+when it still has the same transactions, and contradicts them when it has not.
+
+"VERIFIED" appears only as a record of when `npm run verify:deployment --
+--strict` last ended that way, and only while the record still matches the
+manifest. With no release in the manifest the page says **"Not a verified
+deployment: no release has been cut"**. The vaults that run older builds are
+folded away under the demo shop's, each called what it is.
+
+A page cannot hold the run of its own commit, so the CI record is always
+behind the page that shows it: it carries its date and a link to all runs, and
+a local count is never shown as a CI count. There is no video button while
+there is no video (`VIDEO`).

@@ -5,9 +5,10 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useLanguage, useT } from "../hooks/language.tsx";
-import { EXAMPLE_VAULT } from "../lib/config.ts";
 import { payLink, PAY_PATH, vaultPrefs } from "../lib/data.ts";
 import { EXAMPLE_FILES, GUIDE, type Block, type CodeKey, type ExampleKey } from "../lib/docs-content.ts";
+import { SHOP_VAULT } from "../lib/example.ts";
+import { REPO, SITE_URL } from "../lib/home.ts";
 import { checkoutText, exchangeText, parseRun, storedText, type Run } from "../lib/integration.ts";
 import recorded from "../lib/integration-run.json";
 import { appText, copyText } from "../lib/ui.ts";
@@ -39,12 +40,13 @@ export function samples(files: ExampleFiles, vault: string, origin: string, lang
   };
   const step = (key: ExampleKey): Sample => ({ label: `examples/${EXAMPLE_FILES[key]}`, text: files[key] });
   return {
-    setup: { label: "shell", text: `npm install\nnpx tsx examples/check-invoice.ts ${vault} 1` },
+    setup: { label: "shell", text: `git clone ${REPO}.git\ncd waybill\nnpm install\nnpx tsx examples/check-invoice.ts ${vault} 1` },
     button: { label: "html", text: `<a href="${payLink(vault, 1n, null, origin)}">${buttonLabel}</a>` },
     address: { label: "examples/deposit-address.ts", text: files.address },
     status: { label: "examples/check-invoice.ts", text: files.status },
     wait: { label: "examples/wait-for-payment.ts", text: files.wait },
     webhook: { label: "examples/webhook-receiver.ts", text: files.webhook },
+    recover: { label: "examples/recover-from-ledger.ts", text: files.recover },
     event: {
       label: "json",
       text: [
@@ -69,16 +71,15 @@ export function samples(files: ExampleFiles, vault: string, origin: string, lang
     orders: {
       label: "shell",
       text: [
-        "curl -X POST http://localhost:8790/orders \\",
+        "curl -X POST http://localhost:8792/orders \\",
         "  -H 'Content-Type: application/json' \\",
-        `  -d '{"amount": "12.5", "description": "Order 1042"}'`,
+        `  -d '{"product": "icons"}'`,
         `# {"invoice":1,"address":"W…","payLink":"…${PAY_PATH}?vault=…&id=1&d=…"}`,
         "",
-        "curl http://localhost:8790/orders/1",
+        "curl http://localhost:8792/orders/1",
         '# {"invoice":1,"status":"Paid","paid":true,"due":"125000000","held":"0"}',
       ].join("\n"),
     },
-    verify: { label: "shell", text: `npm run verify -- --vault ${vault}` },
     runIntegration: { label: "shell", text: "npm install\nnpm run demo:integration" },
     step1: step("step1"),
     step2: step("step2"),
@@ -217,10 +218,11 @@ export function Docs({ files, run = RECORDED_RUN }: { files: ExampleFiles; run?:
   const t = useT();
   const guide = GUIDE[lang];
 
-  // The reader's own vault when this browser has one, so samples can be pasted as they are.
-  const [site, setSite] = useState({ vault: EXAMPLE_VAULT, origin: "http://localhost:5173" });
+  // The reader's own vault when this browser has one, so samples can be pasted as they are. Before the page runs, and for
+  // whoever reads it without scripts, it is the demo shop's vault on the live site.
+  const [site, setSite] = useState({ vault: SHOP_VAULT, origin: SITE_URL });
   useEffect(() => {
-    setSite({ vault: vaultPrefs.last() ?? EXAMPLE_VAULT, origin: location.origin });
+    setSite({ vault: vaultPrefs.last() ?? SHOP_VAULT, origin: location.origin });
   }, []);
   const code = samples(files, site.vault, site.origin, lang, run);
 

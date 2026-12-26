@@ -1,0 +1,13 @@
+# Text files are checked out with LF everywhere. Some tests compare a file with
+# what a run makes, byte for byte, and Git for Windows turns LF into CRLF
+# unless it is told not to.
+* text=auto eol=lf
+
+*.jpg binary
+*.png binary
+*.ico binary
+*.wasm binary
+*.woff2 binary
+
+# Written by `cargo test`, not by hand: folded away in GitHub's diffs.
+contracts/invoice_vault/test_snapshots/** linguist-generated
