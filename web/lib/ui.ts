@@ -18,6 +18,24 @@ export function translate(
 /** The app screens' copy. */
 export const appText = (lang: Language, key: string, vars?: Vars) => translate(STRINGS, lang, key, vars);
 
+/** The language an address asks for with `?lang=id` or `?lang=en`, or null when it asks for neither. */
+export function languageFrom(search: string): Language | null {
+  const asked = new URLSearchParams(search).get("lang");
+  return asked === "id" || asked === "en" ? asked : null;
+}
+
+/**
+ * `href` with its `?lang` naming `lang`, or null when nothing has to change:
+ * it asks for no language, or for this one. Left as it was, an address that
+ * asks for one would undo the reader's own switch at the next reload.
+ */
+export function addressIn(href: string, lang: Language): string | null {
+  const url = new URL(href);
+  if (!url.searchParams.has("lang") || url.searchParams.get("lang") === lang) return null;
+  url.searchParams.set("lang", lang);
+  return url.href;
+}
+
 export const shorten = (address: string, tail = 6) => `${address.slice(0, 4)}…${address.slice(-tail)}`;
 export const invoiceLabel = (id: bigint | number) => `#${String(id).padStart(4, "0")}`;
 
@@ -62,8 +80,22 @@ export async function copyText(
 /** A link that opens WhatsApp with `text` ready to send to whoever the sender picks. */
 export const whatsappLink = (text: string) => `https://wa.me/?text=${encodeURIComponent(text)}`;
 
+/**
+ * What a thrown value says for itself. The RPC client throws plain objects
+ * with a message and a code, of which `String` would only say
+ * "[object Object]". The service's `errorText` does the same for its log. It is
+ * not used here because every page bundles this file, and the recovery lab's
+ * takes nothing from the service.
+ */
+function wordsOf(error: unknown): string {
+  if (typeof error !== "object" || error === null) return String(error);
+  const { message, name, code } = error as { message?: unknown; name?: unknown; code?: unknown };
+  for (const said of [message, name]) if (typeof said === "string" && said !== "") return said;
+  return code === undefined ? "an error without a message" : `error ${String(code)}`;
+}
+
 /** A short reason for an error message, without the host's diagnostic dump. */
 export function reason(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
+  const text = wordsOf(error);
   return (text.split("\n")[0] ?? text).slice(0, 160);
 }

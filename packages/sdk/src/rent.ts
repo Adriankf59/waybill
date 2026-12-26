@@ -5,10 +5,16 @@
 // (testnet since 22 Dec 2026) one day of it costs more than an invoice is
 // worth. Carrying them on ahead of time takes that off the vault's users.
 //
+// Each invoice is an entry of its own, which the vault carries on only when
+// the invoice changes. One that was paid changes no more, and runs out within
+// 30 days. The RPC was seen to answer for an entry that has run out all the
+// same (testnet, 24 Dec 2026). To not depend on that, anyone can carry it on
+// before it does, in the same way.
+//
 // Extending an entry and paying into an account need nobody's permission, so
 // nothing here takes a key. The money is the testnet faucet's.
 import { Buffer } from "buffer";
-import { Address, Asset, Contract, Keypair, Networks, Operation, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { Address, Asset, Contract, Keypair, nativeToScVal, Networks, Operation, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 import { type Chain, ContractError } from "./chain.ts";
 import { Vault } from "./vault.ts";
@@ -27,6 +33,8 @@ const FAUCET = 100_000_000_000n;
 const FAUCET_BUDGET = 85_000_000_000n;
 /** What the asset contract answers when asked about an account that does not exist. */
 const ACCOUNT_MISSING = 6;
+/** Invoices looked at, or carried on, together. The RPC takes 200 entries in one question, and testnet 400 in one transaction. */
+const INVOICES_AT_ONCE = 100;
 
 export interface Lifetime {
   /** The vault's instance and its code. Vaults that run the same code share that entry. */
@@ -37,12 +45,27 @@ export interface Lifetime {
 
 const codeEntry = (hash: xdr.Hash) => xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash }));
 
-async function lifetimeOfEntries(chain: Chain, entries: xdr.LedgerKey[]): Promise<Lifetime> {
-  const { entries: live, latestLedger } = await chain.server.getLedgerEntries(...entries);
-  const until = live.map((entry) => entry.liveUntilLedgerSeq ?? 0);
-  // An archived entry is not served at all, which leaves nothing of its time.
-  return { entries, left: until.length < entries.length ? 0 : Math.max(0, Math.min(...until) - latestLedger) };
+/** The entry a vault keeps an invoice in: `DataKey::Invoice` in the contract's `types.rs`. */
+const invoiceEntry = (vaultId: string, invoiceId: bigint) =>
+  xdr.LedgerKey.contractData(
+    new xdr.LedgerKeyContractData({
+      contract: new Address(vaultId).toScAddress(),
+      key: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Invoice"), nativeToScVal(invoiceId, { type: "u64" })]),
+      durability: xdr.ContractDataDurability.persistent,
+    }),
+  );
+
+/**
+ * How many ledgers each of `entries` is still paid for. 0 for one that has run
+ * out, which the RPC serves with an end of 0, and for one that never was.
+ */
+async function leftOf(chain: Chain, entries: xdr.LedgerKey[]): Promise<number[]> {
+  const { entries: found, latestLedger } = await chain.server.getLedgerEntries(...entries);
+  const until = new Map(found.map((entry) => [entry.key.toXDR("base64"), entry.liveUntilLedgerSeq ?? 0]));
+  return entries.map((entry) => Math.max(0, (until.get(entry.toXDR("base64")) ?? 0) - latestLedger));
 }
+
+const lifetimeOfEntries = async (chain: Chain, entries: xdr.LedgerKey[]): Promise<Lifetime> => ({ entries, left: Math.min(...(await leftOf(chain, entries))) });
 
 /** How long `contractId`'s instance and code are paid for. */
 export async function lifetimeOf(chain: Chain, contractId: string): Promise<Lifetime> {
@@ -56,6 +79,36 @@ export async function lifetimeOf(chain: Chain, contractId: string): Promise<Life
   if (executable.type !== "contractExecutableWasm") throw new Error(`${contractId} runs no uploaded code`);
   return lifetimeOfEntries(chain, [instance, codeEntry(executable.wasmHash)]);
 }
+
+/** How many ledgers the vault's entry of each of these invoices is still paid for. 0 for one that has run out, or was never opened. */
+export async function invoicesLeft(chain: Chain, vaultId: string, invoiceIds: bigint[]): Promise<Map<bigint, number>> {
+  const left = new Map<bigint, number>();
+  for (let at = 0; at < invoiceIds.length; at += INVOICES_AT_ONCE) {
+    const some = invoiceIds.slice(at, at + INVOICES_AT_ONCE);
+    const ledgers = await leftOf(chain, some.map((id) => invoiceEntry(vaultId, id)));
+    for (const [index, id] of some.entries()) left.set(id, ledgers[index] ?? 0);
+  }
+  return left;
+}
+
+/**
+ * The most ledgers ahead that this network lets an entry be paid for. Its
+ * setting counts in the ledger where that is done, and an extension does not,
+ * so one that asks for all of it is refused as malformed. A simulation does
+ * not say so: it gives a price for that one like for any other.
+ */
+export async function longestLifetime(chain: Chain): Promise<number> {
+  const key = xdr.LedgerKey.configSetting(new xdr.LedgerKeyConfigSetting({ configSettingId: xdr.ConfigSettingId.configSettingStateArchival }));
+  const { entries } = await chain.server.getLedgerEntries(key);
+  const value = entries[0]?.val;
+  if (value?.type !== "configSetting" || value.configSetting.type !== "configSettingStateArchival") {
+    throw new Error("The RPC does not say how long this network lets an entry be paid for");
+  }
+  return value.configSetting.stateArchivalSettings.maxEntryTtl - 1;
+}
+
+/** `days` from now in ledgers, or as many as the network allows when those are fewer. */
+const targetOf = async (chain: Chain, days: number) => Math.min(days * LEDGERS_PER_DAY, await longestLifetime(chain));
 
 /**
  * The lifetimes to extend to on the way from `left` to `target`, one
@@ -76,28 +129,45 @@ async function faucetAccount(chain: Chain): Promise<Keypair> {
   return keypair;
 }
 
-/** What carrying `lifetime` on to `days` costs now, in stroops. 0 when it already lasts that long. */
-export async function extensionPrice(chain: Chain, lifetime: Lifetime, days: number): Promise<bigint> {
-  const target = days * LEDGERS_PER_DAY;
-  if (target <= lifetime.left) return 0n;
+/** What carrying `lifetime` on to `target` ledgers from now costs, in stroops. */
+async function priceTo(chain: Chain, { entries, left }: Lifetime, target: number): Promise<bigint> {
+  if (target <= left) return 0n;
   // Any address will do: an extension asks for nobody's signature but the payer's.
-  return chain.price(Keypair.random().publicKey(), Operation.extendFootprintTtl({ extendTo: target }), lifetime.entries);
+  return chain.price(Keypair.random().publicKey(), Operation.extendFootprintTtl({ extendTo: target }), entries);
 }
+
+/** What carrying `lifetime` on to `days` costs now, in stroops. 0 when it already lasts that long. */
+export const extensionPrice = async (chain: Chain, lifetime: Lifetime, days: number): Promise<bigint> => priceTo(chain, lifetime, await targetOf(chain, days));
 
 type Log = (line: string) => void;
 const quiet: Log = () => undefined;
 
 async function carryOn(chain: Chain, what: string, lifetime: Lifetime, days: number, log: Log): Promise<void> {
-  const cost = await extensionPrice(chain, lifetime, days);
-  for (const extendTo of extensionSteps(lifetime.left, days * LEDGERS_PER_DAY, cost, FAUCET_BUDGET)) {
+  const target = await targetOf(chain, days);
+  const cost = await priceTo(chain, lifetime, target);
+  for (const extendTo of extensionSteps(lifetime.left, target, cost, FAUCET_BUDGET)) {
     const receipt = await chain.submit(await faucetAccount(chain), Operation.extendFootprintTtl({ extendTo }), lifetime.entries);
     log(`Extended ${what} to ${(extendTo / LEDGERS_PER_DAY).toFixed(1)} days: ${receipt.hash}`);
   }
 }
 
-/** Pays for a vault's instance and code up to `days` from now, out of new faucet accounts. */
+/** Pays for a vault's instance and code up to `days` from now, or as far as the network allows, out of new faucet accounts. */
 export async function extendLifetime(chain: Chain, contractId: string, days: number, log: Log = quiet): Promise<void> {
   await carryOn(chain, contractId, await lifetimeOf(chain, contractId), days, log);
+}
+
+/**
+ * The same for the entries of these invoices. One that has run out is left
+ * alone: an extension of it is paid for and changes nothing.
+ */
+export async function extendInvoices(chain: Chain, vaultId: string, invoiceIds: bigint[], days: number, log: Log = quiet): Promise<void> {
+  const left = [...(await invoicesLeft(chain, vaultId, invoiceIds))].filter(([, ledgers]) => ledgers > 0);
+  for (let at = 0; at < left.length; at += INVOICES_AT_ONCE) {
+    const some = left.slice(at, at + INVOICES_AT_ONCE);
+    const [first, last] = [some[0]?.[0], some.at(-1)?.[0]];
+    const lifetime = { entries: some.map(([id]) => invoiceEntry(vaultId, id)), left: Math.min(...some.map(([, ledgers]) => ledgers)) };
+    await carryOn(chain, some.length === 1 ? `invoice ${first}` : `${some.length} invoices from ${first} to ${last}`, lifetime, days, log);
+  }
 }
 
 /**

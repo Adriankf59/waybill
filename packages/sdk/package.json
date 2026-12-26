@@ -1,0 +1,50 @@
+{
+  "name": "waybill-sdk",
+  "version": "0.1.0",
+  "description": "Stablecoin checkout on Stellar: a deposit address for every order, signed webhooks checked, and the paid orders a shop missed read from the ledger",
+  "license": "MIT",
+  "type": "module",
+  "homepage": "https://waybill.adrianfirmansyah.com/docs/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Adriankf59/waybill.git",
+    "directory": "packages/sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/Adriankf59/waybill/issues"
+  },
+  "keywords": [
+    "stellar",
+    "soroban",
+    "stablecoin",
+    "checkout",
+    "payments",
+    "webhooks",
+    "cap-84"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "prepack": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^17.5.0",
+    "buffer": "^6.0.3"
+  }
+}

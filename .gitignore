@@ -18,3 +18,7 @@ web/out
 web/next-env.d.ts
 web/tsconfig.tsbuildinfo
 .waybill
+
+# The SDK as a package (npm run sdk:pack)
+packages/sdk/dist
+packages/sdk/*.tgz

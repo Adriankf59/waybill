@@ -1,5 +1,11 @@
-# What `AGENTS.md` lists under "Build and test", run on every push and pull
-# request. None of it needs a key or the network of Stellar.
+# What `AGENTS.md` lists under "Build and test", run on every push to `main`
+# and every pull request. None of it needs a key or the network of Stellar.
+# The demo on testnet runs apart from this, in testnet-demo.yml: it depends
+# on other people's servers, and this should not.
+#
+# Every action is pinned to a commit, resolved from the release named beside
+# it. To move one, resolve the new commit the same way and read what changed:
+#   gh api repos/<owner>/<repo>/commits/<tag> --jq .sha
 name: CI
 
 on:
@@ -22,35 +28,40 @@ jobs:
     # hangs is stopped long before GitHub's six hours.
     timeout-minutes: 20
     env:
-      # The compiler the published code was built with. Another version may
-      # build the same contract into different bytes.
+      # The compiler and CLI the published code was built with. Other versions
+      # may build the same contract into different bytes.
       RUST_VERSION: "1.93.1"
+      STELLAR_CLI_VERSION: "30.0.1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust toolchain
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy --target wasm32v1-none
           rustup default "$RUST_VERSION"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --all-targets -- -D warnings
       - name: Unit tests
         run: cargo test
-      # Soroban SDK 30 builds a contract only through the Stellar CLI.
-      - uses: stellar/stellar-cli@v30.0.1
+      # Soroban SDK 30 builds a contract only through the Stellar CLI. Pinned
+      # to a commit, the action cannot tell its version from its ref, so the
+      # version is named.
+      - uses: stellar/stellar-cli@f2a7b74175c34585f3b30a1abf42a2d41cbcc390 # v30.0.1
+        with:
+          version: ${{ env.STELLAR_CLI_VERSION }}
       - name: Build the contract
         run: stellar contract build
-      # The code on testnet was built on a Windows machine. The same source
-      # built here has other bytes, so the two hashes are reported side by
-      # side and not required to match. See docs/limits.md.
+      # The published code is the release workflow's build, which writes the
+      # repository's name into the Wasm. This one does not, so its bytes
+      # differ: the two hashes are reported side by side and not compared.
       - name: Report the code hash
         run: |
           built=$(sha256sum target/wasm32v1-none/release/invoice_vault.wasm | cut -d' ' -f1)
           published=$(grep -oE '[0-9a-f]{64}' packages/sdk/src/published.ts | head -n 1)
-          echo "::notice title=Contract build::sha256 $built (Linux, rustc $RUST_VERSION, stellar-cli 30.0.1). On testnet: $published."
-      - uses: actions/upload-artifact@v7
+          echo "::notice title=Contract build::sha256 $built (Linux, rustc $RUST_VERSION, stellar-cli $STELLAR_CLI_VERSION). Released, and on testnet: $published."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: invoice_vault.wasm
           path: target/wasm32v1-none/release/invoice_vault.wasm
@@ -64,8 +75,8 @@ jobs:
     # test that hangs, or leaves a server or a process behind, fails the run.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -74,5 +85,33 @@ jobs:
         run: npm test
       - name: Type check
         run: npm run typecheck
+      # The two demos that need no network. Each ends with 1 when what it
+      # plays does not come out as it should.
+      - name: An outage around a recorded testnet payment
+        run: npm run demo:recovery:testnet
+      - name: The integration example, from an invoice to a shipped order
+        run: npm run demo:integration
       - name: Build the static site
         run: npm run build
+
+  sdk:
+    name: SDK as a package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Pack it
+        run: npm run sdk:pack
+      # In a folder outside this checkout, as a shop would have it.
+      - name: Install the tarball, and use it
+        run: npm run sdk:smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: waybill-sdk
+          path: packages/sdk/*.tgz
+          if-no-files-found: error

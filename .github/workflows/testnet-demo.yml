@@ -1,0 +1,71 @@
+# The demo's outage on Stellar testnet, every six hours: a vault made for the
+# run, a real payment while the shop's server is down, and the order shipping
+# once it is back. Then everything the README cites is looked up again.
+# Neither command takes a key: what the first one needs on testnet it makes for
+# itself, with money from testnet's faucet.
+#
+# It stands apart from CI because it depends on other people's servers. What
+# each command printed is in the run's summary. Read that before the colour: a
+# red run can also mean that testnet did not answer, twice.
+#
+# Actions are pinned as in ci.yml, to the same commits.
+name: Testnet demo
+
+on:
+  schedule:
+    # Off the full hour, which is when GitHub is busiest and leaves runs out.
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Two runs never overlap, and one under way is let finish.
+concurrency:
+  group: testnet-demo
+  cancel-in-progress: false
+
+jobs:
+  demo:
+    name: A paid order through an outage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        # Bash by its name comes with pipefail, so `tee` does not hide how a command ended.
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        id: install
+      - name: Pay an order while its shop is down
+        run: |
+          play() {
+            local ended=0
+            npm run --silent demo:outage 2>&1 | tee "$RUNNER_TEMP/$1.txt" || ended=$?
+            { echo "## npm run demo:outage, $1 try"; echo '```text'; cat "$RUNNER_TEMP/$1.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            return "$ended"
+          }
+          if ! play first; then
+            # A row of the scoreboard that names what is wrong is a broken
+            # promise, and no second try mends one. Any other end is testnet's:
+            # a faucet or an RPC that did not answer.
+            if grep -qF '(wrong: ' "$RUNNER_TEMP/first.txt"; then exit 1; fi
+            echo "Testnet did not see the demo through. Once more, in a minute."
+            sleep 60
+            play second
+          fi
+      - name: Look up what the README cites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          # GitHub's API answers an address without a token 60 times an hour, and a runner shares its address.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ended=0
+          npm run --silent verify:evidence -- --strict 2>&1 | tee "$RUNNER_TEMP/evidence.txt" || ended=$?
+          { echo "## npm run verify:evidence -- --strict"; echo '```text'; cat "$RUNNER_TEMP/evidence.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$ended"
