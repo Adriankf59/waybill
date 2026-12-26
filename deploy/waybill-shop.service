@@ -1,6 +1,6 @@
-# The demo shop's server under systemd, as the same unprivileged user as the
-# reconciler service. Goes in /etc/systemd/system/waybill-shop.service; see
-# deploy/README.md. Set the shop up once before the first start.
+# The demo shop's server under systemd, as an unprivileged user of its own.
+# Goes in /etc/systemd/system/waybill-shop.service; see deploy/README.md. Make
+# the user and set the shop up once before the first start.
 
 [Unit]
 Description=Waybill demo shop
@@ -9,8 +9,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=waybill
-Group=waybill
+# Not the reconciler's user. This server answers strangers, and what runs as
+# that user can read the reconciler's key and every merchant's webhook secret.
+User=waybill-shop
+Group=waybill-shop
 WorkingDirectory=/srv/waybill/app
 # Node itself rather than npm, which wants to write logs to a home folder.
 ExecStart=/usr/bin/node node_modules/tsx/dist/cli.mjs packages/shop/src/serve.ts
@@ -20,9 +22,11 @@ RestartSec=5
 Environment=NODE_ENV=production
 Environment=WAYBILL_SHOP_PORT=8790
 Environment=WAYBILL_HOST=127.0.0.1
-# nginx sets X-Real-IP; nothing else can reach 127.0.0.1:8790.
+# nginx sets X-Real-IP, and from outside nothing else reaches 127.0.0.1:8790.
+# Another program on this machine can, and can put any address in that header.
 Environment=WAYBILL_TRUST_PROXY=1
-# Replace with your domain: pay links in orders point here.
+# Replace with your domain, exactly as visitors have it in the address bar:
+# pay links in orders point here, and only pages of this site can place orders.
 Environment=WAYBILL_SITE=https://waybill.example.com
 # Its own folder, apart from the reconciler's key.
 Environment=WAYBILL_SHOP_STATE_DIR=/var/lib/waybill-shop
@@ -30,7 +34,7 @@ StateDirectory=waybill-shop
 StateDirectoryMode=0700
 UMask=0077
 
-# What the process may touch: its state folder, nothing else on disk.
+# What the process may write: its state folder, nothing else on disk.
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -43,6 +47,24 @@ RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
+
+# Added on 24 December 2026 from systemd's manual, and run on no server yet.
+# Try them as deploy/README.md says ("Trying a unit"), and take out one that
+# keeps the service from starting. Never add MemoryDenyWriteExecute=true: Node
+# writes machine code while it runs and does not start with it.
+ProtectProc=invisible
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+LimitCORE=0
+TasksMax=256
+# What it may use before systemd ends it and starts it again. Look first at
+# what it uses (`systemctl status`), leave it four times that, and then take
+# the # away: a limit that is too low is an outage.
+# MemoryMax=1G
 
 [Install]
 WantedBy=multi-user.target

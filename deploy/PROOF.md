@@ -18,9 +18,11 @@ hash of the order's id: it opens the proof and nothing else.
 ## What you need
 
 - The shop's state folder, as the server keeps it: `shop.json` and
-  `shop-orders.json`. On the server that runs the demo shop this is the
-  folder in `WAYBILL_SHOP_STATE_DIR`, which only its owner may read: run
-  step 1 as that user or as root. The command only reads it.
+  `shop-orders.json`, which holds the newest 1,000 shipped orders. On the
+  server that runs the demo shop this is the folder in
+  `WAYBILL_SHOP_STATE_DIR`, which only the shop's user may read
+  (`waybill-shop` in [`README.md`](README.md#1-users-and-folders)): run step 1
+  as that user or as root. The command only reads it.
 - The id of a shipped order: the 32 hex digits in the order's link. It is
   private. Anyone who has it can open the order and download its file.
 - A checkout of this repository at the commit the site runs, with
@@ -71,7 +73,7 @@ else. It prints the proof's public id. Write down that id, never the
 order's. The candidate list holds public fields only, but nothing in it is
 public yet: keep it where you keep the folder until you decide. To hand it
 to the user who builds the site, copy it readable for that user, for
-example `install -m 644 -o waybill "$work/proofs.json" /srv/waybill/candidate.json`.
+example `install -m 644 -o waybill-build "$work/proofs.json" /srv/waybill/candidate.json`.
 
 ## 2. Check it against the ledger
 
@@ -127,6 +129,10 @@ What the page shows, layer by layer:
 | Nothing, and the recording cannot be had | `PARTIAL` | `PARTIAL` | The checks on the dropped events are not made, and the card says the recording could not be read or used: read again |
 | Nothing at all (the RPC does not answer) | `UNAVAILABLE` | `UNAVAILABLE` | The read failed: read again |
 
+In every row the page also asks Horizon about the same transactions. What
+Horizon confirms raises none of these verdicts, and a difference it shows is a
+`MISMATCH` ([docs/proofs.md](../docs/proofs.md)). The command does not ask it.
+
 The deployment stays `PARTIAL` throughout, for the release's signature,
 except when the RPC does not answer: then it is `UNAVAILABLE` too. When
 the recording was used but lacks an event a check needs (it starts after
@@ -134,7 +140,7 @@ the opening, or holds no transfer for a payment), that check is not made
 and the card says the recording does not hold every event it needs; it
 never also says that no recording reaches back. A check that finds a
 difference is `MISMATCH` in every row: what is missing never hides what
-differs. The JSON receipt (`waybill-public-receipt/3`) carries the same in
+differs. The JSON receipt (`waybill-public-receipt/4`) carries the same in
 `reading` and in each check's reason. The command exits 1 from the second
 row on, because it reads the RPC alone.
 

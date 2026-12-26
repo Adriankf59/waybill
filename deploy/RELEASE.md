@@ -113,7 +113,12 @@ reads all of them.
 ## 6. Record it
 
 1. `packages/sdk/src/published.ts`: set `PUBLISHED_WASM_HASH` to the new
-   hash. The dashboard, the demo and the shop's set-up create vaults from it.
+   hash. The dashboard, the demo and the shop's set-up create vaults from it,
+   whatever the service names, so an operator with a contract of their own
+   changes this file too.
+   The service takes on only vaults that run this build. Vaults of the build
+   before it that are on its list stay there; others can no longer be
+   registered.
 2. `deployments/testnet.json`: add the build, set `current`, add the
    contract. Remove nothing: the older builds and contracts are still on the
    network.
@@ -156,7 +161,8 @@ folder, never by changing the vault under the orders it has:
 2. Stop `waybill-shop`. Leave its state folder as it is.
 3. Run the set-up (step 4 of `deploy/README.md`) with a new
    `WAYBILL_SHOP_STATE_DIR`. It deploys a vault from `PUBLISHED_WASM_HASH`.
-4. Point the unit at the new folder and start it.
+4. Point the unit at the new folder, in `WAYBILL_SHOP_STATE_DIR` and in
+   `StateDirectory=` both, and start it.
 5. In the manifest, add the new vault as `demo-shop` and change the old
    one's role to `legacy`.
 

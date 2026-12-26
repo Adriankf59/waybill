@@ -1,12 +1,17 @@
 # A controlled outage on testnet
 
-Not run. This is the operator's way to an experiment that nothing in this
-repository has done yet: one payment on Stellar testnet, an outage of a test
-shop's receiver, the service's retries, the recovery and the shop's one
-right to the file, all in **one run** that can be traced together.
+Not recorded. `npm run demo:outage` does the experiment itself, live and in
+one run on Stellar testnet, with a vault, a shop and a service made for the
+run: an order is paid while the shop's server is closed, the service's tries
+find nobody, the shop's server and a new service are started again, and the
+order gets its one right to the file. It keeps no record: its files are
+deleted at the end, and what stays is the transactions and what it printed.
+This page is the operator's way to a run that **is recorded**, so that the
+ledger's, the sender's and the shop's side can be traced together by someone
+who was not there.
 
-Until such a run exists and has been reviewed, the recovery lab shows only
-what it has: a real testnet payment read from a recording, replayed through
+Until such a recording exists and has been reviewed, the recovery lab shows
+only what it has: a real testnet payment read from a recording, replayed through
 an outage simulated on one machine ("Recorded testnet payment · Simulated
 merchant outage", `npm run trace:recovery:testnet`). The lab's reader
 refuses a recording that claims a controlled outage on testnet
@@ -119,6 +124,5 @@ own permission, and the lab's label for it would be "Stellar Testnet ·
 Controlled outage · Recorded replay". Listing the test vault in
 `deployments/testnet.json`, if it is wanted, belongs to that decision, with
 values read from the ledger and the release as
-[`RELEASE.md`](RELEASE.md) describes for a deployment. Until then the stage's criterion G06
-stays pending, and nothing on the site shows a recorded outage as one that
-happened on testnet.
+[`RELEASE.md`](RELEASE.md) describes for a deployment. Until then nothing on
+the site shows a recorded outage as one that happened on testnet.

@@ -1,4 +1,5 @@
-# The reconciler service under systemd, as its own unprivileged user.
+# The reconciler service under systemd, as an unprivileged user that nothing
+# else runs as: its state folder holds the reconciler's key.
 # Goes in /etc/systemd/system/waybill-service.service; see deploy/README.md.
 
 [Unit]
@@ -20,15 +21,20 @@ RestartSec=5
 Environment=NODE_ENV=production
 Environment=PORT=8787
 Environment=WAYBILL_HOST=127.0.0.1
-# nginx sets X-Real-IP; nothing else can reach 127.0.0.1:8787.
+# nginx sets X-Real-IP, and from outside nothing else reaches 127.0.0.1:8787.
+# Another program on this machine can, and can put any address in that header.
 Environment=WAYBILL_TRUST_PROXY=1
 # Outside the code folder, created and locked down by systemd.
 Environment=WAYBILL_STATE_DIR=/var/lib/waybill
 StateDirectory=waybill
 StateDirectoryMode=0700
 UMask=0077
+# A key you bring yourself goes in here (root only, mode 0600; the "-" is for
+# a file that is not there). Never in an Environment= line, neither here nor
+# with "systemctl edit": every user of the machine can read those.
+EnvironmentFile=-/etc/waybill/service.env
 
-# What the process may touch: its state folder, nothing else on disk.
+# What the process may write: its state folder, nothing else on disk.
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -41,6 +47,24 @@ RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
+
+# Added on 24 December 2026 from systemd's manual, and run on no server yet.
+# Try them as deploy/README.md says ("Trying a unit"), and take out one that
+# keeps the service from starting. Never add MemoryDenyWriteExecute=true: Node
+# writes machine code while it runs and does not start with it.
+ProtectProc=invisible
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+LimitCORE=0
+TasksMax=256
+# What it may use before systemd ends it and starts it again. Look first at
+# what it uses (`systemctl status`), leave it four times that, and then take
+# the # away: a limit that is too low is an outage.
+# MemoryMax=1G
 
 [Install]
 WantedBy=multi-user.target

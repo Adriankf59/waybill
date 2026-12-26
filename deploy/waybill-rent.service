@@ -9,8 +9,10 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=waybill
-Group=waybill
+# It keeps nothing and needs no key, so it gets a user that exists only while
+# it runs and can read no state folder. Added on 24 December 2026 and run on no
+# server yet: the code has to be readable for every user (deploy/README.md).
+DynamicUser=true
 WorkingDirectory=/srv/waybill/app
 # Replace with the shop's vault, the address of its checkout key and the
 # reconciler's address (/shop-api/catalog and /api/info show all three).
@@ -19,7 +21,7 @@ TimeoutStartSec=10min
 Environment=NODE_ENV=production
 UMask=0077
 
-# What the process may touch: nothing on disk.
+# What the process may write: nothing on disk.
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -32,3 +34,14 @@ RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
+
+# As in the two services' units, and as untried.
+ProtectProc=invisible
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+LimitCORE=0
+TasksMax=256
