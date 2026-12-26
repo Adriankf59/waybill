@@ -66,11 +66,11 @@ const Told = () => (
   </>
 );
 
-/** What the vault or the shop's log has of each step, in their own names: they are not copy, so they are not translated. */
-const RECORDS: [string, string][] = [
+/** What each step left on record. The call, the event and the figures stand as the vault and the shop's log have them; the words beside them are the page's. */
+const recordsOf = (t: T): [string, string][] => [
   ["issue_invoice", `→ ${invoiceLabel(ORDER.invoice)}`],
-  [`to ${shorten(ORDER_ADDRESS)}`, `amount ${ORDER.payment.amount}`],
-  [`payout ${ORDER.payout.net}`, `fee ${ORDER.payout.fee}`],
+  [t("how.1.to", { address: shorten(ORDER_ADDRESS) }), t("how.1.amount", { amount: ORDER.payment.amount })],
+  [t("how.2.net", { net: ORDER.payout.net }), t("how.2.fee", { fee: ORDER.payout.fee })],
   ["invoice.paid", `→ ${ORDER.answers.join(" ")}`],
 ];
 const DRAWN = [Stamped, Sent, Split, Told];
@@ -78,7 +78,7 @@ const DRAWN = [Stamped, Sent, Split, Told];
 export const Steps = ({ t }: { t: T }) => (
   <ol className="steps">
     {DRAWN.map((Drawn, index) => (
-      <Step key={index} t={t} index={index} record={RECORDS[index] as [string, string]} from={index === 3 ? t("how.3.log") : undefined}>
+      <Step key={index} t={t} index={index} record={recordsOf(t)[index] as [string, string]} from={index === 3 ? t("how.3.log") : undefined}>
         <Drawn />
       </Step>
     ))}

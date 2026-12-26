@@ -89,17 +89,15 @@ export const waitBefore = (refused: number) => (refused === 0 ? 1 : 2 ** (Math.m
  * it ships the event's order, unless an event with that id shipped it before.
  * A test runs these lines as they stand, over the SDK's own address and
  * webhook check, and plays the vault and the ledger itself; the samples to
- * copy a whole file from are in `examples/`.
+ * copy a whole file from are in `examples/`. The page puts a comment over each
+ * call, in its own language (`dev.call.` in `site-strings.ts`).
  */
-export const SAMPLE = `// Open an invoice
-const { invoiceId } = await vault.issueInvoice(checkoutKey, order);
+export const SAMPLE = `const { invoiceId } = await vault.issueInvoice(checkoutKey, order);
 const payTo = depositAddress(vault.id, invoiceId);
 
-// Check a webhook
 const event = verifyWebhook(request.headers["waybill-signature"], body, secret);
 if (event) await shipOnce(event);
 
-// Catch up from the ledger
 const { events, checkpoint } = await paidSince(chain, vault.id, lastSeen);
 for (const event of events) await shipOnce(event);
 lastSeen = checkpoint;`;

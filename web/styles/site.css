@@ -1,5 +1,6 @@
 /* The landing page: black and white sections, DM Sans and DM Mono, one blue.
-   Nothing is pinned, and nothing waits for a script before it can be seen. */
+   Nothing is pinned, and nothing but a phone's menu waits for a script before
+   it can be seen. With scripts off no button is drawn that would need one. */
 
 @font-face {
   font-family: "DM Sans";
@@ -616,7 +617,6 @@ h1 > .soft {
   font-weight: 400;
   line-height: 1.15;
   letter-spacing: -0.03em;
-  white-space: nowrap;
 }
 .tape__after {
   font-variant-numeric: tabular-nums;
@@ -1008,15 +1008,18 @@ h1 > .soft {
 .addresses li {
   display: flex;
   gap: 24px;
-  height: var(--row);
+  min-height: var(--row);
   align-items: center;
   font-size: 14px;
   white-space: nowrap;
 }
-/* The contract's part is the same in every one. */
+/* The contract's part is the same in every one. Where the paper is too narrow
+   for the letters it wraps: its end is what tells one order from the next. */
 .address {
   position: relative;
   color: var(--soft);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .address b {
   font-weight: 400;
@@ -1194,6 +1197,10 @@ main > .check {
   font-size: 14px;
   line-height: 1.8;
   overflow-x: auto;
+}
+/* The sample cuts off what lies outside it, so the ring goes inside. */
+.code:focus-visible {
+  outline-offset: -4px;
 }
 .code code {
   font: inherit;
@@ -1472,9 +1479,11 @@ main > .check {
     padding-left: 48px;
     padding-bottom: 32px;
   }
+  /* A state and what stands beside it have barely the room they need here, and stay on one line. */
   .tape b,
   .tape__after {
     font-size: 27px;
+    white-space: nowrap;
   }
   .why__says {
     grid-template-columns: minmax(0, 1fr);
@@ -1559,10 +1568,6 @@ main > .check {
   .addresses li {
     font-size: 12.5px;
   }
-  .address {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
   .new li {
     font-size: 19px;
   }
@@ -1587,6 +1592,31 @@ main > .check {
   .footer {
     gap: 32px;
     padding-block: 56px;
+  }
+}
+
+/* Too narrow for the strip to have anything beside a state: it stands below. */
+@media (max-width: 359px) {
+  .tape li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* With scripts off a button could do nothing, so none is drawn, nor the line that is about one. */
+@media (scripting: none) {
+  .nav__menu,
+  .lang,
+  .tape__again,
+  .switch,
+  .addresses .btn,
+  .addresses .btn + p {
+    display: none;
+  }
+  /* A phone's bar is left with the logo alone. */
+  @media (max-width: 720px) {
+    .nav__bar {
+      padding-right: 16px;
+    }
   }
 }
 

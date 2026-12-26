@@ -3,8 +3,10 @@
 // can say of it is marked as the shop's word, that its text reads clean to a
 // screen reader and to a program, that what moves on it leaves the scrolling
 // to the reader, stands still for whoever asks for that, and ends on the page
-// as the server sent it, that it reads no network, that every link leads where
-// it says, and that its code sample runs. All of it is held in both languages.
+// as the server sent it, that it reads no network, that it holds up on a
+// narrow screen, by the keyboard and with scripts off, that every link leads
+// where it says, and that its code sample runs. All of it is held in both
+// languages.
 // And of two lines beside it that
 // a judge reads first: what the link to the judge page promises, and what the
 // command that lists the shop's paid orders is said to read.
@@ -25,7 +27,7 @@ import { loadProofs, type OrderProof } from "../lib/proof.ts";
 import { loadTrace, shelfOf } from "../lib/recovery.ts";
 import { SITE_STRINGS } from "../lib/site-strings.ts";
 import { STRINGS, type Language } from "../lib/strings.ts";
-import { invoiceLabel, translate, when } from "../lib/ui.ts";
+import { invoiceLabel, shorten, translate, when } from "../lib/ui.ts";
 
 (globalThis as { React?: unknown }).React = React;
 type View = (props: Record<string, unknown>) => React.ReactNode;
@@ -64,6 +66,8 @@ const textOf = (markup: string) =>
     .replace(/\s+/g, " ")
     .trim();
 const wordsOf = (text: string) => text.split(" ").filter((word) => /[\p{L}\d]/u.test(word));
+/** The code sample's calls, as a program reads them. */
+const CALLS = SAMPLE.split("\n\n").map((call) => call.replace(/\s+/g, " "));
 const links = (markup: string) => [...markup.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gs)].map(([, href, inside]) => ({ href: href as string, text: textOf(inside as string) }));
 
 test("the first screen asks the buyer's question, answers it in one line, and offers one primary action", () => {
@@ -278,7 +282,9 @@ test("a script moves a piece only while it is on screen, in a tab that is looked
   for (const [file, text] of PARTS) {
     assert.doesNotMatch(text, /setInterval/, file);
     if (file === "motion.ts") continue;
-    assert.doesNotMatch(text, /addEventListener|IntersectionObserver|matchMedia/, file);
+    assert.doesNotMatch(text, /IntersectionObserver|matchMedia/, file);
+    // The one listener beside those of `motion.ts` is for a press. It closes the phone's menu, and moves nothing.
+    assert.deepEqual([...text.matchAll(/addEventListener\("(\w+)"/g)].map(([, event]) => event), file === "landing.tsx" ? ["pointerdown"] : [], file);
     if (/setTimeout|requestAnimationFrame|data-live/.test(text)) assert.match(text, /useLive\(/, file);
   }
   // The sections that rise wait for the reader only while the page is on the move.
@@ -305,6 +311,71 @@ test("the page the server sends is the one every movement ends on", () => {
     const buttons = [...page.matchAll(/<button\b[^>]*>(.*?)<\/button>/gs)].map(([, inside]) => textOf(inside as string));
     assert.deepEqual(buttons, [say(lang, "nav.menu"), "EN", "ID", ...["order.replay", "lanes.down", "lanes.back", "addresses.next"].map((key) => say(lang, key))]);
   }
+});
+
+test("the strip and the ruled paper cut nothing off: what has no room beside a state goes below it, and what has none on a line goes on to the next", () => {
+  // The strip's widest row on a phone is the shop offline with its two refusals: 139.3 and 92.4 pixels, measured in Chrome at this size of letters.
+  const phone = says("@media (max-width: 720px)", STYLES);
+  const px = (name: string, rule: string) => Number(new RegExp(`(?:^|\\s)${name}: (?:\\d+px )?(\\d+)px;`).exec(rule)?.[1]);
+  assert.equal(px("font-size", says(".tape b,\n  .tape__after", phone)), 27);
+  const widest = 139.3 + px("gap", says(".tape li", STYLES)) + 92.4;
+  // From the first pixel of a row to the right edge of the paper, on a screen of this width.
+  const room = (width: number) => width - 2 * px("--gutter", says(":root", phone)) - px("--pad", says(".tape", phone)) - px("padding-left", says(".tape li", phone));
+  const narrow = RULES.filter(({ says: css }) => /grid-template-columns: minmax\(0, 1fr\);/.test(says(".tape li", css))).map(({ of }) => Number(/^@media \(max-width: (\d+)px\)$/.exec(of)?.[1]));
+  assert.equal(narrow.length, 1);
+  assert.ok(widest <= room((narrow[0] as number) + 1), `${widest} in ${room((narrow[0] as number) + 1)}`);
+  // Some browsers make the letters larger and leave the boxes. On a wider screen the words wrap then, and so does the address: the end of it is the order's own.
+  assert.doesNotMatch(says(".tape b,\n.tape__after", STYLES), /nowrap/);
+  assert.match(says(".address", STYLES), /white-space: normal;\s+overflow-wrap: anywhere;/);
+  assert.match(says(".addresses li", STYLES), /\smin-height: var\(--row\);/);
+  assert.doesNotMatch(says(".addresses li", STYLES), /\sheight:/);
+});
+
+test("the phone's menu closes for whoever goes on beside it, and Escape gives the focus back to its button", () => {
+  const header = between(PARTS.get("landing.tsx") ?? "", "function Header(", "\n}\n");
+  // Beside it is the page, and not nowhere: that is where Safari sends the focus at a press on one of the links.
+  assert.match(header, /if \(place instanceof Node && !bar\.current\?\.contains\(place\)\) setOpen\(false\);/);
+  assert.match(header, /<header\s+className="nav"\s+ref=\{bar\}/);
+  assert.match(header, /onBlur=\{\(event\) => wentTo\(event\.relatedTarget\)\}/);
+  // A press is listened for only while it is open.
+  assert.match(header, /if \(!open\) return;\s+const press = \(event: PointerEvent\) => wentTo\(event\.target\);\s+document\.addEventListener\("pointerdown", press\);\s+return \(\) => document\.removeEventListener\("pointerdown", press\);\s+\}, \[open\]\);/);
+  // Escape does nothing to a closed one. An open one takes its links along, and the focus must not go with them.
+  assert.match(header, /if \(event\.key !== "Escape" \|\| !open\) return;\s+setOpen\(false\);\s+(?:\/\/.*\s+)?menu\.current\?\.focus\(\);/);
+  assert.match(header, /<button className="nav__menu" type="button" ref=\{menu\} aria-expanded=\{open\}/);
+});
+
+test("the code sample is scrolled with the keyboard too, and the ring that shows where the focus is lies inside the box that would cut it off", () => {
+  for (const lang of LANGUAGES) assert.deepEqual([...PAGE[lang].matchAll(/<(\w+) class="([^"]*)" tabindex="0"/g)].map(([, tag, name]) => `${tag} ${name}`), ["pre code mono"]);
+  assert.match(says(".sample", STYLES), /overflow: clip;/);
+  assert.match(says(".code:focus-visible", STYLES), /^\s*outline-offset: -\d+px;\s*$/);
+});
+
+test("with scripts off no button is drawn, for none could do anything, and no figure or fact goes with them", () => {
+  const rule = "@media (scripting: none)";
+  const gone = rulesOf(says(rule, STYLES)).find(({ says: css }) => /display: none;/.test(css))?.of.split(/,\s*/);
+  /** What each of its selectors stands for on the page. */
+  const parts = {
+    ".nav__menu": /<button class="nav__menu".*?<\/button>/s,
+    ".lang": /<div class="lang".*?<\/div>/s,
+    ".tape__again": /<button class="tape__again.*?<\/button>/s,
+    ".switch": /<span class="switch".*?<\/button><\/span>/s,
+    ".addresses .btn": /(?<=<div class="addresses".*?)<button class="btn.*?<\/button>/s,
+    ".addresses .btn + p": /(?<=<div class="addresses".*?<\/button>)<p>.*?<\/p>/s,
+  };
+  assert.deepEqual(gone, Object.keys(parts));
+  for (const lang of LANGUAGES) {
+    const words = ["nav.menu", null, "order.replay", "lanes.server lanes.down lanes.back", "addresses.next", "addresses.note"];
+    assert.deepEqual(
+      Object.values(parts).map((part) => textOf(part.exec(PAGE[lang])?.[0] ?? "")),
+      words.map((keys) => (keys === null ? "EN ID" : keys.split(" ").map((key) => say(lang, key)).join(" "))),
+    );
+    assert.doesNotMatch(Object.values(parts).reduce((page, part) => page.replace(part, ""), PAGE[lang]), /<button\b/, lang);
+  }
+  // It has the last word over the rules that draw them on a phone. There the bar's links are not drawn either, but the page has them all below.
+  assert.ok(STYLES.indexOf(rule) > STYLES.indexOf("@media (max-width: 720px)"));
+  const [bar, below] = PAGE.en.split("</header>") as [string, string];
+  const elsewhere = links(below).map(({ href }) => href);
+  assert.deepEqual(links(bar).filter(({ href }) => !href.startsWith("#") && !elsewhere.includes(href)), []);
 });
 
 test("the drawings show the order's own figures: its number, and the fee as large as it is beside the payout", () => {
@@ -334,7 +405,7 @@ test("the page's text is short, and reads clean to a program: no loose digits, n
     assert.ok(text.includes("2^64"), "the figure reads as a power, not as 264");
     assert.ok(wordsOf(text).length <= 600, `${lang}: ${wordsOf(text).length} words`);
     // A capital straight after a small letter: two labels that lost the space between them.
-    const joined = text.replaceAll(SAMPLE.replace(/\s+/g, " "), "").match(/\p{Ll}\p{Lu}\p{Ll}+/gu) ?? [];
+    const joined = CALLS.reduce((rest, call) => rest.replaceAll(call, ""), text).match(/\p{Ll}\p{Lu}\p{Ll}+/gu) ?? [];
     assert.deepEqual(joined.filter((word) => !["tHub"].includes(word)), [], lang);
   }
 });
@@ -380,6 +451,22 @@ test("the illustration says that it is one, and sets a webhook sent once beside 
   }
 });
 
+test("a press on the illustration's switch is read out once, each checkout by its name, and nothing else of the picture is", () => {
+  for (const lang of LANGUAGES) {
+    // One line of the figure is read out by itself, and on the page the server sends it is empty.
+    const figure = between(PAGE[lang], '<figure class="lanes"', "</figure>");
+    assert.deepEqual(figure.match(/<\w+[^>]*\b(?:aria-live|role="(?:status|alert|log)")[^>]*>.*?<\/\w+>/gs), ['<p class="sr" role="status"></p>'], lang);
+  }
+  const lanes = PARTS.get("lanes.tsx") ?? "";
+  // It speaks after a press, never of the play the picture gives by itself, and of an order that ships only once it has.
+  assert.match(lanes, /const press = \(closes: boolean\) => \{\s+setPlayed\(true\);\s+setPressed\(true\);/);
+  assert.equal(lanes.match(/setPressed\(/g)?.length, 1);
+  assert.match(lanes, /const known = pressed && \(down \|\| notice\.at === "taken"\);/);
+  assert.ok(lanes.includes('setSaid(known ? `${t("lanes.once")}: ${t(onceEnds)}. ${t("lanes.again")}: ${t(againEnds)}.` : "");\n  }, [known, onceEnds, againEnds]);'));
+  // The words are not put into the other language where they stand: that would be read out as news.
+  assert.match(lanes, /useEffect\(\(\) => setSaid\(""\), \[lang\]\);/);
+});
+
 test("the three checks are what they are called: a live order, a published proof, and a replay under the lab's own label", () => {
   // The lab opens on the recorded testnet payment, and the card carries the label the lab gives it.
   const shelf = shelfOf({ recorded: loadTrace(json("web/lib/recovery-testnet.json")), fixture: loadTrace(json("web/lib/recovery-trace.json")) });
@@ -423,13 +510,33 @@ test("both languages have every key, and the page shows all of them", () => {
   assert.deepEqual(Object.keys(SITE_STRINGS.id), Object.keys(SITE_STRINGS.en));
   // Only the switch turned to "down" says this one, and only a video this other; the first two are for the tab.
   const elsewhere = ["lanes.wait", "hero.video", "meta.title", "meta.description"];
+  const order = { seconds: ORDER.releasedAfter, hash: `${ORDER.payout.tx.slice(0, 8)}…`, address: shorten(ORDER_ADDRESS), amount: ORDER.payment.amount, net: ORDER.payout.net, fee: ORDER.payout.fee };
   for (const lang of LANGUAGES) {
     for (const key of Object.keys(SITE_STRINGS[lang])) {
       assert.ok(say(lang, key).trim().length > 0, `${lang}: ${key}`);
-      const said = translate(SITE_STRINGS, lang, key, { seconds: ORDER.releasedAfter, hash: `${ORDER.payout.tx.slice(0, 8)}…` });
+      const said = translate(SITE_STRINGS, lang, key, order);
       if (!elsewhere.includes(key)) assert.ok(PAGE[lang].includes(said), `${lang}: ${key} is on no part of the page`);
     }
   }
+});
+
+test("the steps' records and the sample's comments are in the page's language, and the names and figures in them are the same in both", () => {
+  const recorded = (lang: Language) => [...PAGE[lang].matchAll(/<p class="steps__record mono">(.*?)<\/p>/gs)].map(([, lines]) => [...(lines as string).matchAll(/<span\b[^>]*>(.*?)<\/span>/g)].map(([, line]) => line));
+  assert.deepEqual(recorded("en"), [
+    ["issue_invoice", "→ #0003"],
+    ["to WAI7…AANHLQ", "amount 10 XLM"],
+    ["payout 9.95 XLM", "fee 0.05 XLM"],
+    ["invoice.paid", "→ 503 503 204", "the shop’s log"],
+  ]);
+  assert.deepEqual(recorded("id"), [
+    ["issue_invoice", "→ #0003"],
+    ["ke WAI7…AANHLQ", "jumlah 10 XLM"],
+    ["pencairan 9.95 XLM", "biaya 0.05 XLM"],
+    ["invoice.paid", "→ 503 503 204", "dari log toko"],
+  ]);
+  const comments = (lang: Language) => [...PAGE[lang].matchAll(/<span class="code__note">(.*?)\n<\/span>/g)].map(([, comment]) => comment);
+  assert.deepEqual(comments("en"), ["// Open an invoice", "// Check a webhook", "// Catch up from the ledger"]);
+  assert.deepEqual(comments("id"), ["// Buka invoice", "// Periksa webhook", "// Baca yang terlewat dari ledger"]);
 });
 
 test("a shared link shows the page's own words and a picture of the right size", () => {
@@ -477,7 +584,9 @@ test("the command that lists the shop's paid orders is said to read what it read
 });
 
 test("the code sample runs as it is shown: against the SDK's own address and webhook check, with the vault and the ledger played by the test", async () => {
-  assert.ok(textOf(PAGE.en).includes(SAMPLE.replace(/\s+/g, " ")));
+  // The page puts a comment in its own language over each call, and nothing else between them.
+  assert.equal(CALLS.length, 3);
+  for (const lang of LANGUAGES) assert.equal(textOf(between(PAGE[lang], "<pre", "</pre>")), CALLS.map((call, number) => `// ${say(lang, `dev.call.${number}`)} ${call}`).join(" "), lang);
   const secret = "a secret the dashboard showed once";
   const event: PaidEvent = {
     id: "27461329318641664-0",

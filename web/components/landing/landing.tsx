@@ -77,7 +77,7 @@ export function LandingView({ home, lang, onLanguage }: { home: Home; lang: Lang
               </li>
             ))}
           </ol>
-          <Lanes t={t} />
+          <Lanes t={t} lang={lang} />
         </section>
 
         <section className="how" id="how">
@@ -165,11 +165,8 @@ export function LandingView({ home, lang, onLanguage }: { home: Home; lang: Lang
               <code>
                 {CALLS.map((call, number) => (
                   <span key={call} className="code__call">
-                    {call.split("\n").map((line, index) => (
-                      <span key={index} className={line.startsWith("//") ? "code__note" : undefined}>
-                        {`${line}\n`}
-                      </span>
-                    ))}
+                    <span className="code__note">{`// ${t(`dev.call.${number}`)}\n`}</span>
+                    {`${call}\n`}
                     {number < CALLS.length - 1 ? "\n" : null}
                   </span>
                 ))}
@@ -203,16 +200,34 @@ export function LandingView({ home, lang, onLanguage }: { home: Home; lang: Lang
 function Header({ t, lang, onLanguage }: { t: T; lang: Language; onLanguage: (lang: Language) => void }) {
   // On a phone the links wait behind one button; the same links are the bar on anything wider.
   const [open, setOpen] = useState(false);
+  const bar = useRef<HTMLElement>(null);
+  const menu = useRef<HTMLButtonElement>(null);
+  // Open, they lie over the page, so they close once the reader goes on beside them: with a press, or with the focus.
+  // A focus that goes nowhere closes nothing: in Safari a press on one of the links does that, before the link is followed.
+  const wentTo = (place: EventTarget | null) => {
+    if (place instanceof Node && !bar.current?.contains(place)) setOpen(false);
+  };
+  useEffect(() => {
+    if (!open) return;
+    const press = (event: PointerEvent) => wentTo(event.target);
+    document.addEventListener("pointerdown", press);
+    return () => document.removeEventListener("pointerdown", press);
+  }, [open]);
   return (
     <header
       className="nav"
+      ref={bar}
       onKeyDown={(event) => {
-        if (event.key === "Escape") setOpen(false);
+        if (event.key !== "Escape" || !open) return;
+        setOpen(false);
+        // A link that had the focus goes with the others, so the focus goes to what brings them back.
+        menu.current?.focus();
       }}
+      onBlur={(event) => wentTo(event.relatedTarget)}
     >
       <div className="nav__bar">
         <Logo />
-        <button className="nav__menu" type="button" aria-expanded={open} aria-controls="nav-links" onClick={() => setOpen(!open)}>
+        <button className="nav__menu" type="button" ref={menu} aria-expanded={open} aria-controls="nav-links" onClick={() => setOpen(!open)}>
           {t("nav.menu")}
         </button>
         <nav id="nav-links" className={`nav__links${open ? " is-open" : ""}`} aria-label={t("nav.sections")} onClick={() => setOpen(false)}>

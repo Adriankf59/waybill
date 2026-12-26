@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
 import { nextOf, TAKEN, TRIES, waitBefore, type Notice } from "../../lib/home.ts";
+import type { Language } from "../../lib/strings.ts";
 import { useLive, useMotion } from "./motion.ts";
 import { Mark, type T } from "./pieces.tsx";
 
@@ -24,7 +25,7 @@ const vars = (values: Record<string, string | number>) => values as CSSPropertie
  * For a reader who scrolls to it, it plays the outage through once by itself;
  * from the first press of the switch on it is theirs.
  */
-export function Lanes({ t }: { t: T }) {
+export function Lanes({ t, lang }: { t: T; lang: Language }) {
   const figure = useRef<HTMLElement>(null);
   const welcome = useMotion();
   const live = useLive(figure);
@@ -33,6 +34,8 @@ export function Lanes({ t }: { t: T }) {
   const [notice, setNotice] = useState<Notice>(TAKEN);
   const [alone, setAlone] = useState(false);
   const [played, setPlayed] = useState(false);
+  const [pressed, setPressed] = useState(false);
+  const [said, setSaid] = useState("");
   const door = useRef(down);
   door.current = down;
 
@@ -64,6 +67,7 @@ export function Lanes({ t }: { t: T }) {
 
   const press = (closes: boolean) => {
     setPlayed(true);
+    setPressed(true);
     setAlone(false);
     setDown(closes);
     // Another order is paid as the shop goes down; one still on its way just finds the door shut again.
@@ -73,6 +77,16 @@ export function Lanes({ t }: { t: T }) {
 
   // Sent once, the notice shares the first try and has no other.
   const once: Notice = notice.refused === 0 ? notice : { refused: 1, at: "away" };
+  const onceEnds = once.at === "taken" ? "lanes.ships" : once.refused === 0 || down ? "lanes.wait" : "lanes.never";
+  const againEnds = notice.at === "taken" ? "lanes.ships" : "lanes.wait";
+
+  // Read aloud, a press is told by what it led to at each checkout. With the shop back, that is known once the notice is taken.
+  const known = pressed && (down || notice.at === "taken");
+  useEffect(() => {
+    setSaid(known ? `${t("lanes.once")}: ${t(onceEnds)}. ${t("lanes.again")}: ${t(againEnds)}.` : "");
+  }, [known, onceEnds, againEnds]);
+  // A change of language empties it: put into the other one it would be read out again, and nothing has happened.
+  useEffect(() => setSaid(""), [lang]);
   return (
     <figure className="lanes" ref={figure} data-down={down || undefined} data-played={played || undefined}>
       <figcaption>
@@ -87,14 +101,17 @@ export function Lanes({ t }: { t: T }) {
           </button>
         </span>
       </figcaption>
-      <Lane t={t} name="lanes.once" notice={once} lost={once.refused > 0} tries={1} end={once.at === "taken" ? "lanes.ships" : once.refused === 0 || down ? "lanes.wait" : "lanes.never"} alone={alone} />
-      <Lane t={t} name="lanes.again" notice={notice} lost={false} tries={TRIES} end={notice.at === "taken" ? "lanes.ships" : "lanes.wait"} alone={alone} />
+      <p className="sr" role="status">
+        {said}
+      </p>
+      <Lane t={t} name="lanes.once" notice={once} lost={once.refused > 0} tries={1} end={onceEnds} />
+      <Lane t={t} name="lanes.again" notice={notice} lost={false} tries={TRIES} end={againEnds} />
     </figure>
   );
 }
 
 /** One checkout's side of it: its notice, the tries it has, and what became of the order. */
-function Lane({ t, name, notice, lost, tries, end, alone }: { t: T; name: string; notice: Notice; lost: boolean; tries: number; end: string; alone: boolean }) {
+function Lane({ t, name, notice, lost, tries, end }: { t: T; name: string; notice: Notice; lost: boolean; tries: number; end: string }) {
   const { refused, at } = notice;
   const ships = at === "taken";
   const x = at === "payment" ? 0 : along(at === "away" ? refused - 1 : refused);
@@ -112,7 +129,7 @@ function Lane({ t, name, notice, lost, tries, end, alone }: { t: T; name: string
           <li data-yet={refused === 0 || undefined}>
             <span>503</span> {tries > 1 ? <span>{t("lanes.ledger")}</span> : null}
           </li>
-          <li aria-live={alone ? "off" : "polite"}>
+          <li>
             <Mark kind={ships ? "done" : "none"} />
             <span key={end}>{t(end)}</span>
           </li>
