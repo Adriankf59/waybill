@@ -1,29 +1,36 @@
 // What the judge page says, worked out from what the repository holds: the
-// published proofs, the recording of the recovery lab, and the deployment
-// manifest. No React and no network.
+// published proofs, the recording of the recovery lab, the deployment
+// manifest, and one CI run's log. No React and no network.
 //
 // The page claims nothing this file cannot read off one of those. In
 // particular it never calls a deployment verified: who built a vault's code
 // is a signature's to say, and no browser checks one.
 import type { Build, Deployment } from "../../packages/release/src/deployment.ts";
 import type { OrderProof, Proofs } from "./proof.ts";
-import { scenarioOf, scenariosOf, viewOf, type Replay, type SourceKind, type Trace } from "./recovery.ts";
+import { scenarioOf, viewOf, type Trace } from "./recovery.ts";
 
 /** The demo video's address. Null until there is one that opens: the page then draws no button for it. */
 export const VIDEO: string | null = null;
 
-/** Where the three ways in lead. All of them are pages of this site. */
+/**
+ * The source. The deployment manifest names the same repository (a test holds
+ * the two together), but the page's first link must not hang on that file.
+ */
+export const REPOSITORY = "Adriankf59/waybill";
+/** The hackathon the project was built for. */
+export const HACKATHON = "https://dorahacks.io/hackathon/stellar-hacks-full-orbit/detail";
+/** The one command that starts the demo, as the README's "How to run" gives it. */
+export const DEMO = "npm run demo";
+/** Lists a vault's paid orders from the ledger, with no server of Waybill's. It has to be told which vault. */
+const RECOVER = "npm run recover -- --vault";
+
+/** Where the page's links on this site lead. */
 export const PATHS = {
-  /** The demo shop, opened on XLM: no trustline and no swap. The link only chooses the currency. */
-  xlm: "/shop/?currency=XLM",
-  /** The demo shop as anyone gets it: USDC. */
-  usdc: "/shop/",
+  /** The demo shop on XLM, set to take its server offline before the payment. Nothing is ordered until a button is pressed. */
+  outage: "/shop/?currency=XLM&run=outage",
   lab: "/recovery/",
   proofs: "/proof/",
   docs: "/docs/",
-  /** The guide's playground: seven steps from an invoice to a fulfilled order, and a replay of their run. */
-  playground: "/docs/#playground",
-  dashboard: "/dashboard/",
 } as const;
 
 export const proofPath = (proof: OrderProof) => `${PATHS.proofs}?id=${proof.id}`;
@@ -74,16 +81,18 @@ export function featured(proofs: Proofs, site?: Site): Featured {
   };
 }
 
-/** The proof the third way in opens: a shipped order before a payment alone, and both before what was simulated. */
+/** The proof the second way in opens: a shipped order before a payment alone, and both before what was simulated. */
 export const firstProof = (found: Featured): OrderProof | null => found.order ?? found.ledger ?? found.simulated;
 
 /** The keys of what the way in to a proof and the checked proof are called. */
 export interface Words {
+  /** The way in's name, and what there is to see behind it. */
   path: string;
-  fine: string;
-  note: string | null;
+  see: string;
+  /** Its one label: where what it shows is read from. Null: there is nothing to read. */
+  tag: string | null;
+  /** The heading of the checked proof. */
   title: string;
-  tags: string[];
   /** The known limit about published proofs, which says the same as the way in above it. Null: the page has no proof to name, and says why (`noProofLine`). */
   limit: string | null;
 }
@@ -97,10 +106,10 @@ export interface Words {
  * is chosen by the same proof, so the top and the bottom cannot disagree.
  */
 export const WORDS: Record<ProofKind | "none", Words> = {
-  order: { path: "judge.path.proof", fine: "judge.path.proof.fine", note: "judge.path.proof.order", title: "judge.live.title", tags: ["proof.src.ledger", "proof.src.merchant"], limit: "judge.limits.3.order" },
-  ledger: { path: "judge.path.payment", fine: "judge.path.proof.fine", note: "judge.path.proof.noOrder", title: "judge.live.title.payment", tags: ["proof.src.ledger"], limit: "judge.limits.3.ledger" },
-  fixture: { path: "judge.path.simulated", fine: "proof.simulated", note: "judge.path.proof.simulatedOnly", title: "judge.live.title.simulated", tags: ["proof.src.fixture"], limit: "judge.limits.3.fixture" },
-  none: { path: "proof.index", fine: "proof.index.lede", note: null, title: "judge.live.none", tags: [], limit: null },
+  order: { path: "judge.path.proof", see: "judge.path.proof.see", tag: "judge.path.proof.tag", title: "judge.live.title", limit: "judge.limits.3.order" },
+  ledger: { path: "judge.path.payment", see: "judge.path.payment.see", tag: "judge.path.proof.tag", title: "judge.live.title.payment", limit: "judge.limits.3.ledger" },
+  fixture: { path: "judge.path.simulated", see: "judge.limits.3.fixture", tag: "proof.src.fixture", title: "judge.live.title.simulated", limit: "judge.limits.3.fixture" },
+  none: { path: "proof.index", see: "proof.index.lede", tag: null, title: "judge.live.none", limit: null },
 };
 
 export const wordsOf = (proof: OrderProof | null): Words => WORDS[proof === null ? "none" : kindOf(proof)];
@@ -126,89 +135,19 @@ const simulationFor = (proof: OrderProof | null, published: Published) => proof 
 export const limitOf = (proof: OrderProof | null, published: Published): string =>
   simulationFor(proof, published) ? "judge.limits.3.elsewhere" : (wordsOf(proof).limit ?? noProofLine(published));
 
-/** The line under the way in to a proof: the proof's own words, with the same exception as `limitOf`. */
-export const noteOf = (proof: OrderProof | null, published: Published): string | null => (simulationFor(proof, published) ? "judge.limits.3.elsewhere" : wordsOf(proof).note);
+/** What the way in to a proof says there is to see: the proof's own words, with the same exception as `limitOf`. */
+export const seeOf = (proof: OrderProof | null, published: Published): string => (simulationFor(proof, published) ? "judge.limits.3.elsewhere" : wordsOf(proof).see);
 
 /**
- * The ways in, in the order a judge is asked to take them: replay the
- * outage, check a published proof, buy something; then, for a developer,
- * the playground. The second is called what its proof is (`WORDS`), and
- * with no proof it is the list of published proofs.
+ * About how long each of the page's three ways in takes, in seconds, timed on
+ * 24 Dec 2026 and rounded up:
+ * - `outage`: two runs on testnet took 45 and 56, from the press to the file.
+ * - `proof`: a browser had read and checked it 5 to 13 after opening it.
+ * - `lab`: its two presses play for 7.5 in all; the rest is reading.
+ * The first line of the page promises three minutes. A test holds the sum
+ * below that, so that there is time left for the rest of the page.
  */
-export function tourOf(proof: OrderProof | null): { key: "lab" | "proof" | "checkout" | "playground"; href: string; label: string }[] {
-  return [
-    { key: "lab", href: PATHS.lab, label: "judge.path.lab" },
-    { key: "proof", href: proof === null ? PATHS.proofs : proofPath(proof), label: wordsOf(proof).path },
-    { key: "checkout", href: PATHS.xlm, label: "judge.path.checkout" },
-    { key: "playground", href: PATHS.playground, label: "judge.dev.playground" },
-  ];
-}
-
-/**
- * The first thing the page shows: the recovery lab's opening, read from the
- * recording the lab opens with, and what the same recording comes to. The
- * vault has paid the merchant and the file is still locked, because no
- * notification has reached the shop's server yet.
- *
- * Null unless the recording opens on exactly that: an outage scenario whose
- * opening step has the payment settled, no right to the file, the file
- * answering 402 and the event still owed. The page then shows no state
- * rather than one the recording does not hold.
- */
-export interface Opening {
-  /** Where the ledger part comes from: a real testnet payment taken from a recording, or the lab's fixtures. */
-  source: SourceKind;
-  currency: "XLM" | "USDC";
-  /** What the vault paid the merchant and kept, in the asset's smallest unit. */
-  net: string;
-  fee: string;
-  /** Tries that had not got through by the opening step. */
-  failed: number;
-  /** By the recording's last step: notifications the shop's server took (the sender's and the lab's repeats), requests at its door, and rights to the file. */
-  received: number;
-  requests: number;
-  rights: 0 | 1;
-  /** The repeats the lab sent after the story's end: what the lab's "Replay notification {n} times" button plays. */
-  repeats: number;
-}
-
-export function openingOf(replays: readonly Replay[]): Opening | null {
-  const first = replays[0];
-  if (first === undefined || !scenariosOf(first.trace).includes("outage")) return null;
-  const outage = scenarioOf(first.trace, "outage");
-  const open = viewOf(first.trace, { scenario: "outage", at: outage.open, playing: false });
-  const end = viewOf(first.trace, { scenario: "outage", at: outage.steps.length - 1, playing: false });
-  const shop = open.step.after;
-  const paid = open.lastPayment;
-  if (open.phase !== "undelivered" && open.phase !== "paid") return null;
-  if (paid === null || paid.net === null || paid.fee === null || shop.ledger.status !== "Paid" || shop.shop.rights !== 0 || shop.shop.download !== 402 || !shop.sender.owed) return null;
-  return { source: first.source, currency: outage.order.currency, net: paid.net, fee: paid.fee, failed: open.counts.failed, received: end.counts.received, requests: end.counts.requests, rights: end.counts.rights, repeats: end.counts.repeat };
-}
-
-/**
- * What the landing page's first screen needs from the same sources as the
- * judge page, worked out when the site is built: the lab's opening and its
- * source, and the proof the second way in opens with what it is. Only these
- * few fields reach the browser; the recordings and the list stay behind.
- */
-export interface Home {
-  opening: Opening | null;
-  /** The source of the recording the lab opens with, for its label. Null when no recording loaded. */
-  source: SourceKind | null;
-  proof: { href: string; kind: ProofKind } | null;
-  /** The judge page's ways in (`tourOf`), in its order and to its places; the landing page names them in its own copy. */
-  tour: { key: "lab" | "proof" | "checkout" | "playground"; href: string }[];
-}
-
-export function homeOf(found: Featured, replays: readonly Replay[]): Home {
-  const proof = firstProof(found);
-  return {
-    opening: openingOf(replays),
-    source: replays[0]?.source ?? null,
-    proof: proof === null ? null : { href: proofPath(proof), kind: kindOf(proof) },
-    tour: tourOf(proof).map(({ key, href }) => ({ key, href })),
-  };
-}
+export const SECONDS = { outage: 60, proof: 15, lab: 45 } as const;
 
 /**
  * Where the project stands on releases, as the manifest says.
@@ -219,13 +158,17 @@ export function homeOf(found: Featured, replays: readonly Replay[]): Home {
  */
 export interface ReleaseState {
   state: "none" | "recorded";
-  repository: string;
-  network: string;
-  /** The build a new vault is created from. */
-  current: { sha256: string; kind: Build["kind"]; tag: string | null };
-  releases: number;
+  /** The build a new vault is created from. When it is a release: its tag, and its page on GitHub. */
+  current: { sha256: string; tag: string | null; page: string | null };
   /** Every contract the manifest lists, with what it runs. */
-  contracts: { id: string; role: string; build: string; kind: Build["kind"] }[];
+  contracts: ListedVault[];
+}
+
+export interface ListedVault {
+  id: string;
+  role: string;
+  build: string;
+  kind: Build["kind"];
 }
 
 export function releaseOf(deployment: Deployment): ReleaseState {
@@ -233,12 +176,15 @@ export function releaseOf(deployment: Deployment): ReleaseState {
   const current = buildOf(deployment.current);
   return {
     state: current.kind === "release" ? "recorded" : "none",
-    repository: deployment.repository,
-    network: deployment.network.name,
-    current: { sha256: current.sha256, kind: current.kind, tag: current.kind === "release" ? current.tag : null },
-    releases: deployment.builds.filter((build) => build.kind === "release").length,
+    current: { sha256: current.sha256, tag: current.kind === "release" ? current.tag : null, page: current.kind === "release" ? current.release : null },
     contracts: deployment.contracts.map((contract) => ({ id: contract.id, role: contract.role, build: contract.build, kind: buildOf(contract.build).kind })),
   };
+}
+
+/** The vault the page speaks of, which the live demo shop runs on, and the ones it folds away: every other in the manifest. */
+export function vaultsOf(release: ReleaseState): { shop: ListedVault | null; others: ListedVault[] } {
+  const shop = release.contracts.find((contract) => contract.role === "demo-shop") ?? null;
+  return { shop, others: release.contracts.filter((contract) => contract !== shop) };
 }
 
 /**
@@ -259,7 +205,7 @@ export interface DeploymentCheck {
 }
 
 export const DEPLOYMENT_CHECK: DeploymentCheck | null = {
-  at: "2026-12-21T03:18:55Z",
+  at: "2026-12-23T20:06:52Z",
   contracts: ["CAI7FC4EGWIZ6HWD3KJOZ5ATE2LQ5IJ4KAHGPP2LXNWZYSKQORODFNM5"],
 };
 
@@ -286,30 +232,37 @@ export function recoveryFacts(trace: Trace) {
   return {
     /** Tries of the sender's that did not get through before one did. */
     failed: story.counts.failed,
+    /** Times the shop and the sender were stopped and started again, both at once. */
     restarts: outage.steps.filter((step) => step.kind === "restart").length,
-    /** Requests at the receiver's door by the end, repeats included. */
-    requests: end.counts.requests,
+    /** The same request, arriving again after it was taken. */
     repeats: end.counts.repeat,
-    received: end.counts.received,
     rights: end.counts.rights,
-    scenarios: trace.scenarios.length,
   };
 }
 
-/** The pages on GitHub the evidence points at. All are made from the manifest's repository name. */
-export function linksOf(repository: string) {
-  const repo = `https://github.com/${repository}`;
-  return {
-    repo,
-    ci: `${repo}/actions/workflows/ci.yml`,
-    ciFile: `${repo}/blob/main/.github/workflows/ci.yml`,
-    releaseFile: `${repo}/blob/main/.github/workflows/release.yml`,
-    releaseGuide: `${repo}/blob/main/deploy/RELEASE.md`,
-    manifest: `${repo}/blob/main/deployments/testnet.json`,
-    releases: `${repo}/releases`,
-    limits: `${repo}/blob/main/docs/limits.md`,
-  };
-}
+/**
+ * The four questions the organisers score by, in their order. The page
+ * answers each with one sentence of fact and one place to check it: a command
+ * of this repository, or a page of this site. A command that ends in `…` is
+ * written out whole in the quick start.
+ */
+export const QUESTIONS: readonly { key: "working" | "innovation" | "market" | "code"; check: { command: string } | { href: string } }[] = [
+  { key: "working", check: { command: DEMO } },
+  { key: "innovation", check: { command: `${RECOVER} …` } },
+  { key: "market", check: { href: PATHS.docs } },
+  { key: "code", check: { command: "npm run verify:evidence" } },
+];
+
+/**
+ * The three keys around a vault, with the contract's functions that ask for
+ * each one's signature. A test reads the same out of the contract's source,
+ * so no call can be missing here and none can be made up.
+ */
+export const KEYS: readonly { key: "owner" | "checkout" | "reconciler"; calls: readonly string[] }[] = [
+  { key: "owner", calls: ["create_invoice", "cancel", "refund", "withdraw_unallocated", "set_payout", "set_reconciler", "set_invoicer"] },
+  { key: "checkout", calls: ["issue_invoice"] },
+  { key: "reconciler", calls: ["settle"] },
+];
 
 /**
  * One run of the CI workflow, as GitHub showed it when this was written. It
@@ -321,29 +274,54 @@ export function linksOf(repository: string) {
  * has passed, from what GitHub says and not from a local run:
  *
  *   gh run list --workflow CI --limit 1 --json databaseId,headSha,conclusion,createdAt
- *   gh run view <id> --log | grep -E "ℹ tests|test result"
+ *   gh run view <id> --log | grep -E "ℹ (tests|pass|fail|duration_ms)|test result"
  */
 export const CI_RUN = {
-  id: "50737301952",
-  commit: "fc3075b43b1b6bb6f196a40511e0e0455a7b4ee5",
+  id: "51312549655",
+  commit: "e14ebfc99cf4ff466b8c7e551a7c4bc0becf5d63",
   conclusion: "success",
-  at: "2026-12-21T05:42:41Z",
-  /** What that run's two jobs did, read from its log: "ℹ tests 250 / ℹ pass 250" and "test result: ok. 35 passed". */
-  tests: { node: 250, contract: 35 },
+  at: "2026-12-23T10:44:06Z",
+  /** What that run's two jobs did, read from its log: "ℹ tests 448 / ℹ pass 448 / ℹ fail 0" and "test result: ok. 35 passed; 0 failed". */
+  tests: { node: 448, contract: 35 },
+  /** How long its Node tests took, from the same log: "ℹ duration_ms 34071.21002". */
+  seconds: 34,
 } as const;
 
-export const ciRunUrl = (repository: string) => `https://github.com/${repository}/actions/runs/${CI_RUN.id}`;
+const ON_GITHUB = `https://github.com/${REPOSITORY}`;
+/** The pages on GitHub the page points at. All are made from the repository's name. */
+export const LINKS = {
+  repo: ON_GITHUB,
+  ci: `${ON_GITHUB}/actions/workflows/ci.yml`,
+  ciRun: `${ON_GITHUB}/actions/runs/${CI_RUN.id}`,
+  limits: `${ON_GITHUB}/blob/main/docs/limits.md`,
+} as const;
 
-/** A first look without a wallet, a network or a key. Every command is a script of this repository. */
-export function quickStart(repository: string): string[] {
-  return [
-    `git clone https://github.com/${repository}.git`,
-    "cd waybill && npm install",
-    // The lab's opening from a terminal: the recorded payment first, under the label it has everywhere; the fixtures after it, to compare.
-    "npm run demo:recovery:testnet   # Recorded testnet payment · Simulated merchant outage",
-    "npm run demo:recovery           # the same outage over a simulated ledger",
-    "npm run demo:integration",
-    "npm test",
-    "npm run verify:deployment -- --fixture packages/release/test/fixture.json",
-  ];
+/** The commit a build of the site was made from. `changed`: the tree also held changes that no commit had yet. */
+export interface BuiltFrom {
+  commit: string;
+  changed: boolean;
 }
+
+/** What `next.config.ts` found out about that and wrote into the page, or null when there was nobody to ask. */
+export function builtFrom(said: string | undefined): BuiltFrom | null {
+  const [, commit, changed] = /^([0-9a-f]{7,40})(\+?)$/.exec(said ?? "") ?? [];
+  return commit === undefined ? null : { commit, changed: changed === "+" };
+}
+
+/** Commands to run together. The note above them is a comment on a line of its own, so that none can be taken for a command. */
+export interface Commands {
+  note: string | null;
+  lines: string[];
+}
+
+/**
+ * From nothing to the demo and the tests, with no key and no wallet. Every
+ * command is a script of this repository and runs as it stands here: `vault`
+ * is the live demo shop's, for the one that asks for a vault.
+ */
+export const quickStart = (vault: string | null): Commands[] => [
+  { note: null, lines: [`git clone ${LINKS.repo}.git`, "cd waybill", "npm install"] },
+  { note: "judge.run.demo", lines: [DEMO] },
+  ...(vault === null ? [] : [{ note: "judge.run.recover", lines: [`${RECOVER} ${vault}`] }]),
+  { note: "judge.run.test", lines: ["npm test"] },
+];

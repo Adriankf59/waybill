@@ -5,7 +5,7 @@ import { JudgePage } from "../../../components/judge.tsx";
 export const metadata: Metadata = {
   title: "For judges",
   description:
-    "Waybill in three steps: a live checkout on Stellar testnet, a replay of a shop that was down when a payment landed, and a published order anyone can verify without a wallet.",
+    "Check Waybill in three minutes, with no wallet: cause an outage in the live demo shop, verify a shipped order on Stellar testnet, and replay a simulated outage around a recorded testnet payment.",
 };
 
 // Nothing here comes from the address: the page is drawn at build time, and reads testnet only to check the published proof.

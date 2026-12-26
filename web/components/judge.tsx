@@ -1,60 +1,60 @@
 "use client";
-// The judge page: the problem Waybill is for, on the first screen, and the
-// ways to see it work, in the order a judge is asked to take them. It adds
-// no feature of its own. Each way in leads to a page that already exists
-// (the recovery lab, a published order proof, the demo shop, the guide's
-// playground), and what it says about them is read off what the repository
-// holds: `lib/judge.ts` works it out from the published proofs, the lab's
-// recordings and the deployment manifest.
-//
-// The first screen is a still from the recovery lab's opening: the vault has
-// paid the merchant and the file is still locked. Its figures and its label
-// come from the recording the lab opens with, so the page and the lab say the
-// same thing about the same replay.
+// The judge page: what Waybill is, three ways to see it work, and where each
+// claim can be checked, for someone with a few minutes. It adds no feature of
+// its own. Each way in leads to a page that already exists (the demo shop, a
+// published order proof, the recovery lab), and what is said about it is read
+// off what the repository holds: `lib/judge.ts` works it out from the
+// published proofs, the lab's recordings and the deployment manifest.
 //
 // The page is drawn at build time and reads no address. The one thing it
 // does after loading is check the published proof against Stellar testnet,
 // read-only. Everything else on it works with no network at all.
 import Link from "next/link";
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import { Fragment, useCallback, useEffect, useReducer, useRef, type ReactNode } from "react";
 
 import { useLanguage, useT } from "../hooks/language.tsx";
-import { chain, explorerContract } from "../lib/config.ts";
+import { chain, explorerContract, explorerTx } from "../lib/config.ts";
 import { money } from "../lib/format.ts";
 import {
+  builtFrom,
   checkOf,
   CI_RUN,
-  ciRunUrl,
+  DEMO,
   DEPLOYMENT_CHECK,
   featured,
   firstProof,
+  HACKATHON,
+  KEYS,
   kindOf,
   limitOf,
-  linksOf,
+  LINKS,
   noProofLine,
-  openingOf,
   PATHS,
   proofPath,
+  QUESTIONS,
   quickStart,
   recoveryFacts,
   releaseOf,
-  tourOf,
+  REPOSITORY,
+  SECONDS,
+  seeOf,
+  vaultsOf,
   VIDEO,
   wordsOf,
-  noteOf,
+  type BuiltFrom,
   type DeploymentCheck,
   type Featured,
+  type ListedVault,
   type Published,
   type ReleaseState,
 } from "../lib/judge.ts";
-import { checkProof, DEPLOYMENT, PUBLISHED } from "../lib/proof-read.ts";
-import { restsOnRecording, turn, unchecked, type OrderProof, type PublicReceipt } from "../lib/proof.ts";
-import { loadTrace, shelfOf, type Replay } from "../lib/recovery.ts";
+import { DEPLOYMENT, followProof, PUBLISHED } from "../lib/proof-read.ts";
+import { horizonAgrees, layerCoverage, onlySignatureLeft, partialReasons, summaryOf, turn, unchecked, type Layer, type OrderProof, type PublicReceipt } from "../lib/proof.ts";
+import { loadTrace, shelfOf, type Replay, type SourceKind } from "../lib/recovery.ts";
 import testnetRecording from "../lib/recovery-testnet.json";
 import fixtureRecording from "../lib/recovery-trace.json";
 import { invoiceLabel, shorten, when } from "../lib/ui.ts";
-import { Verdicts } from "./proof-receipt.tsx";
-import { AppHeader, CopyButton, Message, Spinner } from "./ui.tsx";
+import { AppHeader, CopyButton, Message, RightIcon, Spinner } from "./ui.tsx";
 
 /** Everything the page shows, as one value: what the repository holds, read once when the page is built. */
 export interface JudgeData {
@@ -69,6 +69,8 @@ export interface JudgeData {
   check: DeploymentCheck | null;
   /** Whether the manifest's contracts are on the network the site reads, so they can be linked to its explorer. */
   onTestnet: boolean;
+  /** The commit this build of the site was made from, for the foot of the page. */
+  built: BuiltFrom | null;
 }
 
 const RELEASE = DEPLOYMENT === null ? null : releaseOf(DEPLOYMENT);
@@ -84,35 +86,34 @@ const DATA: JudgeData = {
   release: RELEASE,
   check: RELEASE === null ? null : checkOf(RELEASE, DEPLOYMENT_CHECK),
   onTestnet: RELEASE !== null && DEPLOYMENT?.network.passphrase === chain.networkPassphrase,
+  // Written in by the build (`next.config.ts`).
+  built: builtFrom(process.env.WAYBILL_COMMIT),
+};
+const LAYERS: Layer[] = ["ledger", "merchant", "deployment"];
+
+/** A replay's label, as the lab itself shows it: a recorded testnet payment always with the outage that was simulated around it. */
+const REPLAY_TAGS: Record<SourceKind, string[]> = {
+  "recorded-testnet": ["lab.src.recorded", "lab.src.merchantOutage"],
+  fixture: ["lab.src.replay", "lab.src.ledger", "lab.src.outage"],
 };
 
-const Arrow = () => (
-  <svg viewBox="0 0 12 10" width="12" height="10" aria-hidden="true">
-    <path d="M1 5h10M7 1l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-);
-/** A link that leaves the site. It says so to a screen reader, and opens beside the page. */
-const Out = ({ href, children }: { href: string; children: string }) => (
-  <a className="link" href={href} target="_blank" rel="noopener">
+/** A link that leaves the site: it opens beside the page, and gives the new one no handle on it. */
+const Out = ({ href, title, className = "link", children }: { href: string; title?: string; className?: string; children: ReactNode }) => (
+  <a className={className} href={href} title={title} target="_blank" rel="noopener">
     {children}
-    <Arrow />
+    <RightIcon />
   </a>
 );
 
-/** The labels of a replay's sources, as the lab itself shows them: a recorded testnet payment is one label, never split. */
-function SourceTags({ replay }: { replay: Replay | null }) {
-  const t = useT();
-  if (replay === null) return null;
-  return replay.source === "recorded-testnet" ? (
-    <span className="lab__tag lab__tag--warn lab__tag--source">{`${t("lab.src.recorded")} · ${t("lab.src.merchantOutage")}`}</span>
-  ) : (
-    <>
-      <span className="lab__tag">{t("lab.src.replay")}</span>
-      <span className="lab__tag">{t("lab.src.ledger")}</span>
-      <span className="lab__tag lab__tag--warn">{t("lab.src.outage")}</span>
-    </>
-  );
-}
+/** A block of the page under a heading that names it. */
+const Block = ({ id, title, className = "", children }: { id: string; title: string; className?: string; children: ReactNode }) => (
+  <section className={`card panel ${className}`.trimEnd()} aria-labelledby={id}>
+    <h2 id={id} className="judge__h">
+      {title}
+    </h2>
+    {children}
+  </section>
+);
 
 export function JudgePage() {
   return <JudgeView data={DATA} />;
@@ -120,19 +121,11 @@ export function JudgePage() {
 
 export function JudgeView({ data }: { data: JudgeData }) {
   const t = useT();
-  const { lang } = useLanguage();
-  const { found, published, replays, release, check, onTestnet } = data;
+  const { found, published, replays, release, check, onTestnet, built } = data;
   const first = firstProof(found);
   const words = wordsOf(first);
-  const note = noteOf(first, published);
-  const tour = tourOf(first);
   const lab = replays[0] ?? null;
   const facts = lab === null ? null : recoveryFacts(lab.trace);
-  const opening = openingOf(replays);
-  const links = release === null ? null : linksOf(release.repository);
-  const commands = release === null ? [] : quickStart(release.repository);
-  // The third limit is chosen by the proof the page opens, so it says what the way in above says.
-  const limits = ["judge.limits.1", "judge.limits.2", limitOf(first, published), "judge.limits.4", "judge.limits.5", "judge.limits.6"];
 
   return (
     <>
@@ -142,316 +135,139 @@ export function JudgeView({ data }: { data: JudgeData }) {
           <header className="shop__head judge__head">
             <p className="judge__eyebrow">{t("judge.eyebrow")}</p>
             <h1>{t("judge.title")}</h1>
-            <p>{t("judge.lede")}</p>
-            {VIDEO !== null ? (
-              <a className="btn btn--ghost btn--small judge__video" href={VIDEO} target="_blank" rel="noopener">
-                {t("judge.video")}
-              </a>
-            ) : null}
+            <p>{t("judge.what")}</p>
+            <div className="judge__go">
+              <Out className="btn btn--ghost btn--small" href={LINKS.repo}>
+                {`github.com/${REPOSITORY}`}
+              </Out>
+              {VIDEO !== null ? (
+                <Out className="btn btn--ghost btn--small" href={VIDEO}>
+                  {t("judge.video")}
+                </Out>
+              ) : null}
+            </div>
           </header>
-
-          {/* The ways in, in the order asked for: the first is the one primary action of the screen. */}
-          <nav className="judge__tour" aria-label={t("judge.tour")}>
-            <ol>
-              {tour.map((way, index) => (
-                <li key={way.key}>
-                  <Link className={index === 0 ? "btn btn--blue" : way.key === "playground" ? "link" : "btn btn--ghost"} href={way.href}>
-                    {t(way.label)}
-                    {index === 0 || way.key === "playground" ? <Arrow /> : null}
-                  </Link>
-                </li>
-              ))}
-            </ol>
-          </nav>
-
-          {/* A still from the lab's opening, under the lab's own label for its source. */}
-          <section className="card judge__state" aria-labelledby="judge-state">
-            <p className="judge__tags">
-              <SourceTags replay={lab} />
-            </p>
-            {opening === null ? (
-              <>
-                <h2 id="judge-state">{t("lab.title")}</h2>
-                <p className="invoice__fine">{t(lab === null ? "lab.broken" : "judge.state.none")}</p>
-              </>
-            ) : (
-              <>
-                <h2 id="judge-state">{t("judge.state.title")}</h2>
-                <dl className="judge__status">
-                  <div>
-                    <dt>{t("judge.state.merchant")}</dt>
-                    <dd>{t("judge.state.paid.fine", { net: money(BigInt(opening.net)), fee: money(BigInt(opening.fee)), currency: opening.currency })}</dd>
-                  </div>
-                  <div>
-                    <dt>{t("judge.state.store")}</dt>
-                    <dd>{t("judge.state.store.fine", { failed: opening.failed })}</dd>
-                  </div>
-                  <div>
-                    <dt>{t("judge.state.file")}</dt>
-                    <dd>{t("judge.state.file.fine")}</dd>
-                  </div>
-                </dl>
-                <p className="judge__result">
-                  {t("judge.state.after", { repeats: opening.repeats })} <b>{t("judge.state.result", { received: opening.received, rights: opening.rights })}</b>
-                </p>
-                <p className="invoice__fine">{t("judge.state.rights")}</p>
-              </>
-            )}
-          </section>
-
+          <figure className="code judge__cmd">
+            <figcaption className="code__bar">
+              <span>{t("judge.cmd")}</span>
+              <CopyButton text={DEMO} label={t("common.copy")} />
+            </figcaption>
+            <pre tabIndex={0}>
+              <code>{DEMO}</code>
+            </pre>
+          </figure>
         </div>
 
         <ol className="judge__paths" aria-label={t("judge.paths")}>
-          <li className="card">
-            <p className="judge__n mono">1</p>
-            <h2>{t("judge.path.lab")}</h2>
-            <p className="judge__tags">
-              <SourceTags replay={lab} />
-              <span className="lab__tag">{t("judge.tag.noWallet")}</span>
-            </p>
-            <p>{t("judge.path.lab.fine")}</p>
-            <p className="invoice__fine">{facts === null ? t("lab.broken") : t("judge.path.lab.facts", facts)}</p>
-            <div className="judge__go">
-              <Link className="btn btn--ghost" href={PATHS.lab}>
-                {t("judge.path.lab.go")}
-                <Arrow />
-              </Link>
-            </div>
-          </li>
-
-          <li className="card">
-            <p className="judge__n mono">2</p>
-            <h2>{t(words.path)}</h2>
-            <p className="judge__tags">
-              {words.tags.map((tag) => (
-                <span className="lab__tag" key={tag}>
-                  {t(tag)}
-                </span>
-              ))}
-              <span className="lab__tag">{t("judge.tag.noWallet")}</span>
-            </p>
-            <p>{t(words.fine)}</p>
-            {note === null ? null : <p className="invoice__fine">{t(note)}</p>}
-            <div className="judge__go">
-              {first === null ? (
-                <Link className="btn btn--ghost" href={PATHS.proofs}>
-                  {t("proof.index")}
-                  <Arrow />
-                </Link>
-              ) : (
-                <Link className="btn btn--ghost" href={proofPath(first)}>
-                  {t("judge.path.proof.go")}
-                  <Arrow />
-                </Link>
-              )}
-              {found.simulated !== null && found.simulated !== first ? (
-                <Link className="btn btn--ghost" href={proofPath(found.simulated)}>
-                  {t("judge.path.proof.simulated")}
-                </Link>
-              ) : null}
-            </div>
-          </li>
-
-          <li className="card">
-            <p className="judge__n mono">3</p>
-            <h2>{t("judge.path.checkout")}</h2>
-            <p className="judge__tags">
-              <span className="lab__tag">{t("proof.src.ledger")}</span>
-              <span className="lab__tag">{t("judge.tag.wallet")}</span>
-            </p>
-            <p>{t("judge.path.checkout.fine")}</p>
-            <p className="invoice__fine">{t("shop.usdcNote")}</p>
-            <div className="judge__go">
-              <Link className="btn btn--ghost" href={PATHS.xlm}>
-                {t("judge.path.checkout.xlm")}
-                <Arrow />
-              </Link>
-              <Link className="btn btn--ghost" href={PATHS.usdc}>
-                {t("judge.path.checkout.usdc")}
-              </Link>
-            </div>
-          </li>
+          <Way
+            n={1}
+            seconds={SECONDS.outage}
+            title={t("judge.path.outage")}
+            press={`${t("run.start")}.`}
+            see={t("judge.path.outage.see")}
+            tag={t("judge.path.outage.tag")}
+            href={PATHS.outage}
+            go={t("judge.path.outage.go")}
+          />
+          <Way
+            n={2}
+            seconds={SECONDS.proof}
+            title={t(words.path)}
+            press={t("judge.path.proof.press")}
+            see={t(seeOf(first, published))}
+            tag={words.tag === null ? null : t(words.tag)}
+            href={first === null ? PATHS.proofs : proofPath(first)}
+            go={t(first === null ? "proof.index" : "judge.path.proof.go")}
+          />
+          <Way
+            n={3}
+            seconds={SECONDS.lab}
+            title={t("judge.path.replay")}
+            press={t("judge.path.lab.press", { resume: t("lab.resume"), repeat: t("lab.replayAll", { n: facts?.repeats ?? 0 }) })}
+            see={facts === null ? t("lab.broken") : t("judge.path.lab.facts", facts)}
+            tag={lab === null ? null : REPLAY_TAGS[lab.source].map((key) => t(key)).join(" · ")}
+            simulated
+            href={PATHS.lab}
+            go={t("judge.path.lab.go")}
+          />
         </ol>
 
         {first === null ? <Message kind="warn" title={t(noProofLine(published))} /> : <LiveProof key={first.id} proof={first} />}
-
-        <section className="card panel judge__demo" aria-labelledby="judge-demo">
-          <div className="panel__head">
-            <h2 id="judge-demo">{t("judge.demo.title")}</h2>
-          </div>
-          <p className="panel__lede">{t("judge.demo.lede")}</p>
-          <p className="judge__links">
-            <Link className="link" href={PATHS.lab}>
-              {t("judge.demo.lab")}
-              <Arrow />
-            </Link>
-            <Link className="link" href={PATHS.xlm}>
-              {t("judge.demo.shop")}
-              <Arrow />
-            </Link>
-          </p>
-        </section>
-
+        <Questions />
         <div className="board judge__board">
-          <section className="card panel" aria-labelledby="judge-dep">
-            <div className="panel__head">
-              <h2 id="judge-dep">{t("judge.dep.title")}</h2>
-              <span className="panel__who">{t("proof.src.manifest")}</span>
-            </div>
-            {release === null || links === null ? (
-              <Message kind="warn" title={t("judge.dep.unreadable")} />
-            ) : (
-              <>
-                {release.state === "none" ? (
-                  <Message kind="warn" title={t("judge.dep.none")} detail={t("judge.dep.none.fine")} />
-                ) : check !== null ? (
-                  <Message
-                    kind="good"
-                    title={t("judge.dep.checked", { tag: release.current.tag ?? "", time: when(lang, Date.parse(check.at), true) })}
-                    detail={t("judge.dep.checked.fine", { contracts: check.contracts.length })}
-                  />
-                ) : (
-                  <Message title={t("judge.dep.recorded", { tag: release.current.tag ?? "" })} detail={t("judge.dep.recorded.fine")} />
-                )}
-                <dl className="facts judge__facts">
-                  <div>
-                    <dt>{t("judge.dep.current")}</dt>
-                    <dd>
-                      <span className="mono" title={release.current.sha256}>
-                        {shorten(release.current.sha256, 6)}
-                      </span>{" "}
-                      · {t(release.current.kind === "release" ? "proof.dep.release" : "proof.dep.unattested", { tag: release.current.tag ?? "" })}
-                    </dd>
-                  </div>
-                  {release.contracts.map((contract) => (
-                    <div key={contract.id}>
-                      <dt>
-                        {t(`judge.dep.role.${contract.role}`)} ·{" "}
-                        {onTestnet ? (
-                          <a className="mono" href={explorerContract(contract.id)} target="_blank" rel="noopener" title={contract.id}>
-                            {shorten(contract.id, 6)}
-                          </a>
-                        ) : (
-                          <span className="mono">{shorten(contract.id, 6)}</span>
-                        )}
-                      </dt>
-                      <dd>
-                        <span className="mono" title={contract.build}>
-                          {shorten(contract.build, 6)}
-                        </span>{" "}
-                        · {t(contract.kind === "release" ? "judge.dep.attested" : "judge.dep.unattested")}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-                <p className="invoice__fine judge__browser">
-                  <b>{t("judge.dep.layer.browser")}</b> {t("judge.dep.browser")}
-                </p>
-                <p className="lab__cmd">
-                  <span>{t("judge.dep.check")}</span>
-                  <code className="mono">{release.state === "none" ? "npm run verify:deployment" : "npm run verify:deployment -- --strict"}</code>
-                </p>
-                <p className="judge__links">
-                  <Out href={links.manifest}>{t("judge.dep.manifest")}</Out>
-                  <Out href={links.releaseGuide}>{t("judge.dep.guide")}</Out>
-                </p>
-              </>
-            )}
-          </section>
-
-          <section className="card panel" aria-labelledby="judge-ci">
-            <div className="panel__head">
-              <h2 id="judge-ci">{t("judge.ci.title")}</h2>
-              <span className="panel__who">GitHub</span>
-            </div>
-            <p className="panel__lede">{t("judge.ci.lede")}</p>
-            {links === null || release === null ? null : (
-              <>
-                <dl className="facts judge__facts">
-                  <div>
-                    <dt>
-                      {t("judge.ci.run")}{" "}
-                      <a className="mono" href={ciRunUrl(release.repository)} target="_blank" rel="noopener">
-                        {CI_RUN.id}
-                      </a>
-                    </dt>
-                    <dd>{t(`judge.ci.${CI_RUN.conclusion}`)}</dd>
-                  </div>
-                  <div>
-                    <dt>{t("judge.ci.commit")}</dt>
-                    <dd className="mono">{CI_RUN.commit.slice(0, 7)}</dd>
-                  </div>
-                  <div>
-                    <dt>{t("judge.ci.tests")}</dt>
-                    <dd className="mono">{t("judge.ci.tests.fine", CI_RUN.tests)}</dd>
-                  </div>
-                </dl>
-                <p className="invoice__fine">{t("judge.ci.recorded", { time: when(lang, Date.parse(CI_RUN.at), true) })}</p>
-                <Message className="panel__note" title={t("judge.ci.notDeploy")} />
-                <p className="judge__links">
-                  <Out href={links.ci}>{t("judge.ci.runs")}</Out>
-                  <Out href={links.ciFile}>{t("judge.ci.file")}</Out>
-                  <Out href={links.releaseFile}>{t("judge.ci.release")}</Out>
-                </p>
-              </>
-            )}
-          </section>
-        </div>
-
-        <div className="board judge__board">
-          <section className="card panel" aria-labelledby="judge-dev">
-            <div className="panel__head">
-              <h2 id="judge-dev">{t("judge.dev.title")}</h2>
-            </div>
-            <p className="panel__lede">{t("judge.dev.lede")}</p>
-            <figure className="code judge__code">
-              <figcaption className="code__bar">
-                <span>sh</span>
-                <CopyButton text={commands.join("\n")} label={t("common.copy")} />
-              </figcaption>
-              <pre tabIndex={0}>
-                <code>{commands.join("\n")}</code>
-              </pre>
-            </figure>
-            <p className="invoice__fine">{t("judge.dev.note")}</p>
-            <p className="judge__links">
-              <Link className="link" href={PATHS.playground}>
-                {t("judge.dev.playground")}
-                <Arrow />
-              </Link>
-              <Link className="link" href={PATHS.docs}>
-                {t("judge.dev.docs")}
-                <Arrow />
-              </Link>
-              {links === null ? null : <Out href={links.repo}>{t("judge.dev.repo")}</Out>}
-            </p>
-          </section>
-
-          <section className="card panel" aria-labelledby="judge-limits">
-            <div className="panel__head">
-              <h2 id="judge-limits">{t("judge.limits.title")}</h2>
-            </div>
-            <ul className="lab__notes">
-              {limits.map((key) => (
-                <li key={key}>{t(key)}</li>
-              ))}
-            </ul>
-            {links === null ? null : (
-              <p className="judge__links">
-                <Out href={links.limits}>{t("judge.limits.more")}</Out>
-              </p>
-            )}
-          </section>
+          <Keys />
+          <Run vault={release === null ? null : (vaultsOf(release).shop?.id ?? null)} />
+          <Origin release={release} check={check} onTestnet={onTestnet} />
+          <Limits published={limitOf(first, published)} />
         </div>
       </main>
+      <footer className="foot judge__foot">
+        <a href={LINKS.repo}>GitHub</a>
+        <a href={HACKATHON}>Stellar Hacks: Full Orbit</a>
+        <a href={LINKS.limits}>{t("judge.limits.more")}</a>
+        {built === null ? null : (
+          <a href={`${LINKS.repo}/commit/${built.commit}`}>{t(built.changed ? "judge.foot.changed" : "judge.foot.commit", { commit: built.commit.slice(0, 7) })}</a>
+        )}
+      </footer>
     </>
   );
 }
 
 /**
- * The published proof, checked as the page loads: three verdicts, read from
- * Stellar testnet just now. When the ledger cannot be reached it says so,
- * offers to read again, and names what still works without it.
+ * One way in: what to press, what there is to see, about how long it takes,
+ * and one label for where what it shows comes from, in amber when part of it
+ * is simulated. The first is the page's one primary action.
+ */
+function Way({
+  n,
+  seconds,
+  title,
+  press,
+  see,
+  tag,
+  simulated = false,
+  href,
+  go,
+}: {
+  n: number;
+  seconds: number;
+  title: string;
+  press: string;
+  see: string;
+  tag: string | null;
+  simulated?: boolean;
+  href: string;
+  go: string;
+}) {
+  const t = useT();
+  return (
+    <li className="card">
+      <p className="judge__n mono">
+        <span>{n}</span> <span>{t("judge.path.time", { seconds })}</span>
+      </p>
+      <h2>{title}</h2>
+      <dl>
+        <dt>{t("judge.path.press")}</dt>
+        <dd>{press}</dd>
+        <dt>{t("judge.path.see")}</dt>
+        <dd>{see}</dd>
+      </dl>
+      {tag === null ? null : <p className={`lab__tag lab__tag--source${simulated ? " lab__tag--warn" : ""}`}>{tag}</p>}
+      <Link className={`btn ${n === 1 ? "btn--blue" : "btn--ghost"}`} href={href}>
+        {go}
+        <RightIcon />
+      </Link>
+    </li>
+  );
+}
+
+/* --------------------------------------------------------- the checked proof */
+
+/**
+ * The published proof, checked as the page loads by the proof page's own
+ * check: testnet's RPC first, then Horizon about the same transactions. When
+ * the ledger cannot be reached it says so, offers to read again, and names
+ * what still works without it.
  */
 function LiveProof({ proof }: { proof: OrderProof }) {
   const [state, dispatch] = useReducer(turn, proof.id, unchecked);
@@ -460,54 +276,276 @@ function LiveProof({ proof }: { proof: OrderProof }) {
   const check = useCallback(() => {
     const run = ++runs.current;
     dispatch({ type: "start", id: proof.id });
-    void checkProof(proof).then((receipt) => dispatch({ type: "done", id: proof.id, run, receipt }));
+    void followProof(proof, ({ receipt }) => dispatch({ type: "done", id: proof.id, run, receipt }));
   }, [proof]);
   useEffect(() => check(), [check]);
   return <ProofStatus proof={proof} receipt={state.receipt} checking={state.checking} onAgain={check} />;
 }
 
-/** What `LiveProof` draws for a state: still reading, three verdicts, or the ledger out of reach. No state of its own. */
+/** What `LiveProof` draws for a state: what was published, at once and with no verdict on it, then what was checked. No state of its own. */
 export function ProofStatus({ proof, receipt, checking, onAgain }: { proof: OrderProof; receipt: PublicReceipt | null; checking: boolean; onAgain: () => void }) {
   const t = useT();
   const { lang } = useLanguage();
   const simulated = proof.basis === "fixture";
-  const dark = receipt !== null && receipt.verdicts.ledger === "UNAVAILABLE";
-  // Once the RPC has dropped part of the invoice's ledgers, part of the reading is the service's recording, and the line says so.
-  const recorded = receipt !== null && restsOnRecording(receipt);
   return (
-    <section className="card panel judge__proof proof" aria-labelledby="judge-proof">
-      <div className="panel__head">
+    <section className="card panel proof judge__proof" aria-labelledby="judge-proof">
+      <div className="judge__bar">
         <h2 id="judge-proof">{t(wordsOf(proof).title)}</h2>
         <span className="panel__who">{t(simulated ? "proof.src.fixture" : "proof.src.ledger")}</span>
+        <div className="judge__go">
+          {receipt === null ? null : <p className="invoice__fine">{t("judge.live.at", { time: when(lang, Date.parse(receipt.checkedAt), true) })}</p>}
+          <button type="button" className="btn btn--ghost btn--small" aria-disabled={checking} onClick={() => (checking ? undefined : onAgain())}>
+            {t(checking ? "proof.checking" : "judge.live.again")}
+          </button>
+          <Link className="btn btn--ghost btn--small" href={proofPath(proof)}>
+            {t("judge.live.open")}
+            <RightIcon />
+          </Link>
+        </div>
       </div>
       <p className="panel__lede">
-        {t(`proof.kind.${kindOf(proof)}`)} · {t("pay.invoice")} {invoiceLabel(BigInt(proof.invoice))}. {t(simulated ? "proof.simulated" : recorded ? "judge.live.lede.recorded" : "judge.live.lede")}
+        {t(`proof.kind.${kindOf(proof)}`)} · {t("pay.invoice")} {invoiceLabel(BigInt(proof.invoice))}. {simulated ? t("proof.simulated") : <Paid proof={proof} />}
       </p>
       <div aria-live="polite">
         {receipt === null ? (
           <p className="judge__wait">
             <Spinner />
-            {t(simulated ? "proof.first.fixture" : "judge.live.reading")}
+            {t(simulated ? "proof.published.reading.fixture" : "proof.published.reading")}
           </p>
         ) : (
-          <>
-            <Verdicts receipt={receipt} />
-            <p className="invoice__fine">
-              {t("judge.live.summary", { agree: receipt.coverage.agree, checks: receipt.coverage.checks, time: when(lang, Date.parse(receipt.checkedAt), true) })}
-            </p>
-            {dark ? <Message kind="warn" className="panel__note" title={t("judge.live.offline")} detail={t("judge.live.offline.fine")} /> : null}
-          </>
+          <Checked receipt={receipt} />
         )}
       </div>
-      <div className="judge__go">
-        <Link className="btn btn--ghost" href={proofPath(proof)}>
-          {t("judge.live.open")}
-          <Arrow />
-        </Link>
-        <button type="button" className="btn btn--ghost" aria-disabled={checking} onClick={() => (checking ? undefined : onAgain())}>
-          {t(checking ? "proof.checking" : "judge.live.again")}
-        </button>
-      </div>
     </section>
+  );
+}
+
+/** What the published record says was paid, and the transaction that paid it out. Nothing for a proof with no shop order behind it. */
+function Paid({ proof: { merchant } }: { proof: OrderProof }) {
+  const t = useT();
+  if (merchant === null || merchant.event === null) return null;
+  const { asked, net, fee, tx } = merchant.event;
+  const units = (amount: string) => money(BigInt(amount));
+  return (
+    <>
+      {t("judge.live.paid", { asked: units(asked), currency: merchant.currency, net: units(net), fee: units(fee) })}{" "}
+      {tx === null ? null : (
+        <Out className="link mono" href={explorerTx(tx)} title={tx}>
+          {shorten(tx, 6)}
+        </Out>
+      )}
+    </>
+  );
+}
+
+/** The proof page's sentences that point at a part of that page, and what is said here: the full proof is a link away. */
+const SAID_HERE: Record<string, string> = {
+  "proof.sum.differ": "judge.live.differ",
+  "proof.sum.horizon": "judge.live.horizon",
+  "proof.sum.open": "judge.live.left",
+};
+
+/**
+ * A checked proof, by what was checked: the proof page's one sentence about
+ * the whole, then a line for each layer with how many of its checks agree,
+ * its own verdict, and what keeps it from verified. When the one thing left
+ * is the release's signature, or nothing could be read, the sentence has said
+ * so, and the lines do not say it again.
+ */
+function Checked({ receipt }: { receipt: PublicReceipt }) {
+  const t = useT();
+  const { lang } = useLanguage();
+  const sum = summaryOf(receipt);
+  const told = sum.key === "proof.sum.signature" || sum.key === "proof.sum.unread";
+  return (
+    <>
+      <div className="judge__checked">
+        <p className="judge__sum">
+          <b aria-hidden="true">{`${receipt.coverage.agree}/${receipt.coverage.checks}`}</b> <span>{t(SAID_HERE[sum.key] ?? sum.key, sum.values)}</span>
+        </p>
+        <dl className="judge__layers">
+          {LAYERS.map((layer) => {
+            const { agree, checks } = layerCoverage(receipt, layer);
+            const word = receipt.verdicts[layer];
+            const reasons = !told && (word === "PARTIAL" || word === "UNAVAILABLE") ? partialReasons(receipt, layer) : [];
+            // A payment alone comes with no merchant's record: nothing there was to be checked.
+            return checks === 0 ? null : (
+              <div key={layer} data-layer={layer}>
+                <dt>{t(`proof.layer.${layer}`)}</dt>
+                <dd className="mono">{t("judge.live.layer", { agree, checks })}</dd>
+                <dd data-v={word} data-left={onlySignatureLeft(receipt, layer) ? "signature" : undefined}>
+                  {t(`proof.verdict.${word}`)}
+                </dd>
+                {reasons.map((reason) => (
+                  <dd className="judge__why" key={`${reason.key} ${JSON.stringify(reason.values)}`}>
+                    {t(reason.key, { ...reason.values, at: reason.at === null ? "" : when(lang, Date.parse(reason.at), true) })}
+                  </dd>
+                ))}
+                {layer === "ledger" && (word === "PARTIAL" || word === "UNAVAILABLE") && horizonAgrees(receipt) ? <dd className="judge__why">{t("proof.horizon.card")}</dd> : null}
+              </div>
+            );
+          })}
+        </dl>
+      </div>
+      {receipt.verdicts.ledger === "UNAVAILABLE" ? <Message kind="warn" className="panel__note" title={t("judge.live.offline")} detail={t("judge.live.offline.fine")} /> : null}
+    </>
+  );
+}
+
+/* ------------------------------------------------- where each claim is checked */
+
+/** The organisers' four questions, each with one sentence of fact and one command or page to check it. */
+function Questions() {
+  const t = useT();
+  return (
+    <Block id="judge-ask" title={t("judge.ask.title")} className="judge__ask">
+      <table>
+        <tbody>
+          {QUESTIONS.map(({ key, check }) => (
+            <tr key={key}>
+              <th scope="row">{t(`judge.ask.${key}`)}</th>
+              <td>{t(`judge.ask.${key}.fact`, CI_RUN.tests)}</td>
+              <td>
+                {"command" in check ? (
+                  <code>{check.command}</code>
+                ) : (
+                  <Link className="link" href={check.href}>
+                    {t(`judge.ask.${key}.go`)}
+                    <RightIcon />
+                  </Link>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Block>
+  );
+}
+
+/** Who signs for what: the contract's functions each key can call, and what it cannot do. */
+function Keys() {
+  const t = useT();
+  return (
+    <Block id="judge-keys" title={t("judge.keys.title")}>
+      <dl className="judge__keys">
+        {KEYS.map(({ key, calls }) => (
+          <div key={key}>
+            <dt>{t(`judge.keys.${key}`)}</dt>
+            <dd>{calls.flatMap((call) => [<code key={call}>{call}</code>, " "])}</dd>
+            <dd>{t(`judge.keys.${key}.not`)}</dd>
+          </div>
+        ))}
+      </dl>
+    </Block>
+  );
+}
+
+/** From a clone to the demo and the tests. A comment has a line of its own, and no line wraps: neither can pass for a command. */
+function Run({ vault }: { vault: string | null }) {
+  const t = useT();
+  const blocks = quickStart(vault).map(({ note, lines }) => ({ comment: note === null ? "" : `# ${t(note)}\n`, commands: lines.join("\n") }));
+  return (
+    <Block id="judge-run" title={t("judge.run.title")}>
+      <figure className="code">
+        <figcaption className="code__bar">
+          <span>{t("judge.run.needs")}</span>
+          <CopyButton text={blocks.map(({ comment, commands }) => comment + commands).join("\n")} label={t("common.copy")} />
+        </figcaption>
+        <pre tabIndex={0}>
+          <code>
+            {blocks.map(({ comment, commands }, index) => (
+              <Fragment key={commands}>
+                {index === 0 ? null : "\n"}
+                {comment === "" ? null : <span className="c">{comment}</span>}
+                {commands}
+              </Fragment>
+            ))}
+          </code>
+        </pre>
+      </figure>
+    </Block>
+  );
+}
+
+/** What the tests and the deployed code rest on: one run of the CI workflow, and one vault on one release. */
+function Origin({ release, check, onTestnet }: { release: ReleaseState | null; check: DeploymentCheck | null; onTestnet: boolean }) {
+  const t = useT();
+  const { lang } = useLanguage();
+  return (
+    <Block id="judge-from" title={t("judge.from.title")}>
+      <dl className="judge__from">
+        <dt>{t("judge.from.ci")}</dt>
+        <dd>
+          <p>{t("judge.from.ci.fine", { ...CI_RUN.tests, seconds: CI_RUN.seconds, commit: CI_RUN.commit.slice(0, 7), time: when(lang, Date.parse(CI_RUN.at), true) })}</p>
+          <p className="judge__links">
+            <Out href={LINKS.ciRun}>{t("judge.from.ci.run", { id: CI_RUN.id })}</Out>
+            <Out href={LINKS.ci}>{t("judge.from.ci.all")}</Out>
+          </p>
+        </dd>
+        <dt>{t("judge.from.vault")}</dt>
+        <dd>{release === null ? t("judge.from.unreadable") : <Deployed release={release} check={check} onTestnet={onTestnet} />}</dd>
+      </dl>
+    </Block>
+  );
+}
+
+/**
+ * The demo shop's vault, the release it runs, and the command that checks the
+ * release's signature, with when it last ended VERIFIED. Every other vault of
+ * the manifest is folded away under it. The page itself calls none verified.
+ */
+function Deployed({ release, check, onTestnet }: { release: ReleaseState; check: DeploymentCheck | null; onTestnet: boolean }) {
+  const t = useT();
+  const { lang } = useLanguage();
+  const { shop, others } = vaultsOf(release);
+  const { tag, page } = release.current;
+  const vault = ({ id }: ListedVault) =>
+    onTestnet ? (
+      <Out className="link mono" href={explorerContract(id)} title={id}>
+        {shorten(id, 6)}
+      </Out>
+    ) : (
+      <span className="mono" title={id}>
+        {shorten(id, 6)}
+      </span>
+    );
+  return (
+    <>
+      <p>{tag === null || shop?.kind !== "release" ? t("judge.from.none") : t("judge.from.vault.fine", { tag })}</p>
+      <p className="judge__links">
+        {shop === null ? null : vault(shop)}
+        {tag === null || page === null ? null : <Out href={page}>{t("proof.dep.release", { tag })}</Out>}
+      </p>
+      {release.state === "none" ? null : (
+        <p>
+          <code>npm run verify:deployment -- --strict</code> {check === null ? t("judge.from.check.todo") : t("judge.from.check.done", { time: when(lang, Date.parse(check.at), true) })}
+        </p>
+      )}
+      <details className="judge__others">
+        <summary>{t("judge.from.others", { count: others.length })}</summary>
+        <ul>
+          {others.map((one) => (
+            <li key={one.id}>
+              {t(`judge.from.role.${one.role}`)} {vault(one)} {t(one.kind === "release" ? "proof.dep.release" : "proof.dep.unattested", { tag: tag ?? "" })}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </>
+  );
+}
+
+/** The known limits. The third is chosen by the proof the page opens, so it says what the way in above says. */
+function Limits({ published }: { published: string }) {
+  const t = useT();
+  return (
+    <Block id="judge-limits" title={t("judge.limits.title")}>
+      <ul className="lab__notes">
+        {["judge.limits.1", "judge.limits.2", published, "judge.limits.4", "judge.limits.5", "judge.limits.6"].map((key) => (
+          <li key={key}>{t(key)}</li>
+        ))}
+      </ul>
+    </Block>
   );
 }
