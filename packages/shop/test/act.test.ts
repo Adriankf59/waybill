@@ -29,7 +29,7 @@ import { audit, type VerifyReport } from "../../reconciler/src/verify.ts";
 import { post } from "../../reconciler/src/webhook.ts";
 import { FeeTooHigh } from "../../sdk/src/chain.ts";
 import { Chain, depositAddress, held, type Invoice, parseSettlement, type RawEvent, type Settlement } from "../../sdk/src/index.ts";
-import { complaintIn, filesOf, freePort, outageAct, putOffIn } from "../../../scripts/outage.ts";
+import { complaintIn, filesOf, freePort, outageAct, putOffIn, SERVICE_LIMITS } from "../../../scripts/outage.ts";
 import { patient, persist, Testnet, within, withLink } from "../../../scripts/testnet.ts";
 import { type ActWorld, allHeld, type Check, heldLine, playOutage, PROMISES, Scorecard, scoreLines, unplayed, verdict } from "../src/act.ts";
 import { type OrderView, readOrders } from "../src/orders.ts";
@@ -670,6 +670,16 @@ test("the command's own stage, with no network: the real service and the real se
     const hash = what === "events" ? chain.settledIn : null;
     if (hash !== null) await come("a recording with the payment in it", () => recorded(hash));
   });
+  // Found on 2026-12-26 (DEMO-1): the act ran within the limits a service has unless told otherwise. Testnet had asked nearly as much for
+  // such a settlement on the 22nd, and with a little more every run would have ended there. Here it asks more, and the demo lets it.
+  for (const [name, limit] of Object.entries(SERVICE_LIMITS)) process.env[name] = limit;
+  t.after(() => Object.keys(SERVICE_LIMITS).forEach((name) => delete process.env[name]));
+  const submit = chain.submit.bind(chain);
+  chain.submit = async (source, operation) => {
+    const { maxFee } = source as { maxFee?: bigint };
+    if (maxFee !== undefined && maxFee < 600_000_000n) throw new FeeTooHigh(600_000_000n, maxFee);
+    return submit(source, operation);
+  };
   const act = outageAct(chain, say);
   const checks = await act.play();
 
@@ -678,6 +688,7 @@ test("the command's own stage, with no network: the real service and the real se
   const told = lines.join("\n");
   for (const fact of [
     /on this machine the shop's server and Waybill's service, both inside this demo's own process/,
+    /Waybill's service may pay up to 1000 XLM in network fees for one settlement, .*\n +\(unless told otherwise a service stops at 50, /,
     /its storage, paid for ahead from the faucet\. Extended CAT6N25U\w+ to 30\.0 days\n +https:\/\/stellar\.expert\/explorer\/testnet\/tx\/[0-9a-f]{64}/,
     /Waybill's service will tell http:\/\/127\.0\.0\.1:\d+\/shop-api\/webhook/,
     /the reason, from its log: connect ECONNREFUSED 127\.0\.0\.1:\d+/,
@@ -812,6 +823,12 @@ test("every command the demo tells its reader to run is one package.json has", (
   );
   assert.ok(["demo", "demo:outage", "demo:recovery:testnet", "verify", "recover"].every((name) => named.includes(name)), named.join(", "));
   assert.deepEqual(named.filter((name) => !(name in scripts)), []);
+});
+
+test("the demo leaves out every setting of a real service, and then lets its own pay more, before anything is started", () => {
+  const source = readFileSync("scripts/demo.ts", "utf8");
+  const steps = ['if (name.startsWith("WAYBILL_")) delete process.env[name];', "Object.assign(process.env, SERVICE_LIMITS);", "= outageAct(chain, say);"].map((step) => source.indexOf(step));
+  assert.ok(steps.every((at, n) => at > (steps[n - 1] ?? 0)), steps.join(", "));
 });
 
 test("the first act calls a report that was only simulated just that, where it is made and on the scoreboard", () => {

@@ -38,7 +38,7 @@ import {
   type Receipt,
 } from "../packages/sdk/src/index.ts";
 import { allHeld, type Check, heldLine, Scorecard, scoreLines, scoreWidth, verdict } from "../packages/shop/src/act.ts";
-import { outageAct } from "./outage.ts";
+import { outageAct, SERVICE_LIMITS } from "./outage.ts";
 import { contractLink, sleep, Testnet, txLink, withLink } from "./testnet.ts";
 
 const WASM_PATH = new URL("../target/wasm32v1-none/release/invoice_vault.wasm", import.meta.url);
@@ -297,6 +297,7 @@ if (major < 22 || (major === 22 && minor < 12)) {
 
 // The demo takes no settings. What is set for a real service, its key above all, is not for this one.
 for (const name of Object.keys(process.env)) if (name.startsWith("WAYBILL_")) delete process.env[name];
+Object.assign(process.env, SERVICE_LIMITS);
 
 const both = process.argv[2] !== "outage";
 say(`Waybill demo on Stellar testnet. ${both ? "Two acts, about three minutes" : "About a minute and a half"}, longer when testnet is slow.`);

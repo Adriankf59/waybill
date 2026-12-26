@@ -23,8 +23,10 @@ import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { Address, Keypair, nativeToScVal, Operation, scValToNative } from "@stellar/stellar-sdk";
 
+import { feeLimits } from "../packages/reconciler/src/costs.ts";
 import type { DeliveryStatus } from "../packages/reconciler/src/delivery.ts";
 import { errorText } from "../packages/reconciler/src/errors.ts";
+import { formatUnits } from "../packages/reconciler/src/report.ts";
 import { startService } from "../packages/reconciler/src/service.ts";
 import { verify } from "../packages/reconciler/src/verify.ts";
 import {
@@ -46,6 +48,14 @@ const FEE_BPS = 50; // 0.5%
 const PAID_DAYS = VAULT_EXTENDS_BELOW_DAYS + 1;
 /** Whose pay page the shop's orders link to. It reads any vault on testnet; the act itself does without it. */
 const SITE = "https://waybill.adrianfirmansyah.com";
+/**
+ * What the demo lets its own service pay (`scripts/demo.ts` sets it): more
+ * than a service pays unless told otherwise. The settlement of this act is a
+ * vault's first in an asset, the dearest kind. On 22 December 2026 testnet
+ * asked 47.7 XLM for one, and past 50 a service waits. The account that pays
+ * here has 10,000 XLM from the faucet and is gone after the run.
+ */
+export const SERVICE_LIMITS = { WAYBILL_MAX_SETTLE_FEE: "1000", WAYBILL_MAX_DAILY_FEES: "4000" };
 /** Lines of the servers' logs that are shown when something did not go as promised. */
 const LOG_LINES = 20;
 /** Ending the service waits for the pass it is in the middle of. That takes a moment, and while the RPC does not answer it takes longer, up to this. */
@@ -187,6 +197,9 @@ async function setStage(chain: Testnet, say: Say, remains: Remains): Promise<Act
   say(`    checkout key  ${keys.checkout.publicKey()}  the shop's: it can open invoices and nothing else`);
   say(`    reconciler    ${keys.reconciler.publicKey()}  Waybill's: it can settle and nothing else, and gets the fee`);
   say(`    buyer         ${keys.buyer.publicKey()}`);
+  const [here, usual] = [feeLimits(process.env), feeLimits({})].map(({ settlement }) => formatUnits(settlement));
+  say(`  Waybill's service may pay up to ${here} XLM in network fees for one settlement, out of that money. Most take less than 0.1`);
+  say(`    (unless told otherwise a service stops at ${usual}, and on 22 December testnet asked nearly that for a vault's first)`);
 
   const deploy = async () => {
     const { vault, receipt } = await step("deploying the shop's vault", () =>

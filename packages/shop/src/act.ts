@@ -152,7 +152,8 @@ const PATIENCE = {
   invoice: 150,
   settlement: 150,
   // The service looks for paid events right after it has settled one. Should
-  // the RPC not show the event yet, it looks again a minute later.
+  // the RPC not show the event yet, it looks again seconds later, and after
+  // that once a minute.
   firstTry: 120,
   nextTry: 90,
   answer: 20,
