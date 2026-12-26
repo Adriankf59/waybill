@@ -8,10 +8,11 @@
 // payout come from the vault, by this browser. The order, the webhook and
 // the right to the file come from the shop's server. Nothing here decides
 // that an order is paid. Between the steps and the two views the buyer can
-// take the shop's server offline for this order (`outage.tsx`).
+// take the shop's server offline for this order (`outage.tsx`), and one press
+// on the storefront does all of it for them (`outage-run.tsx`).
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 
 import { useHydrated } from "../hooks/hydrated.ts";
 import { useLanguage, useT } from "../hooks/language.tsx";
@@ -19,11 +20,15 @@ import { usePoll } from "../hooks/poll.ts";
 import { assetOf, chain, explorerContract, explorerTx } from "../lib/config.ts";
 import { money } from "../lib/format.ts";
 import { ledgerReadingOf, modelOf, opened, receive, shopRecordOf, type StepKey } from "../lib/order.ts";
+import { canRun, endedByItself, type RunFacts } from "../lib/outage-run.ts";
 import {
+  asksForRun,
+  CURRENCY_CHOICES,
   currencyFrom,
   downloadUrl,
   loadCatalog,
   loadOrder,
+  orderPath,
   placeOrder,
   sendForgedWebhook,
   switchShop,
@@ -33,8 +38,9 @@ import {
 } from "../lib/shop.ts";
 import { invoiceLabel, reason, shorten, when } from "../lib/ui.ts";
 import { artOf, CustomerView, MerchantView, OrderTimeline, OrderViews } from "./order-views.tsx";
+import { isGoing, pressingOf, RUN_PRODUCT, RunOffer, RunPanel, useOutageRun, type RunNotes } from "./outage-run.tsx";
 import { Outage } from "./outage.tsx";
-import { PayActions, PayDialogs, usePayFlow } from "./pay.tsx";
+import { LeastPart, PayActions, PayDialogs, PutOffNote, usePayFlow } from "./pay.tsx";
 import { AppHeader, CopyButton, Message, Spinner } from "./ui.tsx";
 
 const CATALOG_POLL_MS = 4000;
@@ -45,27 +51,63 @@ export function ShopPage() {
   return useHydrated() ? <Shop /> : <AppHeader current="shop" />;
 }
 
+type Run = ReturnType<typeof useOutageRun>;
+
 function Shop() {
   const params = useSearchParams();
+  const router = useRouter();
   const named = params.get("order");
   const orderId = named !== null && /^[0-9a-f]{32}$/.test(named) ? named : null;
+  // A link can ask to be shown the outage on one press. The press is the visitor's.
+  const asked = asksForRun(params.get("run"));
+  const run = useOutageRun((order) => router.push(orderPath(order.id, true)));
+  // A run works on the page of its order. Whoever leaves that page has stopped it.
+  const runsOn = run.facts.order?.id ?? null;
+  useEffect(() => {
+    if (runsOn !== null && runsOn !== orderId) run.stop();
+  }, [orderId]);
   return (
     <>
       <AppHeader current="shop" />
       {/* A new order is a new page: what was read for the one before goes with it. */}
-      {orderId === null ? <Storefront preferred={currencyFrom(params.get("currency"))} /> : <OrderPage key={orderId} id={orderId} />}
+      {orderId === null ? (
+        <Storefront preferred={currencyFrom(params.get("currency"))} run={run} asked={asked} />
+      ) : (
+        <OrderPage key={orderId} id={orderId} run={run} asked={asked} />
+      )}
     </>
   );
 }
 
 /* --------------------------------------------------------------- storefront */
 
-function Storefront({ preferred }: { preferred: Currency }) {
+/**
+ * A product's button. While its order is being opened it stays where it is
+ * and only does nothing: a button that is taken away or switched off drops the
+ * keyboard's focus, which then starts again at the top of the page.
+ */
+export function BuyButton({ label, opening, disabled, onClick }: { label: string; opening: boolean; disabled: boolean; onClick: () => void }) {
+  const t = useT();
+  return (
+    <button
+      type="button"
+      className={`btn ${opening ? "btn--wait" : "btn--blue"}`}
+      disabled={disabled && !opening}
+      aria-disabled={opening}
+      onClick={opening ? undefined : onClick}
+    >
+      {opening ? <Spinner /> : null}
+      {opening ? t("shop.opening") : label}
+    </button>
+  );
+}
+
+function Storefront({ preferred, run, asked }: { preferred: Currency; run: Run; asked: boolean }) {
   const t = useT();
   const router = useRouter();
   // Undefined until the shop was asked; null when it did not answer.
   const [catalog, setCatalog] = useState<Catalog | null | undefined>(undefined);
-  // USDC unless the link asked for XLM. Either way nothing is ordered until a button is pressed.
+  // XLM unless the link asked for USDC. Either way nothing is ordered until a button is pressed.
   const [currency, setCurrency] = useState<Currency>(preferred);
   const [buying, setBuying] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -78,7 +120,7 @@ function Storefront({ preferred }: { preferred: Currency }) {
     setBuying(product);
     try {
       const order = await placeOrder(product, currency);
-      router.push(`/shop/?order=${order.id}`);
+      router.push(orderPath(order.id));
     } catch (failure) {
       setError(reason(failure));
       setBuying(null);
@@ -89,16 +131,21 @@ function Storefront({ preferred }: { preferred: Currency }) {
   if (catalog === undefined) body = <Message title={t("shop.loading")} />;
   else if (catalog === null) body = <Message kind="warn" title={t("shop.offline")} detail={t("shop.offlineFine")} />;
   else {
-    const currencies = (Object.keys(catalog.assets) as Currency[]).filter((code) => catalog.assets[code] !== undefined);
+    const currencies = CURRENCY_CHOICES.filter((code) => catalog.assets[code] !== undefined);
+    const inRun = catalog.products.find((product) => product.id === RUN_PRODUCT);
+    const busy = buying !== null || isGoing(run);
     body = (
       <>
+        {inRun !== undefined && currencies.includes("XLM") ? (
+          <RunOffer run={run} amount={money(BigInt(inRun.prices.XLM))} open={asked} disabled={busy} onStart={() => run.start()} onStop={run.stop} />
+        ) : null}
         <div className="shop__bar">
           <h2>{t("shop.forSale")}</h2>
           <div className="shop__payin">
             <span id="shop-payin">{t("shop.payIn")}</span>
             <div className="seg" role="group" aria-labelledby="shop-payin">
               {currencies.map((code) => (
-                <button key={code} type="button" aria-pressed={currency === code} disabled={buying !== null} onClick={() => setCurrency(code)}>
+                <button key={code} type="button" aria-pressed={currency === code} disabled={busy} onClick={() => setCurrency(code)}>
                   {code}
                 </button>
               ))}
@@ -116,16 +163,12 @@ function Storefront({ preferred }: { preferred: Currency }) {
               <p>
                 {t(`shop.product.${product.id}.about`)} {t("shop.file")}.
               </p>
-              {buying === product.id ? (
-                <span className="btn btn--wait">
-                  <Spinner />
-                  {t("shop.opening")}
-                </span>
-              ) : (
-                <button type="button" className="btn btn--blue" disabled={buying !== null} onClick={() => void buy(product.id)}>
-                  {t("shop.buy", { amount: money(BigInt(product.prices[currency])), asset: currency })}
-                </button>
-              )}
+              <BuyButton
+                label={t("shop.buy", { amount: money(BigInt(product.prices[currency])), asset: currency })}
+                opening={buying === product.id}
+                disabled={busy}
+                onClick={() => void buy(product.id)}
+              />
             </li>
           ))}
         </ul>
@@ -154,11 +197,19 @@ function Storefront({ preferred }: { preferred: Currency }) {
 
 /* -------------------------------------------------------------------- order */
 
-function OrderPage({ id }: { id: string }) {
+function OrderPage({ id, run, asked }: { id: string; run: Run; asked: boolean }) {
   const t = useT();
+  /** What the shop last told a run of this order, when there is one. */
+  const told = run.facts.order?.id === id ? run.facts.order : null;
+  const running = told !== null && isGoing(run);
   // What the shop said of this order. An answer that comes late, for another one or to an earlier question, is dropped by `receive`.
-  const [{ order, offline }, dispatch] = useReducer(receive, id, opened);
+  const [{ order, offline }, dispatch] = useReducer(receive, { ...opened(id), order: told ?? undefined });
   const questions = useRef(0);
+  // A run asks the shop in this page's place, one question after the other. What it is told is an answer like any other,
+  // and is on the page before it is painted: a step's mark and the second beside it come together.
+  useLayoutEffect(() => {
+    if (told !== null) dispatch({ id, asked: (questions.current += 1), order: told });
+  }, [id, told]);
 
   // A shipped order does not change any more, and one the shop does not know will not appear.
   const settled = order === null || (order !== undefined && order.fulfilledAt !== null);
@@ -172,7 +223,7 @@ function OrderPage({ id }: { id: string }) {
       }
     },
     ORDER_POLL_MS,
-    !settled,
+    !settled && !running,
   );
   /** Takes the shop's server offline for this order, or brings it back. The shop answers with the order; rejects with its reason. */
   const onSwitch = async (down: boolean) => {
@@ -197,7 +248,7 @@ function OrderPage({ id }: { id: string }) {
       </main>
     );
   }
-  return <OrderBoard order={order} offline={offline} onSwitch={onSwitch} />;
+  return <OrderBoard order={order} offline={offline || (running && run.facts.silent)} onSwitch={onSwitch} run={run} asked={asked} />;
 }
 
 const BackLink = () => {
@@ -218,7 +269,79 @@ const TxLink = ({ hash }: { hash: string }) => (
   </a>
 );
 
-function OrderBoard({ order, offline, onSwitch }: { order: OrderView; offline: boolean; onSwitch: (down: boolean) => Promise<void> }) {
+/** What stands under a run's steps: the transactions, with their links, and what the shop answered. */
+function runNotes(
+  t: ReturnType<typeof useT>,
+  { order, purse, refused, paymentTx, settleTx, file, seconds }: { order: OrderView; purse: RunFacts["purse"]; refused: number; paymentTx: string | null; settleTx: string | null; file: string | null; seconds: number | null },
+): RunNotes {
+  return {
+    order: (
+      <>
+        {t("pay.invoice")} {invoiceLabel(BigInt(order.invoice))} <TxLink hash={order.openTx} />
+      </>
+    ),
+    fund: purse === null ? null : t(purse === "filled" ? "run.filled" : "run.held"),
+    pay: paymentTx === null ? null : <TxLink hash={paymentTx} />,
+    unheard:
+      settleTx === null && refused === 0 ? null : (
+        <>
+          {settleTx === null ? null : (
+            <span>
+              {t("run.paidOut")} <TxLink hash={settleTx} />
+            </span>
+          )}
+          {refused === 0 ? null : <span>{t("run.refused", { times: refused })}</span>}
+        </>
+      ),
+    back: endedByItself(order) ? t("run.byItself", { times: refused }) : null,
+    release:
+      file === null ? null : (
+        <>
+          {seconds === null ? null : <span>{t("shop.step.shippedSub", { seconds })}</span>}
+          <a href={file} download>
+            {t("shop.download")}
+          </a>
+        </>
+      ),
+  };
+}
+
+/** In place of the pay buttons while a run pays the invoice, so that it is not paid twice. */
+function RunPays({ tx }: { tx: string | null }) {
+  const t = useT();
+  return tx === null ? (
+    <span className="btn btn--wait">
+      <Spinner />
+      {t("run.pays")}
+    </span>
+  ) : (
+    <>
+      <Message title={t("pay.sent")} />
+      <p className="invoice__fine">
+        {t("pay.sentFine")}{" "}
+        <a className="link" href={explorerTx(tx)} target="_blank" rel="noopener">
+          {t("pay.viewTx")}
+        </a>
+      </p>
+    </>
+  );
+}
+
+function OrderBoard({
+  order,
+  offline,
+  onSwitch,
+  run,
+  asked,
+}: {
+  order: OrderView;
+  offline: boolean;
+  onSwitch: (down: boolean) => Promise<void>;
+  /** The page's run, which can be about another order or not have been started. */
+  run: Run;
+  /** The link asks for the run's steps on this page. */
+  asked: boolean;
+}) {
   const t = useT();
   const { lang } = useLanguage();
   const invoiceId = BigInt(order.invoice);
@@ -227,13 +350,19 @@ function OrderBoard({ order, offline, onSwitch }: { order: OrderView; offline: b
   const amount = BigInt(order.amount);
   const productName = t(`shop.product.${order.product}`);
 
+  const mine = run.facts.order?.id === order.id;
+  const running = mine && isGoing(run);
+  /** The payment a run made or found. What the visitor pays by hand is the flow's to know. */
+  const byRun = mine ? run.facts.payment : null;
+
   // How long the order took, on this browser's own clock: the shop's server
   // and the ledger each keep their own, and they need not agree to the second.
   const [sentAt, setSentAt] = useState<number | null>(null);
   const [shippedAt, setShippedAt] = useState<number | null>(null);
+  const justSent = flow.phase === "sent" || byRun?.fresh === true;
   useEffect(() => {
-    if (flow.phase === "sent") setSentAt((at) => at ?? Date.now());
-  }, [flow.phase]);
+    if (justSent) setSentAt((at) => at ?? Date.now());
+  }, [justSent]);
   const shipped = order.fulfilledAt !== null;
   useEffect(() => {
     if (shipped) setShippedAt((at) => at ?? Date.now());
@@ -244,7 +373,7 @@ function OrderBoard({ order, offline, onSwitch }: { order: OrderView; offline: b
   const event = useMemo(() => {
     if (order.delivery === null) return null;
     try {
-      return JSON.parse(order.delivery.body) as { net?: string; fee?: string; payout?: string };
+      return JSON.parse(order.delivery.body) as { net?: string; fee?: string; payout?: string; tx?: string };
     } catch {
       return null;
     }
@@ -261,12 +390,12 @@ function OrderBoard({ order, offline, onSwitch }: { order: OrderView; offline: b
   }, [order.delivery]);
 
   const record = flow.record ?? null;
-  const paymentTx = flow.tx?.hash ?? null;
+  const paymentTx = flow.tx?.hash ?? byRun?.tx ?? null;
   // Both views below are this one model: the shop's answer and the ledger's, of the same invoice.
   const network = chain.networkPassphrase;
   // Until the vault has answered once, the ledger's side is on its way, which is not the same as out of reach.
   const pending = !flow.data.loaded && !flow.data.offline;
-  const model = modelOf(shopRecordOf(order, network), ledgerReadingOf(order, network, flow.invoice, flow.record), null, paymentTx !== null, pending);
+  const model = modelOf(shopRecordOf(order, network), ledgerReadingOf(order, network, flow.invoice, flow.record), null, paymentTx !== null || byRun !== null, pending);
   const paid = model.ledger?.status === "paid";
   const arrived = model.timeline[1]?.mark === "done";
   const settled = model.timeline[2]?.mark === "done";
@@ -297,6 +426,14 @@ function OrderBoard({ order, offline, onSwitch }: { order: OrderView; offline: b
     setForging(false);
   };
 
+  // Where a run stands, or would go on from: by the order alone, so also after a reload and for whoever was sent the link.
+  const covered = arrived && model.stage !== "partial";
+  const facts: RunFacts = { order, silent: false, purse: mine ? run.facts.purse : null, payment: byRun ?? (covered ? { tx: paymentTx, fresh: false } : null) };
+  const showRun = asked && canRun(order) && model.stage !== "expired" && model.stage !== "cancelled" && model.stage !== "review";
+  const settleTx = record?.settleTx ?? (event?.tx !== undefined && /^[0-9a-f]{64}$/.test(event.tx) ? event.tx : null);
+  const file = downloadUrl(order);
+  const outage = <Outage order={order} model={model} onSwitch={onSwitch} run={running ? { pressing: pressingOf(run) } : undefined} />;
+
   const ledgerTag = t("shop.who.ledger");
   const shopTag = t("order.src.shop");
   return (
@@ -309,6 +446,20 @@ function OrderBoard({ order, offline, onSwitch }: { order: OrderView; offline: b
         </p>
       </header>
       {offline ? <Message kind="warn" title={t("shop.offline")} /> : null}
+      <PutOffNote flow={flow} sent={byRun !== null} />
+      {showRun ? (
+        <RunPanel
+          run={mine ? run : null}
+          facts={facts}
+          notes={runNotes(t, { order, purse: facts.purse, refused: model.shop.refused, paymentTx, settleTx, file, seconds })}
+          // A payment the visitor is approving by hand is not on the ledger yet: the run would make another one.
+          disabled={flow.phase === "confirm" || flow.phase === "sending"}
+          onStop={run.stop}
+          onGoOn={() => run.start({ ...facts, purse: null })}
+        >
+          {outage}
+        </RunPanel>
+      ) : null}
 
       <OrderTimeline
         model={model}
@@ -355,7 +506,7 @@ function OrderBoard({ order, offline, onSwitch }: { order: OrderView; offline: b
         }}
       />
 
-      <Outage order={order} model={model} onSwitch={onSwitch} />
+      {showRun ? null : outage}
 
       <OrderViews
         customer={
@@ -364,7 +515,7 @@ function OrderBoard({ order, offline, onSwitch }: { order: OrderView; offline: b
             product={order.product}
             asset={code}
             who={t("shop.who.customer")}
-            file={downloadUrl(order)}
+            file={file}
             pay={
               <div className="view__pay">
                 <p className="invoice__label">{paid ? t("pay.sentTo") : t("pay.sendTo")}</p>
@@ -375,12 +526,15 @@ function OrderBoard({ order, offline, onSwitch }: { order: OrderView; offline: b
                 <p className="invoice__note">
                   {t("shop.memo")}: {t("shop.memoNone")}. {t("pay.note", { id: order.invoice })}
                 </p>
+                {running || byRun !== null ? null : <LeastPart flow={flow} />}
                 <div className="invoice__actions">
                   {flow.invoice === null ? (
                     <span className="btn btn--wait">
                       <Spinner />
                       {flow.data.offline ? t("pay.offline") : t("pay.loading")}
                     </span>
+                  ) : (running || byRun !== null) && !paid ? (
+                    <RunPays tx={paymentTx} />
                   ) : (
                     <PayActions flow={flow} receipt={false} />
                   )}

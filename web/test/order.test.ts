@@ -33,9 +33,10 @@ import {
   type ShopRecord,
   type Stage,
 } from "../lib/order.ts";
-import { loadTrace, scenarioOf, viewOf, type ScenarioId, type Trace } from "../lib/recovery.ts";
-import { currencyFrom, loadCatalog, loadOrder, placeOrder, switchShop } from "../lib/shop.ts";
+import { loadTrace, viewOf, type ScenarioId, type Trace } from "../lib/recovery.ts";
+import { CURRENCY_CHOICES, currencyFrom, loadCatalog, loadOrder, placeOrder, switchShop } from "../lib/shop.ts";
 import { STRINGS } from "../lib/strings.ts";
+import { reason } from "../lib/ui.ts";
 
 // The views are React components. This file has no JSX of its own, and the
 // components' JSX is compiled to `React.createElement` here, which looks for
@@ -48,6 +49,7 @@ const { CustomerView, MerchantView, OrderTimeline, OrderViews } = (await import(
   View
 >;
 const { OutageCard } = (await import(String("../components/outage.tsx"))) as Record<"OutageCard", View>;
+const { BuyButton } = (await import(String("../components/shop.tsx"))) as Record<"BuyButton", View>;
 
 const en = (key: string) => STRINGS.en[key] as string;
 /** The markup with what React escapes put back, so a line of copy can be looked for as it is written. */
@@ -280,15 +282,20 @@ test("S01 changing the order drops what was read for the one before, and an answ
   // The page itself: every order is a page of its own, every answer carries its order's id, and
   // the pay flow that reads the ledger lives inside that page, so it goes when the order does.
   const page = readFileSync("web/components/shop.tsx", "utf8");
-  assert.match(page, /<OrderPage key=\{orderId\} id=\{orderId\} \/>/);
-  assert.match(page, /useReducer\(receive, id, opened\)/);
+  assert.match(page, /<OrderPage key=\{orderId\} id=\{orderId\} run=\{run\} asked=\{asked\} \/>/);
+  // What a run on this page was told is taken only when it is of this very order, and goes the same way as every other answer.
+  assert.match(page, /const told = run\.facts\.order\?\.id === id \? run\.facts\.order : null;/);
+  assert.match(page, /useReducer\(receive, \{ \.\.\.opened\(id\), order: told \?\? undefined \}\)/);
+  assert.match(page, /useLayoutEffect\(\(\) => \{\s+if \(told !== null\) dispatch\(\{ id, asked: \(questions\.current \+= 1\), order: told \}\);\s+\}, \[id, told\]\);/);
+  // One of them asks at a time, so that no answer is overtaken by an older one: the page is quiet while a run is going.
+  assert.match(page, /!settled && !running,/);
   assert.match(page, /dispatch\(\{ id, asked, order: await loadOrder\(id\) \}\)/);
   assert.match(page, /dispatch\(\{ id, asked, failed: true \}\)/);
   // The outage switch answers with the order too, and goes the same way. Each question takes its number before it is asked.
   assert.match(page, /const asked = \(questions\.current \+= 1\);\s+dispatch\(\{ id, asked, order: await switchShop\(id, down\) \}\)/);
   assert.match(page, /const asked = \(questions\.current \+= 1\);\s+try \{\s+dispatch\(\{ id, asked, order: await loadOrder/);
-  assert.equal(page.match(/dispatch\(/g)?.length, 3);
-  assert.equal(page.match(/questions\.current/g)?.length, 2);
+  assert.equal(page.match(/dispatch\(/g)?.length, 4);
+  assert.equal(page.match(/questions\.current/g)?.length, 3);
   assert.equal(page.match(/usePayFlow\(/g)?.length, 1);
   assert.ok(page.indexOf("usePayFlow(") > page.indexOf("function OrderBoard("));
   // Both views, the steps above them and the outage between are handed the one model made there.
@@ -478,7 +485,10 @@ test("S02 a replay draws the download switched off; only a live, released order 
   // The lab passes `replay` and no file; the order page passes a file and no `replay`.
   assert.match(readFileSync("web/components/recovery.tsx", "utf8"), /<CustomerView model=\{model\} [^>]*\breplay \/>/);
   assert.doesNotMatch(readFileSync("web/components/recovery.tsx", "utf8"), /file=\{|downloadUrl/);
-  assert.match(readFileSync("web/components/shop.tsx", "utf8"), /file=\{downloadUrl\(order\)\}/);
+  // The address is the shop's, null until it has released the file; the steps of a run link to the same one.
+  assert.match(readFileSync("web/components/shop.tsx", "utf8"), /const file = downloadUrl\(order\);/);
+  assert.match(readFileSync("web/components/shop.tsx", "utf8"), /file=\{file\}/);
+  assert.equal(readFileSync("web/components/shop.tsx", "utf8").match(/downloadUrl\(/g)?.length, 1);
   assert.doesNotMatch(readFileSync("web/components/shop.tsx", "utf8"), /\breplay\b/);
 });
 
@@ -597,6 +607,22 @@ test("S04 every try on the card is one the shop's server answered, with the seco
   const { outage: gone, ...old } = answer(shippedOrder());
   void gone;
   assert.deepEqual(triesOf(old as OrderView), [{ answer: 204, after: null }]);
+});
+
+test("S04 while a run holds the switch the card says the same and offers nothing to press, and shows what the run presses", () => {
+  for (const stage of ["offer", "off", "paying", "unheard", "back"] as const) {
+    const idle = cardOf({ stage, hands: false });
+    assert.ok(idle.includes(`<h2 id="order-outage">${en(`shop.outage.${stage}`)}</h2>`) && !idle.includes("<button"), stage);
+  }
+  assert.ok(cardOf({ stage: "offer", hands: false, busy: "taking" }).includes(en("shop.outage.taking")));
+  assert.ok(cardOf({ stage: "unheard", hands: false, busy: "bringing" }).includes(en("shop.outage.bringing")));
+  // "Now pay" is for a visitor who holds the switch. A run pays by itself, and the card says so.
+  assert.ok(cardOf({ stage: "off" }).includes(en("shop.outage.off.fine")) && !cardOf({ stage: "off" }).includes(en("run.off.fine")));
+  assert.ok(cardOf({ stage: "off", hands: false }).includes(en("run.off.fine")) && !cardOf({ stage: "off", hands: false }).includes("Now pay"));
+  // Once the order shipped there is nothing to hold: the card is as anyone finds it.
+  assert.equal(cardOf({ stage: "recovered" }).includes(en("shop.outage.lab")), true);
+  // The run is there only while it is going, so a run that ended has given the switch back.
+  assert.match(readFileSync("web/components/shop.tsx", "utf8"), /run=\{running \? \{ pressing: pressingOf\(run\) \} : undefined\}/);
 });
 
 test("S04 the card says what stage it is at, offers the one press that makes sense there, and counts down outside what is read out", () => {
@@ -754,10 +780,13 @@ test("S03 every line of the two views is written in English and in Indonesian, a
 });
 
 test("S03 a link may choose the currency and nothing more, and opening or refreshing an order's page places no order", async (t) => {
-  // USDC unless the link names XLM, exactly. Nothing else in a link is a currency.
-  assert.equal(currencyFrom(null), "USDC");
-  for (const other of ["", "USDC", "xlm", "Xlm", " XLM", "XLM ", "BTC", "XLM,USDC", "1"]) assert.equal(currencyFrom(other), "USDC", JSON.stringify(other));
-  assert.equal(currencyFrom("XLM"), "XLM");
+  // XLM, which the test wallet can pay with at once, unless the link names USDC, exactly. Nothing else in a link is a currency.
+  assert.equal(currencyFrom(null), "XLM");
+  for (const other of ["", "XLM", "usdc", "Usdc", " USDC", "USDC ", "BTC", "XLM,USDC", "1"]) assert.equal(currencyFrom(other), "XLM", JSON.stringify(other));
+  assert.equal(currencyFrom("USDC"), "USDC");
+  // The storefront offers them in that order, whatever the shop's answer has first.
+  assert.deepEqual(CURRENCY_CHOICES, ["XLM", "USDC"]);
+  assert.match(readFileSync("web/components/shop.tsx", "utf8"), /const currencies = CURRENCY_CHOICES\.filter\(\(code\) => catalog\.assets\[code\] !== undefined\);/);
 
   // What the page asks of the shop's server, by kind of request.
   const asked: { url: string; method: string }[] = [];
@@ -783,6 +812,7 @@ test("S03 a link may choose the currency and nothing more, and opening or refres
   assert.deepEqual(asked, [{ url: "/shop-api/orders", method: "POST" }]);
 
   // And the page makes that call in one place: the handler of a buy button. No effect, no poll and no link does.
+  // A run makes it too, and starts in the handler of its own button (`outage-run.test.ts`).
   const page = readFileSync("web/components/shop.tsx", "utf8");
   assert.equal(page.match(/placeOrder\(/g)?.length, 1);
   assert.match(page, /const buy = async \(product: string\) => \{[^}]*await placeOrder\(product, currency\)/);
@@ -791,9 +821,57 @@ test("S03 a link may choose the currency and nothing more, and opening or refres
   const orderPage = page.slice(page.indexOf("function OrderPage("));
   assert.doesNotMatch(orderPage, /placeOrder|router\.push|method:/);
   // The link's currency reaches the storefront as a starting choice, and only there.
-  assert.match(page, /<Storefront preferred=\{currencyFrom\(params\.get\("currency"\)\)\} \/>/);
+  assert.match(page, /<Storefront preferred=\{currencyFrom\(params\.get\("currency"\)\)\} run=\{run\} asked=\{asked\} \/>/);
   assert.match(page, /useState<Currency>\(preferred\)/);
   assert.equal(page.match(/currencyFrom\(/g)?.length, 1);
   // Nothing in the page signs or sends by itself: a payment starts at the pay flow's own buttons, as before.
   assert.doesNotMatch(page, /signTransaction|sendTransaction|\.submit\(/);
+});
+
+// Found on 2026-12-24 by the last review. Only the shop knows its limits, so it answers a refusal in both languages. The page took the
+// English one for everybody: on an Indonesian page a run that was one too many ended in an English sentence.
+test("F-3 the shop's reason for a refusal is shown in the page's language, for an order, for the outage switch and for an order that is read", async (t) => {
+  const plain = globalThis.fetch;
+  const page = globalThis as { document?: unknown };
+  t.after(() => {
+    globalThis.fetch = plain;
+    delete page.document;
+  });
+  const said = {
+    error: "The shop was taken offline 8 times in the last hour from your internet connection, as often as one may. Try again in 7 minutes",
+    inIndonesian: "Toko sudah dibuat offline 8 kali dalam satu jam terakhir dari koneksi internet Anda, sebanyak yang diizinkan. Coba lagi dalam 7 menit",
+  };
+  let body: unknown = said;
+  globalThis.fetch = async () => Response.json(body, { status: 429 });
+  const id = order().id;
+  /** What the page puts under "could not", whichever button it was. */
+  const shown = () =>
+    Promise.all([placeOrder("icons", "XLM"), switchShop(id, true), loadOrder(id)].map((asked) => asked.then(() => "no refusal", reason)));
+
+  for (const [lang, words] of [["en", said.error], ["id", said.inIndonesian]] as const) {
+    page.document = { documentElement: { lang } };
+    assert.deepEqual(await shown(), [words, words, words], lang);
+  }
+  // A shop that has the reason in English alone is quoted as it is, and one that gives none by its status. Neither says "undefined".
+  body = { error: said.error };
+  assert.deepEqual(await shown(), [said.error, said.error, said.error]);
+  body = {};
+  assert.deepEqual(await shown(), ["HTTP 429", "HTTP 429", "HTTP 429"]);
+  // The language is the one the page's own switch sets.
+  assert.match(readFileSync("web/hooks/language.tsx", "utf8"), /document\.documentElement\.lang = lang;/);
+});
+
+// Found on 2026-12-24 by a review with the keyboard. The button that was pressed made way for a line of text while the shop opened the
+// invoice. The focus went with it: after a refusal, whoever uses the keyboard began again at the top of the page.
+test("W9 the buy button that was pressed stays the same button, does nothing meanwhile, and so keeps the keyboard's focus", () => {
+  const button = (opening: boolean, disabled: boolean) => draw(BuyButton, { label: "Buy for 5.00 XLM", opening, disabled, onClick() {} });
+  assert.equal(button(false, false), '<button type="button" class="btn btn--blue" aria-disabled="false">Buy for 5.00 XLM</button>');
+  // One order at a time: the others are switched off. The focus is on none of them.
+  assert.equal(button(false, true), '<button type="button" class="btn btn--blue" disabled="" aria-disabled="false">Buy for 5.00 XLM</button>');
+  assert.equal(button(true, true), `<button type="button" class="btn btn--wait" aria-disabled="true"><i class="spinner"></i>${en("shop.opening")}</button>`);
+  // One place draws it, before, meanwhile and after, and a press that comes meanwhile orders nothing.
+  const page = readFileSync("web/components/shop.tsx", "utf8");
+  assert.match(page, /onClick=\{opening \? undefined : onClick\}/);
+  assert.match(page, /<BuyButton\s+label=\{t\("shop\.buy"[^\n]*\}\s+opening=\{buying === product\.id\}\s+disabled=\{busy\}\s+onClick=\{\(\) => void buy\(product\.id\)\}\s+\/>/);
+  assert.equal(page.match(/<BuyButton/g)?.length, 1);
 });

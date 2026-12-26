@@ -46,16 +46,32 @@ function useNextTry(vault: string, waiting: boolean): number | null {
   return waiting && due !== null ? Math.max(0, Math.ceil((due - performance.now()) / 1000)) : null;
 }
 
+type Pressing = "taking" | "bringing" | null;
+
 /**
  * The card on an order's page. Draws nothing for an order that has no outage
  * to show or to offer. `onSwitch` asks the shop, and rejects with its reason.
+ *
+ * `run` is there while a run (`outage-run.tsx`) is going on this order: it
+ * holds the switch then, so the card shows what it presses and has no button
+ * of its own.
  */
-export function Outage({ order, model, onSwitch }: { order: OrderView; model: OrderModel; onSwitch: (down: boolean) => Promise<void> }) {
+export function Outage({
+  order,
+  model,
+  onSwitch,
+  run,
+}: {
+  order: OrderView;
+  model: OrderModel;
+  onSwitch: (down: boolean) => Promise<void>;
+  run?: { pressing: Pressing };
+}) {
   const stage = outageStage(model, order.outage);
   // The sender's word on a vault is about the event it is stuck on. That is this order's once the shop has turned one of its away.
   const next = useNextTry(order.vault, (stage === "unheard" || stage === "back") && model.shop.refused > 0);
   /** Which way the switch was pressed, until it is through. The order can have moved on by then, so the stage does not say. */
-  const [busy, setBusy] = useState<"taking" | "bringing" | null>(null);
+  const [busy, setBusy] = useState<Pressing>(null);
   const [error, setError] = useState("");
 
   const press = async (down: boolean) => {
@@ -72,7 +88,18 @@ export function Outage({ order, model, onSwitch }: { order: OrderView; model: Or
   };
 
   if (stage === null) return null;
-  return <OutageCard stage={stage} tries={triesOf(order)} most={order.outage.most} next={next} busy={busy} error={error} onPress={(down) => void press(down)} />;
+  return (
+    <OutageCard
+      stage={stage}
+      tries={triesOf(order)}
+      most={order.outage.most}
+      next={next}
+      busy={run === undefined ? busy : run.pressing}
+      hands={run === undefined}
+      error={error}
+      onPress={(down) => void press(down)}
+    />
+  );
 }
 
 export function OutageCard({
@@ -81,6 +108,7 @@ export function OutageCard({
   most,
   next,
   busy,
+  hands = true,
   error,
   onPress,
 }: {
@@ -90,7 +118,9 @@ export function OutageCard({
   most: number;
   /** Seconds to the sender's next try, where it is known. */
   next: number | null;
-  busy: "taking" | "bringing" | null;
+  busy: Pressing;
+  /** Whether the switch is the visitor's. It is not while a run is going. */
+  hands?: boolean;
   error: string;
   onPress: (down: boolean) => void;
 }) {
@@ -100,7 +130,7 @@ export function OutageCard({
     <section className="card panel outage" data-stage={stage} aria-labelledby="order-outage">
       <div className="outage__say" aria-live="polite">
         <h2 id="order-outage">{t(`shop.outage.${stage}`)}</h2>
-        <p>{t(`shop.outage.${stage}.fine`, { tries: tries.length })}</p>
+        <p>{t(stage === "off" && !hands ? "run.off.fine" : `shop.outage.${stage}.fine`, { tries: tries.length })}</p>
         {offline ? <p>{t("shop.outage.most", { most })}</p> : null}
       </div>
       <div className="outage__do">
@@ -109,7 +139,7 @@ export function OutageCard({
             <Spinner />
             {t(busy === "taking" ? "shop.outage.taking" : "shop.outage.bringing")}
           </span>
-        ) : stage === "offer" ? (
+        ) : !hands ? null : stage === "offer" ? (
           <button type="button" className="btn btn--ghost" onClick={() => onPress(true)}>
             {t("shop.outage.take")}
           </button>
