@@ -11,16 +11,20 @@
  * that is not a public https address, checks again what the name resolves to
  * at the moment of connecting, and never follows a redirect.
  */
-import { createHmac } from "node:crypto";
-import { lookup as dnsLookup } from "node:dns";
+import { type LookupAddress, Resolver } from "node:dns";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 
-import type { Invoice, RawEvent } from "../../sdk/src/index.ts";
+// The event and its signature are the SDK's: a shop checks a webhook, and
+// reads the same event from the ledger, with the code that makes it here.
+export { paidEvent, type PaidEvent } from "../../sdk/src/index.ts";
+export { signWebhook as signatureHeader } from "../../sdk/src/server.ts";
 
 const MAX_URL_LENGTH = 300;
 const TIMEOUT_MS = 5000;
+/** How long a name server gets for the first try of a question, and how many tries there are. */
+const NAME_LIMITS = { timeout: 1500, tries: 2 };
 
 /** IPv4 addresses that are not on the public internet: this machine, private networks, link-local, and the like. */
 const NOT_PUBLIC_IPV4 = new BlockList();
@@ -99,64 +103,24 @@ export function webhookUrlProblem(text: string, allowLocal: boolean): string | n
   return null;
 }
 
-/** The `Waybill-Signature` header for `body` sent at `timestamp` (unix seconds). */
-export function signatureHeader(secret: string, timestamp: number, body: string): string {
-  const mac = createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
-  return `t=${timestamp},v1=${mac}`;
-}
-
-/** What a shop's server is sent when an invoice is paid. Amounts are text, in the asset's smallest unit. */
-export interface PaidEvent {
-  /** The same for every delivery of this event. Use it to ignore repeats. */
-  id: string;
-  type: "invoice.paid";
-  vault: string;
-  /** Invoice number, as text. */
-  invoice: string;
-  /** Token contract the invoice was paid in. */
-  asset: string;
-  /**
-   * What the invoice asked for. Not what was received: a payer who sent too
-   * much paid `net` + `fee`, which is then more than this.
-   */
-  amount: string;
-  /** What was released: `net` to the payout address and `fee` to the fee account. */
-  net: string;
-  fee: string;
-  payout: string;
-  ledger: number;
-  /** The transaction that marked the invoice paid and released the funds. */
-  tx: string;
-  paidAt: string;
-}
-
 /**
- * The event to send for a vault's `invoice_paid` event, or null when `raw`
- * is not one, lacks its amounts, or `invoice` is not paid according to the
- * vault. The last check is what makes an event from a recording safe to
- * send: the vault itself has to agree that the invoice is paid.
+ * Every address of a name, asked of the name server itself, and none when it
+ * says there is none or does not say. `dns.lookup` would do the asking on
+ * threads that the whole process shares, two names at a time, and go on for
+ * as long as the system likes. The RPC's name waits in the same line there,
+ * so a few names whose server does not answer kept the service from the RPC.
+ * What stands only in this machine's hosts file is not found, and no shop's
+ * server does.
  */
-export function paidEvent(vaultId: string, raw: RawEvent, invoice: Invoice): PaidEvent | null {
-  const [name, invoiceId] = raw.topics;
-  if (name !== "invoice_paid" || typeof invoiceId !== "bigint") return null;
-  if (invoice.status !== "Paid") return null;
-  if (typeof raw.data !== "object" || raw.data === null) return null;
-  const data = raw.data as Record<string, unknown>;
-  if (typeof data.net !== "bigint" || typeof data.fee !== "bigint" || typeof data.payout !== "string") return null;
-  return {
-    id: raw.id,
-    type: "invoice.paid",
-    vault: vaultId,
-    invoice: invoiceId.toString(),
-    asset: invoice.asset,
-    amount: invoice.amount.toString(),
-    net: data.net.toString(),
-    fee: data.fee.toString(),
-    payout: data.payout,
-    ledger: raw.ledger,
-    tx: raw.txHash,
-    paidAt: raw.ledgerClosedAt,
-  };
+async function addressesOf(hostname: string): Promise<LookupAddress[]> {
+  const resolver = new Resolver(NAME_LIMITS);
+  const ask = (family: 4 | 6) =>
+    new Promise<LookupAddress[]>((resolve) => {
+      const done = (error: Error | null, found: string[]) => resolve(error === null ? found.map((address) => ({ address, family })) : []);
+      if (family === 4) resolver.resolve4(hostname, done);
+      else resolver.resolve6(hostname, done);
+    });
+  return (await Promise.all([ask(4), ask(6)])).flat();
 }
 
 /**
@@ -165,8 +129,7 @@ export function paidEvent(vaultId: string, raw: RawEvent, invoice: Invoice): Pai
  * name cannot pass the check and connect somewhere else a moment later.
  */
 const publicOnly: LookupFunction = (hostname, options, callback) => {
-  dnsLookup(hostname, { all: true }, (error, found) => {
-    if (error !== null) return callback(error, "", 4);
+  void addressesOf(hostname).then((found) => {
     const first = found[0];
     if (first === undefined || !found.every((entry) => isPublicAddress(entry.address))) {
       return callback(new Error(`${hostname} is not reachable from the internet`), "", 4);
@@ -206,6 +169,10 @@ export function post(url: string, headers: Record<string, string>, body: string,
       },
     );
     request.on("error", (error) => reject(error.name === "AbortError" ? new Error("No answer in time") : error));
+    // Node ends a request that is answered with another protocol (a status of
+    // 101) with neither an answer nor an error, and then the time limit above
+    // has nothing left to end. After an answer or an error this does nothing.
+    request.on("close", () => reject(new Error("The connection ended without an answer")));
     request.end(body);
   });
 }

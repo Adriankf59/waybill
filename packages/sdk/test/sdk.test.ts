@@ -365,29 +365,85 @@ const tooExpensive = () => Object.assign(new Error("request exceeded processing 
 
 const written = (recording: Recording) => parseRecording(JSON.parse(JSON.stringify(recording)));
 
+/** A transfer into the vault from a token of a stranger's making, with so many bytes of whatever they like in it. */
+function stuffed(ledger: number, bytes: number, index = 0): RecordedEvent {
+  const entry = (key: string, val: xdr.ScVal) => new xdr.ScMapEntry({ key: nativeToScVal(key, { type: "symbol" }), val });
+  const value = xdr.ScVal.scvMap([entry("amount", nativeToScVal(1n, { type: "i128" })), entry("junk", xdr.ScVal.scvBytes(Buffer.alloc(bytes, 7)))]);
+  return { ...recordedTransfer(ledger, 1n, 1n, index), value: value.toXDR("base64") };
+}
+
 // Found on 2026-12-22 (REKAM-01): a recording kept a foreign event that was
 // larger than its own reader takes, and from then on it was refused whole.
-test("a recording can be read back, however large a foreign event in it was", () => {
-  const large = (bytes: number): RecordedEvent => {
-    const entry = (key: string, val: xdr.ScVal) => new xdr.ScMapEntry({ key: nativeToScVal(key, { type: "symbol" }), val });
-    const value = xdr.ScVal.scvMap([entry("amount", nativeToScVal(1n, { type: "i128" })), entry("junk", xdr.ScVal.scvBytes(Buffer.alloc(bytes)))]);
-    return { ...recordedTransfer(150), value: value.toXDR("base64") };
-  };
+// Found on 2026-12-24 (INF-03): the reader took events of 16,000 bytes, which
+// this test held it to, and 2,000 of them. A stranger could make the service
+// keep and serve 41 MB for any vault. Now one larger than any payment's is not
+// kept, only named.
+test("a recording can be read back, however large a foreign event in it was, and names the ones it does not hold", () => {
   const held = addToRecording(emptyRecording(VAULT, Networks.TESTNET), { range: [90, 140], own: [], transfers: [rawOf(recordedTransfer(100))] }, NOON);
   const grown = (found: RecordedEvent[]) => addToRecording(held, { range: [141, 200], own: [], transfers: found.map(rawOf) }, NOON);
-  // Ledgers only: a failure should not print the junk.
-  const back = (recording: Recording) => written(recording)?.transfers.map((one) => one.ledger);
+  for (const bytes of [2000, 16_000, 60_000]) {
+    const large = stuffed(150, bytes);
+    const more = grown([large, recordedTransfer(160)]);
+    // Ledgers only: a failure should not print the junk.
+    assert.deepEqual([more.transfers.map((one) => one.ledger), more.ranges, more.leftOut], [[100, 160], [[90, 200]], [large.id]]);
+    assert.deepEqual(written(more), more);
+    // Read once more, as the last few ledgers always are, it is still one.
+    assert.deepEqual(addToRecording(more, { range: [198, 210], own: [], transfers: [rawOf(large)], oversized: [large.id] }, NOON).leftOut, [large.id]);
+  }
+  // Where nothing was left out nothing is said of it: the recordings there are stay as they are.
+  assert.ok(!("leftOut" in grown([recordedTransfer(160)])));
+});
 
-  // On testnet the events of one transaction come to at most 16,384 bytes.
-  const most = grown([large(16_000)]);
-  assert.deepEqual(most.transfers.map((one) => one.ledger), [100, 150]);
-  assert.deepEqual(back(most), [100, 150]);
+test("whoever reads the network leaves out the same events for their size, and says which", async () => {
+  const [small, large] = [stuffed(1050, 1200), stuffed(1060, 2000)];
+  assert.ok(small.value.length < 2048 && large.value.length > 2048);
+  const server = rpcOf([[1, 1100]], [recordedTransfer(1040), small, large, recordedTransfer(1070)]);
+  const scan = await fetchEvents(server, [transfersTo(VAULT)], 1000);
+  assert.deepEqual([scan.events.map((one) => one.ledger), scan.oversized, scan.latestLedger], [[1040, 1050, 1070], [large.id], 1100]);
+  assert.ok(!("oversized" in (await fetchEvents(server, [transfersTo(VAULT)], 1061))));
 
-  // One that could not be read back is left out, and nothing else is.
-  const more = grown([large(60_000), recordedTransfer(160)]);
-  assert.deepEqual(more.transfers.map((one) => one.ledger), [100, 160]);
-  assert.deepEqual(more.ranges, [[90, 200]]);
-  assert.deepEqual(back(more), [100, 160]);
+  const recording = await recordVault(server, Networks.TESTNET, VAULT);
+  assert.deepEqual([recording.transfers.map((one) => one.ledger), recording.leftOut], [[1040, 1050, 1070], [large.id]]);
+});
+
+test("a stranger's events cannot make a recording larger than about two million characters, whatever their number and size", async () => {
+  // What the audit did: as many as fit in one recording by their number, each as large as a transaction may make it.
+  const flood = Array.from({ length: 1900 }, (_, n) => stuffed(1000 + n, 15_900));
+  const full = await recordVault(rpcOf([[900, 3000]], flood), Networks.TESTNET, VAULT);
+  assert.deepEqual([full.transfers.length, full.leftOut?.length, full.truncated], [0, 1900, false]);
+  assert.ok(JSON.stringify(full).length < 100_000);
+
+  // Each just small enough to be kept: then it is their sum that ends it, and it says so and claims nothing more.
+  const fitting = Array.from({ length: 1900 }, (_, n) => stuffed(1000 + n, 1300));
+  const sum = JSON.stringify(fitting).length;
+  assert.ok(fitting.every((one) => one.value.length < 2048) && sum > 3_000_000);
+  const [some, all] = [fitting.slice(0, 800), fitting.slice(800)].map((list) => list.map(rawOf)) as [ReturnType<typeof rawOf>[], ReturnType<typeof rawOf>[]];
+  const half = addToRecording(emptyRecording(VAULT, Networks.TESTNET), { range: [900, 1799], own: [], transfers: some }, NOON);
+  assert.deepEqual([half.transfers.length, half.truncated], [800, false]);
+  const cut = addToRecording(half, { range: [1797, 3000], own: [], transfers: all }, NOON);
+  assert.deepEqual([cut.transfers.length, cut.truncated, cut.ranges], [800, true, [[900, 1799]]]);
+  assert.ok(JSON.stringify(cut).length < 2_100_000);
+  assert.equal(written(cut)?.transfers.length, 800);
+
+  // The ones that are only named count as well, so their number has an end too.
+  const names = Array.from({ length: 1999 }, (_, n) => `${BigInt(1000 + n) << 32n}-0`);
+  const named = addToRecording(emptyRecording(VAULT, Networks.TESTNET), { range: [900, 3000], own: [], transfers: [], oversized: names }, NOON);
+  assert.equal(named.truncated, false);
+  assert.equal(addToRecording(named, { range: [3001, 3010], own: [], transfers: [rawOf(recordedTransfer(3001)), rawOf(recordedTransfer(3002))] }, NOON).truncated, true);
+});
+
+test("a recording from before there was a limit is read without what is too large in it, and one past the limits is refused", () => {
+  const good = addToRecording(emptyRecording(VAULT, Networks.TESTNET), { range: [90, 200], own: [], transfers: [rawOf(recordedTransfer(100))] }, NOON);
+  const large = stuffed(150, 15_900);
+  const old = parseRecording({ ...good, transfers: [...good.transfers, large] });
+  assert.deepEqual(old, { ...good, leftOut: [large.id] });
+  assert.deepEqual(written(old as Recording), old);
+
+  const past = Array.from({ length: 1000 }, (_, n) => stuffed(1000 + n, 1300));
+  assert.ok(JSON.stringify(past).length > 2_000_000);
+  assert.equal(parseRecording({ ...good, transfers: past }), null);
+  assert.equal(parseRecording({ ...good, transfers: past.slice(0, 500) })?.transfers.length, 500);
+  for (const leftOut of ["1-1", [1], ["<script>"], Array.from({ length: 2000 }, () => "1-1")]) assert.equal(parseRecording({ ...good, leftOut }), null);
 });
 
 // Reported on 2026-12-22 (R3HV-01): an RPC that was just rebuilt holds fewer
@@ -501,6 +557,61 @@ test("a ledger with more events than fit on a page is read whole, and the read g
     // Reading on from the last event cannot be told where to end; what lies past the range is still left out.
     const upTo = await fetchEvents(rpcOf([[1, 1100]], paid), [transfersTo(VAULT)], 1000, 1050);
     assert.deepEqual([upTo.events.length, upTo.events.at(-1)?.ledger, upTo.latestLedger], [size + 1, 1050, 1050]);
+  }
+});
+
+// Found on 2026-12-24 (SRV-05): a read held every event of up to seven days in
+// memory, a kilobyte each, and anyone can name a vault in as many as they like.
+// The service ran out over one such vault, and again at every start.
+test("a read that is to hold so many events ends at a whole ledger and says so, and the next one finds the rest", async () => {
+  const large = stuffed(1030, 15_900);
+  const paid = [...crowd(1010, 150), ...crowd(1020, 450), recordedTransfer(1021), large, recordedTransfer(9000), ...crowd(15_000, 10), recordedTransfer(25_000)];
+  const reads = async (most?: number) => {
+    const scans = [];
+    for (let from = 1000; from <= 30_000; from = (scans.at(-1)?.latestLedger ?? 0) + 1) {
+      scans.push(await fetchEvents(rpcOf([[1, 30_000]], paid), [transfersTo(VAULT)], from, undefined, most));
+    }
+    return scans;
+  };
+  for (const most of [1, 150, 151, 600, 602, 613]) {
+    const scans = await reads(most);
+    assert.deepEqual(scans.flatMap(({ events }) => events.map((one) => one.id)), paid.filter((one) => one !== large).map((one) => one.id), `${most} at a time: each once, in order`);
+    assert.deepEqual(scans.flatMap(({ oversized = [] }) => oversized), [large.id]);
+    // A crowded ledger more than that at the most, with the few after it, and only the last read got to the newest ledger.
+    assert.ok(scans.length > 1 && scans.every(({ events }) => events.length < most + 460), `${scans.map(({ events }) => events.length).join(", ")} of ${most}`);
+    assert.deepEqual(scans.map(({ cut }) => cut === true), scans.map((_, n) => n < scans.length - 1));
+    assert.equal(scans.at(-1)?.latestLedger, 30_000);
+  }
+  // Who carries a read on begins with the last three ledgers again. It gets further all the same, however crowded they are.
+  const crowded = Array.from({ length: 8 }, (_, n) => crowd(2000 + n, 250)).flat();
+  const seen = new Set<string>();
+  let [from, times] = [1998, 0];
+  for (let cut: boolean | undefined = true; cut === true; times++) {
+    assert.ok(times < 10, `still at ledger ${from}`);
+    const scan = await fetchEvents(rpcOf([[1, 3000]], crowded), [transfersTo(VAULT)], from, undefined, 100);
+    for (const { id } of scan.events) seen.add(id);
+    from = scan.latestLedger + 1 - 3;
+    cut = scan.cut;
+  }
+  assert.equal(seen.size, crowded.length);
+
+  // A recording reads no more of a flood than would fill it, and is full of it as before.
+  const flood = rpcOf([[900, 3000]], Array.from({ length: 9000 }, (_, n) => recordedTransfer(1000 + Math.floor(n / 50), 1n, 1n, n % 50)));
+  const answer = flood.getEvents.bind(flood);
+  let given = 0;
+  flood.getEvents = async (ask) => {
+    const page = await answer(ask);
+    given += page.events.length;
+    return page;
+  };
+  const full = await recordVault(flood, Networks.TESTNET, VAULT);
+  assert.deepEqual([full.truncated, full.transfers.length, full.ranges], [true, 0, []]);
+  assert.ok(given < 6000, `it was given ${given} events`);
+
+  // With room for all of them it is one read, which says nothing of the kind. So it is when nobody asked for less.
+  for (const most of [614, undefined]) {
+    const [scan, ...more] = await reads(most);
+    assert.deepEqual([scan?.events.length, scan?.latestLedger, "cut" in (scan ?? {}), more.length], [613, 30_000, false, 0]);
   }
 });
 

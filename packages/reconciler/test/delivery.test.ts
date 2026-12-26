@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { EventScan, Invoice, LedgerRange, RawEvent } from "../../sdk/src/index.ts";
-import { Deliveries, HOOK_RETRY_MS, parseWebhook, UNREADABLE_TRIES, type StoredWebhook } from "../src/delivery.ts";
+import { Deliveries, endOfLedger, HOOK_RETRY_MS, parseWebhook, UNREADABLE_TRIES, type StoredWebhook } from "../src/delivery.ts";
 import { parseState } from "../src/service.ts";
 
 const VAULT_A = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
@@ -44,6 +44,8 @@ function world(hooks: Record<string, StoredWebhook>) {
   const state = {
     now: T0,
     events: new Map<string, RawEvent[]>(),
+    /** The newest ledger the "RPC" serves. */
+    latest: 200,
     /** First ledger the "RPC" still serves, per vault. */
     oldest: new Map<string, number>(),
     invoices: new Map<string, Invoice | null>(),
@@ -59,7 +61,7 @@ function world(hooks: Record<string, StoredWebhook>) {
     ownEvents: async (vault: string, fromLedger: number): Promise<EventScan> => {
       const startLedger = Math.max(fromLedger, state.oldest.get(vault) ?? 0);
       const events = (state.events.get(vault) ?? []).filter((event) => event.ledger >= startLedger);
-      return { events, startLedger, latestLedger: 9_000_000 };
+      return { events, startLedger, latestLedger: state.latest };
     },
     invoice: async (vault: string, invoiceId: bigint) => state.invoices.get(`${vault}:${invoiceId}`) ?? null,
     post: async (url: string, headers: Record<string, string>, body: string) => {
@@ -306,6 +308,106 @@ test("R12: a recording that covers the stretch fills it, and one that does not l
   assert.deepEqual([short.hooks[VAULT_A].gap?.from, short.hooks[VAULT_A].gap?.to], [100, 499]);
 });
 
+// Found on 2026-12-24 (SRV-09): the checkpoint moved only with a paid event. A
+// shop that sold nothing for a week had all of that week read again every
+// minute. Then the RPC dropped the first ledgers after the checkpoint, and a
+// gap was put on record for ledgers that had been read all along.
+test("a shop that sells nothing for ten days has no gap and no long reads, and is told of the next payment", async () => {
+  const hooks = { [VAULT_A]: hook() };
+  const { state, deps } = world(hooks);
+  let longest = 0;
+  const engine = new Deliveries(hooks, {
+    ...deps,
+    ownEvents: async (vault, from) => {
+      const scan = await deps.ownEvents(vault, from);
+      longest = Math.max(longest, scan.latestLedger - scan.startLedger);
+      return scan;
+    },
+  });
+  /** One round, a minute and twelve ledgers after the last. The RPC keeps seven days. */
+  const round = async () => {
+    state.now += 60_000;
+    state.latest += 12;
+    state.oldest.set(VAULT_A, Math.max(0, state.latest - 120_960));
+    await engine.deliver(VAULT_A, false);
+  };
+  for (let minute = 0; minute < 10 * 24 * 60; minute++) await round();
+  assert.deepEqual([(await engine.status(VAULT_A)).gap, state.logs, state.posts], [null, [], []]);
+  assert.ok(longest < 10_020, `${longest} ledgers in one round`);
+  assert.ok(state.saves > 10 && state.saves < 20, `${state.saves} saves in ten days`);
+
+  // The RPC served a ledger before its events, in the very round that moved the checkpoint on. They come later, and are owed.
+  const before = hooks[VAULT_A].after;
+  while (hooks[VAULT_A].after === before) await round();
+  state.events.set(VAULT_A, [paidRaw(VAULT_A, state.latest - 2, 7n)]);
+  state.invoices.set(`${VAULT_A}:7`, paidInvoice());
+  await round();
+  await round();
+  assert.deepEqual(state.posts.map((post) => post.invoice), ["7"]);
+  assert.equal(hooks[VAULT_A].after, idAt(state.latest - 26));
+});
+
+test("events that are read in pieces are all told in one round, and a piece without a payment in it is passed", async () => {
+  const hooks = { [VAULT_A]: hook() };
+  const { state, deps } = world(hooks);
+  let reads = 0;
+  // Ten ledgers at a time, as `fetchEvents` ends a read that has found as many events as it is to hold.
+  const engine = new Deliveries(hooks, {
+    ...deps,
+    ownEvents: async (vault, from) => {
+      reads += 1;
+      const scan = await deps.ownEvents(vault, from);
+      const end = from + 9;
+      return end >= scan.latestLedger ? scan : { ...scan, events: scan.events.filter((event) => event.ledger <= end), latestLedger: end, cut: true };
+    },
+  });
+  state.events.set(VAULT_A, [120, 150, 199].map((ledger, n) => paidRaw(VAULT_A, ledger, BigInt(n + 1))));
+  for (const n of [1, 2, 3]) state.invoices.set(`${VAULT_A}:${n}`, paidInvoice());
+  await engine.deliver(VAULT_A, true);
+  // From ledger 100 to 200. The last of them that ended early ended with ledger 199.
+  assert.deepEqual([state.posts.map((post) => post.invoice), hooks[VAULT_A].after, reads], [["1", "2", "3"], endOfLedger(199), 11]);
+
+  // One that fails holds the checkpoint before it, and what was read before that is not read again.
+  state.latest = 300;
+  state.events.set(VAULT_A, [paidRaw(VAULT_A, 270, 1n)]);
+  state.answers.push(503);
+  await engine.deliver(VAULT_A, true);
+  assert.deepEqual([state.posts.length, hooks[VAULT_A].after, engine.status(VAULT_A).failing], [4, endOfLedger(269), true]);
+  state.now += HOOK_RETRY_MS;
+  await engine.deliver(VAULT_A, false);
+  assert.deepEqual([state.posts.length, hooks[VAULT_A].after, engine.status(VAULT_A).failing], [5, endOfLedger(299), false]);
+});
+
+// Found on 2026-12-24 (SRV-14): a round went on with the address it had begun with, to the end of what was owed.
+test("an address that is replaced or removed in the middle of a round hears no more, and the new one goes on from the same checkpoint at once", async () => {
+  for (const next of ["https://new.example/hook", null]) {
+    const hooks: Record<string, StoredWebhook> = { [VAULT_A]: hook() };
+    const { state, deps } = world(hooks);
+    const engine = new Deliveries(hooks, {
+      ...deps,
+      post: async (url, headers, body) => {
+        const status = await deps.post(url, headers, body);
+        // As the service does it, while the second event is on its way.
+        if (state.posts.length === 2) {
+          engine.forget(VAULT_A);
+          if (next === null) delete hooks[VAULT_A];
+          else hooks[VAULT_A] = { ...(hooks[VAULT_A] as StoredWebhook), url: next, secret: "n".repeat(64) };
+        }
+        return status;
+      },
+    });
+    state.events.set(VAULT_A, [120, 121, 122, 123, 124].map((ledger, n) => paidRaw(VAULT_A, ledger, BigInt(n + 1))));
+    for (const n of [1, 2, 3, 4, 5]) state.invoices.set(`${VAULT_A}:${n}`, paidInvoice());
+    await engine.deliver(VAULT_A, true);
+    assert.deepEqual(state.posts.map((post) => `${new URL(post.url).host} ${post.invoice}`), ["shop.example 1", "shop.example 2"]);
+
+    await engine.deliver(VAULT_A, false);
+    // The second went to the old address, so the new one has not heard of it.
+    assert.deepEqual(state.posts.slice(2).map((post) => `${new URL(post.url).host} ${post.invoice}`), next === null ? [] : ["2", "3", "4", "5"].map((n) => `new.example ${n}`));
+    assert.ok(state.logs.every((line) => !line.includes("not delivered")), state.logs.join("\n"));
+  }
+});
+
 test("R13: two vaults whose events carry the same id are each told", async () => {
   const hooks = { [VAULT_A]: { ...hook(), url: "https://a.example/hook" }, [VAULT_B]: { ...hook(), url: "https://b.example/hook" } };
   const { state, engine } = world(hooks);
@@ -348,5 +450,5 @@ test("a webhook's events set aside and its gap survive the state file, and a dam
   assert.equal(parseWebhook({ url: "https://shop.example/hook" }), null);
 
   const damaged = JSON.stringify({ vaults: [VAULT_A], webhooks: { [VAULT_A]: { ...stored, parked: [{ ...parked, txHash: "nope" }] } } });
-  assert.throws(() => parseState(damaged, 10), /events set aside cannot be read/);
+  assert.throws(() => parseState(damaged), /events set aside cannot be read/);
 });

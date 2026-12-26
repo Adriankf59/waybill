@@ -21,6 +21,11 @@
  *   recording that covers all of them fills in; otherwise the stretch is
  *   kept as a `gap`, which the webhook's status shows.
  *
+ * For a shop that sells nothing for a while the checkpoint moves on as well,
+ * to the end of what a round has read, once all that was paid in it is told.
+ * Otherwise every round would read all of it again, and after a week the RPC
+ * would drop ledgers that had been read long before.
+ *
  * The engine is driven through `DeliveryDeps`, so a test can give it a
  * ledger, a shop and a clock of its own.
  */
@@ -30,9 +35,11 @@ import {
   mergeEvents,
   mergeRanges,
   parseEventId,
+  positionKey,
   type EventScan,
   type Invoice,
   type LedgerRange,
+  type Position,
   type RawEvent,
 } from "../../sdk/src/index.ts";
 import { errorText } from "./errors.ts";
@@ -47,6 +54,21 @@ export const HOOK_RETRY_MAX_MS = 5 * 60_000;
 export const UNREADABLE_TRIES = 6;
 /** Events set aside per webhook at most. Past that the checkpoint is held, so nothing more can be passed over. */
 export const MAX_PARKED = 200;
+/**
+ * A checkpoint that is more ledgers behind than this, some fourteen hours,
+ * moves on also when nothing was paid. The RPC looks through as many for one
+ * question, so a round stays one question.
+ */
+export const FAR_BACK = 10_000;
+/** The last ledgers of a read are read again by the next one, in case the RPC served the newest one before its events. */
+const OVERLAP = 3;
+
+/** An event's index in the RPC's own cursors that stands for the end of a ledger. */
+const LAST_INDEX = 0xffff_ffff;
+/** The end of `ledger`, as a checkpoint: after everything in it. */
+export const endOfLedger = (ledger: number): string => positionKey({ toid: (BigInt(ledger + 1) << 32n) - 1n, event: LAST_INDEX });
+/** The first ledger that can hold an event after `position`: the next one when that is the end of its own. */
+const ledgerAfter = ({ toid, event }: Position): number => ledgerOf({ toid: event === LAST_INDEX ? toid + 1n : toid, event });
 
 /**
  * A paid event that could not be turned into a delivery: what the vault
@@ -81,7 +103,7 @@ export interface StoredWebhook {
   url: string;
   /** Signs every delivery. Handed to the owner once, when the webhook is set. */
   secret: string;
-  /** Id of the last `invoice_paid` event that was delivered or set aside. Later ones are still owed. */
+  /** Id of the last `invoice_paid` event that was delivered or set aside, or the end of a ledger up to which none is owed. Later ones are. */
   after: string;
   /** Events passed over because they could not be delivered. Still owed, and tried again. */
   parked?: Parked[];
@@ -143,7 +165,7 @@ export function parseWebhook(raw: unknown): StoredWebhook | null {
 
 /** What the engine needs from the world. A test passes its own. */
 export interface DeliveryDeps {
-  /** Everything the vault emitted from `fromLedger` on, and the first ledger that was really read. */
+  /** What the vault emitted from `fromLedger` on, and which ledgers were really read. It may be `cut`: a round then goes on where it ends. */
   ownEvents(vaultId: string, fromLedger: number): Promise<EventScan>;
   /** The invoice as the vault holds it now, or null when the vault says there is none. */
   invoice(vaultId: string, invoiceId: bigint): Promise<Invoice | null>;
@@ -263,9 +285,11 @@ export class Deliveries {
     const health = this.health.get(id) ?? { failures: 0, nextAt: 0 };
     if (deps.now() < health.nextAt && !(paidJustNow && health.failures === 0)) return;
     try {
-      await this.round(id, hook);
-      this.health.set(id, { failures: 0, nextAt: deps.now() + HOOK_CATCH_UP_MS });
+      while (await this.round(id, hook));
+      if (this.hooks[id] === hook) this.health.set(id, { failures: 0, nextAt: deps.now() + HOOK_CATCH_UP_MS });
     } catch (error) {
+      // What went wrong at an address that was replaced meanwhile says nothing about the new one.
+      if (this.hooks[id] !== hook) return;
       // Counted since the last delivery that got through, which can have been in this very round.
       const failures = (this.health.get(id)?.failures ?? 0) + 1;
       const wait = Math.min(HOOK_RETRY_MS * 2 ** (failures - 1), HOOK_RETRY_MAX_MS);
@@ -274,10 +298,11 @@ export class Deliveries {
     }
   }
 
-  private async round(id: string, hook: StoredWebhook) {
+  /** One read of the vault's events, and what is owed of them. True when there are more to read. */
+  private async round(id: string, hook: StoredWebhook): Promise<boolean> {
     const { deps } = this;
     let after = parseEventId(hook.after);
-    const from = ledgerOf(after);
+    const from = ledgerAfter(after);
     const scan = await deps.ownEvents(id, from);
     let events = scan.events;
 
@@ -311,6 +336,8 @@ export class Deliveries {
       if (comparePositions(position, after) <= 0) continue;
 
       const payload = await this.payload(id, event, invoiceId);
+      // Its owner has removed it or set another meanwhile. The old address hears no more, and the new one goes on from the same checkpoint.
+      if (this.hooks[id] !== hook) return false;
       if (payload === null) {
         const key = `${id}|${event.id}`;
         const tries = (this.unreadable.get(key) ?? 0) + 1;
@@ -335,14 +362,25 @@ export class Deliveries {
       deps.save();
     }
 
+    // All that was read is told now, or set aside. When the read was cut there is more, and the next one must not begin in the same place.
+    const more = scan.cut === true;
+    const end = more ? scan.latestLedger : scan.latestLedger - OVERLAP;
+    if (more || end - ledgerOf(after) > FAR_BACK) {
+      hook.after = endOfLedger(end);
+      deps.save();
+    }
+    if (more) return true;
+
     // What was set aside is still owed. It is tried after the events that were in order.
     for (const entry of [...(hook.parked ?? [])]) {
       const payload = await this.payload(id, rawOfParked(id, entry), BigInt(entry.invoice));
+      if (this.hooks[id] !== hook) return false;
       if (payload === null) continue;
       await this.send(id, hook, payload);
       hook.parked = (hook.parked ?? []).filter((kept) => kept.id !== entry.id);
       deps.save();
     }
+    return false;
   }
 
   /** The webhook's body for a paid event, or null while it cannot be made: no such invoice, not paid, or amounts missing. */
