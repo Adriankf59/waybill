@@ -12,27 +12,45 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, openSync, readFileSync,
 export const backupOf = (file: string) => `${file}.bak`;
 
 /**
+ * Writes all of `bytes`, or throws. A disk that is nearly full can take a part
+ * of what it is given, and says so in nothing but the count it returns.
+ */
+function writeWhole(handle: number, bytes: Buffer): void {
+  for (let done = 0; done < bytes.length; ) {
+    const taken = writeSync(handle, bytes.subarray(done));
+    if (taken <= 0) throw new Error(`The disk took ${done} of ${bytes.length} bytes and no more`);
+    done += taken;
+  }
+}
+
+/**
  * Replaces `file` with `text` in one step.
  *
  * The text goes to a temporary file in the same folder and is flushed to
  * disk; the file as it stood is copied to `<file>.bak`; then the temporary
  * file is renamed over `file`, which the file system does as a whole or not
- * at all. Throws when any of that fails, and `file` is then as it was.
+ * at all. The copy takes the same way, so a disk that fills up halfway leaves
+ * the last good backup too. Throws when any of that fails, and `file` is then
+ * as it was.
  */
 export function writeFileAtomic(file: string, text: string, mode = 0o600): void {
   const temporary = `${file}.tmp`;
+  const copy = `${backupOf(file)}.tmp`;
   const handle = openSync(temporary, "w", mode);
   try {
-    writeSync(handle, text);
-    fsyncSync(handle);
-  } finally {
-    closeSync(handle);
-  }
-  try {
-    if (existsSync(file)) copyFileSync(file, backupOf(file));
+    try {
+      writeWhole(handle, Buffer.from(text));
+      fsyncSync(handle);
+    } finally {
+      closeSync(handle);
+    }
+    if (existsSync(file)) {
+      copyFileSync(file, copy);
+      renameSync(copy, backupOf(file));
+    }
     renameSync(temporary, file);
   } catch (error) {
-    rmSync(temporary, { force: true });
+    for (const left of [temporary, copy]) rmSync(left, { force: true });
     throw error;
   }
 }

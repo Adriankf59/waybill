@@ -1,5 +1,6 @@
 import {
   Account,
+  Address,
   type Asset,
   BASE_FEE,
   Contract,
@@ -18,10 +19,18 @@ export const TESTNET_RPC_URL = "https://soroban-testnet.stellar.org";
 /** Source for read-only simulations. It signs nothing and need not exist. */
 const NULL_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
+/**
+ * How long one question to the RPC may take. Without a limit of its own a
+ * connection that went silent holds whoever asked for five minutes, and a
+ * settlement asks several, in the one queue that all vaults share.
+ */
+const RPC_TIMEOUT_MS = 20_000;
 /** How long a transaction stays valid, counted from the last ledger close. */
 const VALID_FOR_SECONDS = 300;
 const POLL_INTERVAL_MS = 1000;
 const POLL_ATTEMPTS = 60;
+/** Friendbot answers once its transaction is in a ledger, about five seconds later. */
+const FAUCET_TIMEOUT_MS = 30_000;
 
 /**
  * The most a transaction's own fee field can hold, in stroops: it is 32 bits
@@ -49,6 +58,18 @@ export interface Signer {
    * transaction, then for the fee bump that carries it and pays.
    */
   signTransaction<T extends Signable>(tx: T, networkPassphrase: string): Promise<T>;
+  /**
+   * The most this signer pays the network for one contract call, in stroops.
+   * The contracts a call reaches decide what it costs. No limit when left out.
+   */
+  readonly maxFee?: bigint;
+  /**
+   * What this signer offers for a place in a ledger, in stroops for each
+   * operation. The network takes the lowest offer it let in, so with room for
+   * all that is 100 stroops whatever was offered; without room the lowest
+   * offers are left out. `BASE_FEE`, the least there is, when left out.
+   */
+  readonly bid?: string;
 }
 
 /** Anything that can pay for and sign a transaction. */
@@ -65,19 +86,66 @@ function asSigner(source: Source): Signer {
   };
 }
 
-/** A contract refused the call with one of its own error codes. */
-export class ContractError extends Error {
+/** `source`, for a caller that pays at most `maxFee` stroops for one contract call, and offers `bid` of them for its place in a ledger. */
+export function payingAtMost(source: Source, maxFee: bigint, bid = BASE_FEE): Signer {
+  const signer = asSigner(source);
+  return { publicKey: () => signer.publicKey(), signTransaction: (tx, networkPassphrase) => signer.signTransaction(tx, networkPassphrase), maxFee, bid };
+}
+
+/**
+ * A contract call that was refused before anyone was asked to sign it: the
+ * node could not simulate it to its end, or it asked for more than itself.
+ */
+export class CallRefused extends Error {
   constructor(
-    readonly code: number,
     detail: string,
+    /** The error code of the contract that refused, or null when none gave one: a trap, a budget used up, a signature missing. */
+    readonly code: number | null = null,
     /**
      * Newest ledger of the node that gave the answer. Behind one address
      * there can be several, and one that is behind refuses by what it knows.
      */
     readonly ledger?: number,
   ) {
-    super(`Contract error #${code}: ${detail}`);
+    super(detail);
+    this.name = "CallRefused";
+  }
+}
+
+/** A contract refused the call with one of its own error codes. */
+export class ContractError extends CallRefused {
+  constructor(
+    override readonly code: number,
+    detail: string,
+    ledger?: number,
+  ) {
+    super(`Contract error #${code}: ${detail}`, code, ledger);
     this.name = "ContractError";
+  }
+}
+
+const inXlm = (stroops: bigint) => Number((Number(stroops) / 1e7).toPrecision(4));
+
+/** The network asks more for a call than its signer pays (`Signer.maxFee`). Nothing was signed or sent. */
+export class FeeTooHigh extends Error {
+  constructor(
+    /** What the network asks, in stroops. */
+    readonly fee: bigint,
+    readonly maxFee: bigint,
+  ) {
+    super(`The network asks ${inXlm(fee)} XLM in fees for this, and at most ${inXlm(maxFee)} XLM is paid, so nothing was signed or sent`);
+    this.name = "FeeTooHigh";
+  }
+}
+
+/** A transaction that got into a ledger and failed there. It changed nothing, and the network was paid for it all the same. */
+export class FailedInLedger extends Error {
+  constructor(
+    readonly hash: string,
+    readonly ledger: number,
+  ) {
+    super(`Transaction ${hash} failed in ledger ${ledger}`);
+    this.name = "FailedInLedger";
   }
 }
 
@@ -94,11 +162,11 @@ export function contractErrorCode(message: string): number | null {
   return match?.[1] === undefined ? null : Number(match[1]);
 }
 
-function asError({ error: message, latestLedger }: rpc.Api.SimulateTransactionErrorResponse): Error {
+function asError({ error: message, latestLedger }: rpc.Api.SimulateTransactionErrorResponse): CallRefused {
   const code = contractErrorCode(message);
   // Host errors carry a long diagnostic dump; the first line says what failed.
   const firstLine = message.split("\n")[0] ?? message;
-  return code === null ? new Error(firstLine) : new ContractError(code, firstLine, latestLedger);
+  return code === null ? new CallRefused(firstLine, null, latestLedger) : new ContractError(code, firstLine, latestLedger);
 }
 
 /** The network's own word for a refusal, such as `txInsufficientBalance`, and the whole answer after it. */
@@ -128,6 +196,77 @@ function assemblePastFeeField(tx: Transaction, sim: rpc.Api.SimulateTransactionS
   );
 }
 
+/** What `operation` has a contract do, as an authorization names it. Null when it calls none: code uploaded, a lifetime extended. */
+function callOf({ body }: xdr.Operation): xdr.SorobanAuthorizedFunction | null {
+  if (body.type !== "invokeHostFunction") return null;
+  const { hostFunction } = body.value;
+  const named = xdr.SorobanAuthorizedFunction;
+  switch (hostFunction.type) {
+    case "hostFunctionTypeInvokeContract":
+      return named.sorobanAuthorizedFunctionTypeContractFn(hostFunction.value);
+    case "hostFunctionTypeCreateContract":
+      return named.sorobanAuthorizedFunctionTypeCreateContractHostFn(hostFunction.value);
+    case "hostFunctionTypeCreateContractV2":
+      return named.sorobanAuthorizedFunctionTypeCreateContractV2HostFn(hostFunction.value);
+    case "hostFunctionTypeUploadContractWasm":
+      return null;
+  }
+}
+
+/**
+ * `operation` with the signer's leave for the one call it makes, and for
+ * nothing the contract goes on to call. A simulation that is given no entry
+ * writes down whatever is asked for on the way, a transfer out of the
+ * signer's own account included, and the signature on the transaction then
+ * covers that too. Given this one, the RPC and the ledger refuse the rest.
+ */
+function allowingOneCall(operation: xdr.Operation): xdr.Operation {
+  const { sourceAccount, body } = operation;
+  const call = callOf(operation);
+  if (call === null || body.type !== "invokeHostFunction" || body.value.auth.length > 0) return operation;
+  const own = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({ function: call, subInvocations: [] }),
+  });
+  const { hostFunction } = body.value;
+  return new xdr.Operation({ sourceAccount, body: xdr.OperationBody.invokeHostFunction(new xdr.InvokeHostFunctionOp({ hostFunction, auth: [own] })) });
+}
+
+/** The entries that a signature on `tx` covers. */
+const authOf = (tx: Transaction): xdr.SorobanAuthorizationEntry[] =>
+  tx.operations.flatMap((operation) => (operation.type === "invokeHostFunction" ? (operation.auth ?? []) : []));
+
+function nameOf(call: xdr.SorobanAuthorizedFunction | null): string {
+  if (call === null) return "this transaction";
+  if (call.type !== "sorobanAuthorizedFunctionTypeContractFn") return "the deployment of a contract";
+  const { contractAddress, functionName } = call.value;
+  return `${String(functionName)} on ${Address.fromScAddress(contractAddress).toString()}`;
+}
+
+/** So many of the calls that were asked for on the way are named. A contract can ask for hundreds. */
+const NAMED_AT_MOST = 3;
+
+/**
+ * What `entries` hold besides leave for `call` in the name of the account that
+ * signs the transaction, in words. Null when there is nothing else in them.
+ */
+function beyond(call: xdr.SorobanAuthorizedFunction | null, entries: xdr.SorobanAuthorizationEntry[]): string | null {
+  const own = call?.toXDR("base64");
+  for (const { credentials, rootInvocation } of entries) {
+    const others = [...(rootInvocation.function.toXDR("base64") === own ? [] : [rootInvocation]), ...rootInvocation.subInvocations];
+    if (others.length > 0) {
+      const names = others.slice(0, NAMED_AT_MOST).map((other) => nameOf(other.function));
+      const more = others.length > names.length ? ` and ${others.length - names.length} more` : "";
+      return `${nameOf(call)} also asks for ${names.join(", ")}${more} in the signer's name`;
+    }
+    if (credentials.type !== "sorobanCredentialsSourceAccount") {
+      const { address } = "address" in credentials.value ? credentials.value : credentials.value.addressCredentials;
+      return `${nameOf(call)} asks for the signature of ${Address.fromScAddress(address).toString()}, which is not the account that signs this`;
+    }
+  }
+  return null;
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A network to read from and submit to. */
@@ -138,7 +277,7 @@ export class Chain {
     readonly rpcUrl: string = TESTNET_RPC_URL,
     readonly networkPassphrase: string = Networks.TESTNET,
   ) {
-    this.server = new rpc.Server(rpcUrl);
+    this.server = new rpc.Server(rpcUrl, { timeout: RPC_TIMEOUT_MS });
   }
 
   /** Close time of the latest ledger, in unix seconds. */
@@ -183,25 +322,56 @@ export class Chain {
    * result. `entries` are the ledger entries of an operation that does not
    * name them itself, such as a TTL extension.
    *
-   * A fee too large for the transaction's own fee field goes into a fee bump
-   * from the same account. Not on the public network: a fee past 429 XLM in
-   * real money is not something to pay because a button was pressed.
+   * The signature is for this one call. A vault, and the token an invoice is
+   * billed in, can be anybody's: when a contract asks for more in the
+   * signer's name, or for a signature that is not the signer's, that is a
+   * `CallRefused` which says what it asked for, and nobody is asked to sign.
+   *
+   * A fee above the signer's `maxFee` is a `FeeTooHigh`. One too large for the
+   * transaction's own fee field goes into a fee bump from the same account.
+   * Not on the public network: a fee past 429 XLM in real money is not
+   * something to pay because a button was pressed.
    */
   async submit(source: Source, operation: xdr.Operation, entries: xdr.LedgerKey[] = []): Promise<Receipt> {
     const signer = asSigner(source);
-    const tx = await this.build(signer, [operation], entries);
+    const bid = signer.bid ?? BASE_FEE;
+    const tx = await this.build(signer, [allowingOneCall(operation)], entries);
     const sim = await this.server.simulateTransaction(tx);
-    if (rpc.Api.isSimulationError(sim)) throw asError(sim);
-    const fee = BigInt(tx.fee) + BigInt(sim.minResourceFee);
-    if (fee <= MAX_PLAIN_FEE) {
-      return this.send(await signer.signTransaction(rpc.assembleTransaction(tx, sim).build(), this.networkPassphrase));
+    if (rpc.Api.isSimulationError(sim)) throw await this.whyRefused(sim, signer, operation, entries);
+    const quoted = BigInt(tx.fee) + BigInt(sim.minResourceFee);
+    const fits = quoted <= MAX_PLAIN_FEE;
+    if (!fits && this.networkPassphrase === Networks.PUBLIC) {
+      throw new Error(`The network asks about ${quoted / 10_000_000n} XLM in fees for this, so nothing was signed or sent`);
     }
-    if (this.networkPassphrase === Networks.PUBLIC) {
-      throw new Error(`The network asks about ${fee / 10_000_000n} XLM in fees for this, so nothing was signed or sent`);
-    }
-    const signed = await signer.signTransaction(assemblePastFeeField(tx, sim), this.networkPassphrase);
-    const bump = TransactionBuilder.buildFeeBumpTransaction(signer.publicKey(), BASE_FEE, signed, this.networkPassphrase);
+    const ready = fits ? rpc.assembleTransaction(tx, sim).build() : assemblePastFeeField(tx, sim);
+    // The fee that would be signed for, not the one the node names beside it. A fee bump pays for one operation more.
+    const fee = fits ? BigInt(ready.fee) : sim.transactionData.build().resourceFee + 2n * BigInt(bid);
+    if (signer.maxFee !== undefined && fee > signer.maxFee) throw new FeeTooHigh(fee, signer.maxFee);
+    // What the node says is asked for, and what the signature would cover.
+    const more = beyond(callOf(operation), [...(sim.result?.auth ?? []), ...authOf(ready)]);
+    if (more !== null) throw new CallRefused(`${more}. Nothing was signed or sent`, null, sim.latestLedger);
+    const signed = await signer.signTransaction(ready, this.networkPassphrase);
+    if (fits) return this.send(signed);
+    const bump = TransactionBuilder.buildFeeBumpTransaction(signer.publicKey(), bid, signed, this.networkPassphrase);
     return this.send(await signer.signTransaction(bump, this.networkPassphrase));
+  }
+
+  /**
+   * Why a node refused a call. Of a signature that is missing it says that and
+   * no more. Asked once more, with no entry to hold the call to, it writes
+   * down what the call asks for, and then there is something to tell.
+   */
+  private async whyRefused(
+    sim: rpc.Api.SimulateTransactionErrorResponse,
+    signer: Signer,
+    operation: xdr.Operation,
+    entries: xdr.LedgerKey[],
+  ): Promise<CallRefused> {
+    const refused = asError(sim);
+    if (!/Error\(Auth, /.test(refused.message)) return refused;
+    const open = await this.server.simulateTransaction(this.draft(new Account(signer.publicKey(), "0"), 0, [operation], entries)).catch(() => null);
+    const more = open === null || rpc.Api.isSimulationError(open) ? null : beyond(callOf(operation), open.result?.auth ?? []);
+    return more === null ? refused : new CallRefused(`${more}. Nothing was signed or sent`, null, refused.ledger);
   }
 
   /** What the network asks for one contract operation now, in stroops. Sends nothing. */
@@ -240,17 +410,33 @@ export class Chain {
     return { balance: data.trustLine.balance, limit: data.trustLine.limit };
   }
 
+  /**
+   * Whether the key that an account's address is made of can still approve a
+   * contract call for the account by itself. Its owner can take that away,
+   * after the key has leaked say: by giving it no weight, or by asking for
+   * more than it has. False only when the ledger says so of the account.
+   */
+  async signsAlone(account: string): Promise<boolean> {
+    const key = xdr.LedgerKey.account(new xdr.LedgerKeyAccount({ accountId: Keypair.fromPublicKey(account).xdrAccountId() }));
+    const { entries } = await this.server.getLedgerEntries(key);
+    const data = entries[0]?.val;
+    if (data?.type !== "account") return true;
+    // The key's own weight, and what a contract call takes: low, medium and high follow it.
+    const [weight = 0, , medium = 0] = data.account.thresholds.value;
+    return weight > 0 && weight >= medium;
+  }
+
   /** A transaction from `signer` carrying `operations`, valid for a few minutes. */
   private async build(signer: Signer, operations: xdr.Operation[], entries: xdr.LedgerKey[] = []): Promise<Transaction> {
     const [account, now] = await Promise.all([this.server.getAccount(signer.publicKey()), this.now()]);
     // The expiry is counted from the ledger's clock. A local clock that runs
     // behind would otherwise produce transactions that are already too late.
-    return this.draft(account, now + VALID_FOR_SECONDS, operations, entries);
+    return this.draft(account, now + VALID_FOR_SECONDS, operations, entries, signer.bid);
   }
 
-  private draft(account: Account, maxTime: number, operations: xdr.Operation[], entries: xdr.LedgerKey[]): Transaction {
+  private draft(account: Account, maxTime: number, operations: xdr.Operation[], entries: xdr.LedgerKey[], bid = BASE_FEE): Transaction {
     const builder = new TransactionBuilder(account, {
-      fee: BASE_FEE,
+      fee: bid,
       networkPassphrase: this.networkPassphrase,
       timebounds: { minTime: 0, maxTime },
     });
@@ -276,18 +462,35 @@ export class Chain {
         return { hash: sent.hash, ledger: result.ledger, returnValue: result.returnValue };
       }
       if (result.status === rpc.Api.GetTransactionStatus.FAILED) {
-        throw new Error(`Transaction ${sent.hash} failed in ledger ${result.ledger}`);
+        throw new FailedInLedger(sent.hash, result.ledger);
       }
       await sleep(POLL_INTERVAL_MS);
     }
     throw new Error(`Transaction ${sent.hash} did not show up in time`);
   }
 
-  /** Creates and funds an account from the testnet faucet. */
-  async fund(publicKey: string): Promise<void> {
-    const response = await fetch(`https://friendbot.stellar.org?addr=${publicKey}`);
-    if (!response.ok) {
-      throw new Error(`Friendbot refused ${publicKey}: HTTP ${response.status}`);
+  /**
+   * Creates and funds an account from the testnet faucet, or fills one up
+   * again. Everybody shares that faucet, and at times it is too busy or does
+   * not answer. It is then asked again, `tries` times in all, after a wait
+   * that starts at `pauseMs` and doubles.
+   */
+  async fund(publicKey: string, { tries = 4, pauseMs = 2000 }: { tries?: number; pauseMs?: number } = {}): Promise<void> {
+    for (let n = 1; ; n++) {
+      let failure: Error;
+      let passing = true;
+      try {
+        const response = await fetch(`https://friendbot.stellar.org?addr=${publicKey}`, { signal: AbortSignal.timeout(FAUCET_TIMEOUT_MS) });
+        if (response.ok) return;
+        // The account is there and full. So it is also after a first answer that got lost.
+        if (response.status === 400 && /already funded|already_exists/.test(await response.text())) return;
+        failure = new Error(`Friendbot refused ${publicKey}: HTTP ${response.status}`);
+        passing = response.status === 429 || response.status >= 500;
+      } catch (error) {
+        failure = new Error(`Friendbot did not answer ${publicKey}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      }
+      if (!passing || n >= tries) throw failure;
+      await sleep(pauseMs * 2 ** (n - 1));
     }
   }
 }
