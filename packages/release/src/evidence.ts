@@ -51,8 +51,6 @@ function reason(error: unknown): string {
   return (message.split("\n")[0] ?? message).slice(0, 160);
 }
 
-const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
-
 /** The code the network holds under `sha256`, or null when it holds none. */
 export async function codeOf(server: rpc.Server, sha256: string): Promise<Uint8Array | null> {
   const key = xdr.LedgerKey.contractCode(new xdr.LedgerKeyContractCode({ hash: new xdr.Hash(Buffer.from(sha256, "hex")) }));
@@ -73,8 +71,11 @@ export async function attestationsOf(
   sha256: string,
   api: string = GITHUB_API,
 ): Promise<{ statements: Statement[]; bundles: unknown[] }> {
+  // Optional, and given to GitHub alone. Without one it answers an address 60 times an hour, and the machines a workflow
+  // runs on share theirs.
+  const token = api === GITHUB_API ? process.env.GITHUB_TOKEN : undefined;
   const response = await fetch(`${api}/repos/${repository}/attestations/sha256:${sha256}`, {
-    headers: { accept: "application/vnd.github+json", "user-agent": "waybill-verify-deployment" },
+    headers: { accept: "application/vnd.github+json", "user-agent": "waybill-verify-deployment", ...(token ? { authorization: `Bearer ${token}` } : {}) },
   });
   if (response.status === 404) return { statements: [], bundles: [] };
   if (!response.ok) throw new Error(`GitHub answered HTTP ${response.status}`);

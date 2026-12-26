@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { ExecFileException } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { Networks, xdr } from "@stellar/stellar-sdk";
 
 import { PUBLISHED_WASM_HASH } from "../../sdk/src/index.ts";
+import { verdict } from "../../shop/src/act.ts";
 import { manifestCommand, verifyCommand } from "../src/commands.ts";
 import {
   artifactOf,
@@ -31,7 +32,7 @@ import {
   type ReleaseBuild,
   type Status,
 } from "../src/deployment.ts";
-import { gather, GH_FLAGS, ghCapability, ghVerdict, githubCli, runResultOf, signersOf, type Runner, type RunResult } from "../src/evidence.ts";
+import { attestationsOf, gather, GH_FLAGS, ghCapability, ghVerdict, githubCli, runResultOf, signersOf, type Runner, type RunResult } from "../src/evidence.ts";
 
 const FIXTURE = "packages/release/test/fixture.json";
 const MANIFEST = "deployments/testnet.json";
@@ -1224,6 +1225,27 @@ test("release:manifest writes the Wasm, its checksum and its manifest from one r
   }
 });
 
+test("GitHub is asked with the token there is, and nobody else ever gets it", async (t) => {
+  const before = process.env.GITHUB_TOKEN;
+  const sent: [host: string, authorization: string | null][] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    sent.push([new URL(url).host, new Headers(init.headers).get("authorization")]);
+    return new Response("{}", { status: 404 });
+  });
+  const ask = (...api: [string?]) => attestationsOf("example-owner/example-contract", "a".repeat(64), ...api);
+  try {
+    process.env.GITHUB_TOKEN = "a-token";
+    await ask();
+    await ask("http://127.0.0.1:1");
+    delete process.env.GITHUB_TOKEN;
+    await ask();
+  } finally {
+    if (before === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = before;
+  }
+  assert.deepEqual(sent, [["api.github.com", "Bearer a-token"], ["127.0.0.1:1", null], ["api.github.com", null]]);
+});
+
 // --- the workflows ------------------------------------------------------------------
 
 /** The text of each job of a workflow, by name. */
@@ -1251,14 +1273,57 @@ test("D01 CI still runs the contract's and the packages' checks, and can publish
     "npm ci",
     "npm test",
     "npm run typecheck",
+    "npm run demo:recovery:testnet",
+    "npm run demo:integration",
     "npm run build",
+    "npm run sdk:pack",
+    "npm run sdk:smoke",
   ]) {
-    assert.ok(ci.includes(`run: ${step}`), `ci.yml no longer runs: ${step}`);
+    assert.ok(ci.includes(`run: ${step}\n`), `ci.yml no longer runs: ${step}`);
   }
+  // What it runs needs no network of Stellar's. The commands that do have a workflow of their own.
+  assert.doesNotMatch(ci, /demo:outage|run: npm run demo\n|verify:(?:evidence|deployment)/);
   assert.match(ci, /^ {2}pull_request:/m);
   assert.match(ci, /^permissions:\n {2}contents: read\n/m);
   assert.doesNotMatch(withoutComments(ci), /:\s*write\b/);
   assert.doesNotMatch(ci, /secrets\./);
+});
+
+test("every workflow runs its actions at a full commit, with the release beside it, and an action at the same commit everywhere", () => {
+  const pins = new Map<string, string>();
+  for (const file of readdirSync(".github/workflows")) {
+    for (const [, action] of readFileSync(`.github/workflows/${file}`, "utf8").matchAll(/^\s*(?:- )?uses: (.*)$/gm)) {
+      const [, name, commit] = /^([\w-]+\/[\w-]+)@([0-9a-f]{40} # v\d+\.\d+\.\d+)$/.exec(action as string) ?? [];
+      assert.ok(name !== undefined && commit !== undefined, `${file}: ${action}`);
+      assert.equal(pins.get(name) ?? commit, commit, `${file}: another ${name} than elsewhere`);
+      pins.set(name, commit);
+    }
+  }
+  assert.ok(pins.size >= 5, `only ${pins.size} actions were found`);
+});
+
+test("the testnet demo runs every six hours and by hand, may only read, and tries again only when testnet did not answer", () => {
+  const code = withoutComments(readFileSync(".github/workflows/testnet-demo.yml", "utf8"));
+  assert.match(code, /^on:\n {2}schedule:\n\s*- cron: "\d+ \*\/6 \* \* \*"\n {2}workflow_dispatch:$/m);
+  // Its two commands reach the network, so it is never run on a stranger's pull request.
+  assert.doesNotMatch(code, /pull_request|^ {2}push:/m);
+  assert.match(code, /^permissions:\n {2}contents: read\n/m);
+  assert.doesNotMatch(code, /:\s*write\b|secrets\./);
+  assert.match(code, /^ {4}timeout-minutes: \d+$/m);
+
+  const { scripts } = JSON.parse(readFileSync("package.json", "utf8")) as { scripts: Record<string, string> };
+  const named = [...code.matchAll(/^\s*npm run --silent ([\w:-]+)(.*?) 2>&1 \| tee /gm)].map(([, script, rest]) => `${script}${rest}`);
+  assert.deepEqual(named, ["demo:outage", "verify:evidence -- --strict"]);
+  for (const command of named) assert.ok((command.split(" ")[0] as string) in scripts, command);
+  // Neither end is lost: a pipe's first failure counts, and it is what the step ends with.
+  assert.match(code, /^ {8}shell: bash$/m);
+  assert.equal(code.match(/ \|\| ended=\$\?$/gm)?.length, 2);
+
+  // A promise that was looked at and found broken is said in these words, and it alone is final. A row that was
+  // never reached, or that ended in a refused request, is testnet's doing.
+  const mark = /grep -qF '([^']+)'/.exec(code)?.[1] ?? "nothing";
+  assert.ok(verdict("two settled", { "one was lost": true }).found.includes(mark));
+  assert.ok(!verdict("two settled", { "one was lost": false }).found.includes(mark));
 });
 
 test("the release workflow builds without rights, signs without code, and pins what it runs", () => {
@@ -1305,9 +1370,12 @@ test("the release workflow builds without rights, signs without code, and pins w
 
   // The agreed build: the same compiler and CLI as CI.
   const ci = readFileSync(".github/workflows/ci.yml", "utf8");
-  const rust = /RUST_VERSION: "([\d.]+)"/;
-  assert.equal(rust.exec(release)?.[1], rust.exec(ci)?.[1]);
-  const cli = /STELLAR_CLI_VERSION: "([\d.]+)"/.exec(release)?.[1];
-  assert.ok(cli !== undefined && ci.includes(`stellar/stellar-cli@v${cli}`), "the Stellar CLI versions differ");
-  assert.ok(release.includes(`# v${cli}\n        with:\n          version: \${{ env.STELLAR_CLI_VERSION }}`));
+  const agreed = (file: string, name: string) => new RegExp(`${name}: "([\\d.]+)"`).exec(file)?.[1];
+  for (const name of ["RUST_VERSION", "STELLAR_CLI_VERSION"]) {
+    assert.ok(agreed(release, name) !== undefined, name);
+    assert.equal(agreed(ci, name), agreed(release, name), `the two workflows differ in ${name}`);
+  }
+  for (const file of [release, ci]) {
+    assert.ok(file.includes(`# v${agreed(release, "STELLAR_CLI_VERSION")}\n        with:\n          version: \${{ env.STELLAR_CLI_VERSION }}`));
+  }
 });

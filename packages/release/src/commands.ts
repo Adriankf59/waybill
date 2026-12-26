@@ -1,8 +1,9 @@
 /**
- * The two commands of a release, as functions that return an exit code so a
- * test can call them.
+ * The commands of a release, as functions that return an exit code so a test
+ * can call them.
  *
  *   verify    compares a deployment manifest with the network and GitHub
+ *   evidence  looks up what the README cites on public sources
  *   manifest  writes the checksum file and build manifest for a built Wasm
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,6 +11,8 @@ import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { TESTNET_RPC_URL } from "../../sdk/src/index.ts";
+import { parseProofs } from "../../shop/src/proof.ts";
+import { askNobody, asking, checkCitations, citationLines, CITING, SITE, sourcesOf, tallyOf, type Ask, type Item } from "./citations.ts";
 import {
   buildManifest,
   checksumLine,
@@ -23,16 +26,26 @@ import {
 import { gather, type Sources } from "./evidence.ts";
 
 export const DEFAULT_MANIFEST = "deployments/testnet.json";
+/** The order proofs the site ships with. */
+const PUBLISHED_PROOFS = "web/lib/proofs.json";
 
 export const USAGE = `Usage:
   npm run verify:deployment [-- --strict] [--manifest <file>] [--rpc <url>] [--json]
   npm run verify:deployment -- --fixture <file> [--strict] [--json]
+  npm run verify:evidence [-- --strict] [--site <url>] [--offline] [--json]
   npm run release:manifest -- --wasm <file> --out <folder>
 
 verify:deployment prints PASS, FAIL or BLOCKED for each layer of evidence and
 ends with 1 when a layer failed. With --strict it ends with 1 unless every
 layer passed. A fixture is read from its file alone and is never reported as
-a reading of a network.`;
+a reading of a network.
+
+verify:evidence looks up every contract, transaction and page the README
+cites and prints PASS, FAIL or NOT CHECKED for each, and beside a transaction
+what it did, for you to hold against the line that cites it. It ends with 1
+when one failed, and with --strict unless every one passed. --site names
+another deployment than ${SITE};
+--offline lists what would be looked up and asks nobody.`;
 
 type Print = (line: string) => void;
 
@@ -101,6 +114,75 @@ export async function verifyCommand(argv: string[], print: Print, options: Verif
   if (report.failed) return 1;
   if (values.strict && !report.complete) {
     if (!values.json) print("--strict: this is not a complete match, so the command ends with an error.");
+    return 1;
+  }
+  return 0;
+}
+
+export interface EvidenceOptions {
+  /** The repository's root; a test names a folder of its own. */
+  root?: string;
+  /** How a source is asked; a test leaves out the pause between two tries. */
+  ask?: Ask;
+}
+
+/** An http address as it stands before its path, or null when `url` is not one. */
+function originOf(url: string): string | null {
+  const parsed = URL.canParse(url) ? new URL(url) : null;
+  return parsed !== null && /^https?:$/.test(parsed.protocol) ? parsed.origin : null;
+}
+
+/** Exit code 0: nothing failed (and, with --strict, everything was checked). 1: not so. 2: could not start. */
+export async function evidenceCommand(argv: string[], print: Print, options: EvidenceOptions = {}): Promise<number> {
+  let values;
+  try {
+    ({ values } = parseArgs({
+      args: argv,
+      options: {
+        site: { type: "string", default: SITE },
+        strict: { type: "boolean", default: false },
+        offline: { type: "boolean", default: false },
+        json: { type: "boolean", default: false },
+      },
+    }));
+  } catch (error) {
+    print(`${said(error)}\n\n${USAGE}`);
+    return 2;
+  }
+  const site = originOf(values.site);
+  if (site === null) {
+    print(`--site takes the address of a deployment, such as ${SITE}.`);
+    return 2;
+  }
+
+  const { json, offline, strict } = values;
+  const sources = sourcesOf(site);
+  let items: Item[];
+  try {
+    const root = options.root ?? ".";
+    const pages = Object.fromEntries(CITING.map((page) => [page, readFileSync(join(root, page), "utf8")]));
+    const deployment = parseDeployment(readJson(join(root, DEFAULT_MANIFEST)));
+    const { proofs } = parseProofs(readJson(join(root, PUBLISHED_PROOFS)));
+    if (!json) {
+      print(`${offline ? "Listing" : "Looking up"} what ${CITING.join(" and ")} cite. It takes no key and sends nothing but public ids and hashes.`);
+      for (const [name, address] of Object.entries(sources)) print(`  ${name.padEnd(7)}  ${address}`);
+      if (!offline && process.env.GITHUB_TOKEN) print("GitHub also gets the token in GITHUB_TOKEN, which raises how often it answers.");
+      print("");
+    }
+    items = await checkCitations({ pages, deployment, proofs, site }, offline ? askNobody : (options.ask ?? asking()));
+  } catch (error) {
+    print(said(error));
+    return 2;
+  }
+
+  const { pass, fail, notChecked } = tallyOf(items);
+  const complete = pass === items.length;
+  if (json) print(JSON.stringify({ checkedAt: new Date().toISOString(), sources, offline, strict, confirmed: complete, pass, fail, notChecked, items }, null, 2));
+  else for (const line of citationLines(items, offline)) print(line);
+
+  if (fail > 0) return 1;
+  if (strict && !complete) {
+    if (!json) print("--strict: not everything was checked, so the command ends with an error.");
     return 1;
   }
   return 0;
