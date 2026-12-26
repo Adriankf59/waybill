@@ -39,7 +39,7 @@ import {
   type RunTimes,
 } from "../lib/outage-run.ts";
 import { asksForRun, loadOrder, orderPath, placeOrder, switchShop, type OrderView } from "../lib/shop.ts";
-import { STRINGS } from "../lib/strings.ts";
+import { OwnWords, STRINGS } from "../lib/strings.ts";
 
 // The cards are React components: this file has no JSX of its own, and theirs is compiled to `React.createElement` here.
 (globalThis as { React?: unknown }).React = React;
@@ -630,9 +630,9 @@ test("an order's page shows the run's steps with their state in words, the secon
     assert.deepEqual([buttonsOf(still), stepsIn(still)[4]], [[en("run.continue")], ["now", "next"]]);
     assert.equal(/role="timer">40 s</.test(still), run !== null, "a run that ended keeps its seconds, and one that never was has none");
   }
-  // While the visitor approves a payment by hand it is on no ledger yet, and a run that went on then would make another.
+  // While the visitor approves a payment by hand it is on no ledger yet, and one that was sent and not heard of since may not be: a run that went on then would make another.
   assert.match(panel({ disabled: true }), /<button type="button" class="btn btn--blue btn--small" disabled="">/);
-  assert.match(readFileSync("web/components/shop.tsx", "utf8"), /disabled=\{flow\.phase === "confirm" \|\| flow\.phase === "sending"\}/);
+  assert.match(readFileSync("web/components/shop.tsx", "utf8"), /disabled=\{flow\.phase === "confirm" \|\| flow\.phase === "sending" \|\| flow\.phase === "unknown"\}/);
   const open = facts(answer({ on: true, refused: [] }), { purse: "held" });
   const failed = panel({ facts: open, run: { ...none, state: "failed", facts: open, why: "Transaction was not accepted", endedAt: 15_000 } });
   assert.ok(failed.includes(en("run.failed")) && failed.includes("Transaction was not accepted") && failed.includes(en("run.stopped.fine")));
@@ -645,6 +645,31 @@ test("an order's page shows the run's steps with their state in words, the secon
   assert.match(done, /role="timer">49 s in all</);
   // A run that went on after a reload has not seen the whole of it, and says what its seconds are of.
   assert.match(panel({ facts: shipped, run: { ...through, whole: false } }), /role="timer">49 s since it went on</);
+});
+
+test("why a step did not go through is said in the page's language when the app says it, and quoted when the shop, the wallet or the network does", async () => {
+  const on = world();
+  on.broken.set("pay", new OwnWords("pay.why.expired"));
+  const { end, facts: stood } = await play(on);
+  assert.deepEqual(end, { state: "failed", why: "pay.why.expired" });
+
+  const english = STRINGS.en;
+  for (const lang of ["en", "id"] as const) {
+    // Outside a browser the page's language is English, so for Indonesian that catalogue takes its place while the cards are drawn.
+    STRINGS.en = STRINGS[lang];
+    try {
+      for (const [why, said] of [["pay.why.expired", STRINGS[lang]["pay.why.expired"]], ["Friendbot refused GAAA: HTTP 503", "Friendbot refused GAAA: HTTP 503"]]) {
+        const [panel, offer] = [
+          draw(RunPanel, { run: { ...none, state: "failed", facts: stood, why }, facts: stood, notes: {}, disabled: false, onStop: () => undefined, onGoOn: () => undefined, children: "" }),
+          draw(RunOffer, { run: { ...none, state: "failed", why }, amount: "10.00", open: false, disabled: false, onStart: () => undefined, onStop: () => undefined }),
+        ];
+        assert.ok(panel.includes(`<b>${en("run.failed")}</b><small>${said}</small>`), panel);
+        assert.ok(offer.includes(`<b>${en("shop.openFailed")}</b><small>${said}</small>`), offer);
+      }
+    } finally {
+      STRINGS.en = english;
+    }
+  }
 });
 
 test("a run's button goes when it is pressed, and the keyboard's focus goes to the card's heading and not back to the top of the page", () => {

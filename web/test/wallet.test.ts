@@ -3,15 +3,16 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
-import { Account, Address, Asset, BASE_FEE, Contract, Keypair, nativeToScVal, Networks, Operation, scValToNative, TransactionBuilder, type xdr } from "@stellar/stellar-sdk";
+import { Account, Address, Asset, BASE_FEE, Contract, Keypair, nativeToScVal, Networks, Operation, rpc, scValToNative, SorobanDataBuilder, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 
 import { smallestPart } from "../../packages/reconciler/src/decide.ts";
 import { follow } from "../../packages/reconciler/src/reconcile.ts";
 import { MemoryVault, someone } from "../../packages/reconciler/test/ledger.ts";
-import { comparePositions, ContractError, depositAddress, parseEventId, type Invoice, type Receipt, type Signer, type Source } from "../../packages/sdk/src/index.ts";
+import { comparePositions, ContractError, depositAddress, isFeeBump, MAX_PLAIN_FEE, parseEventId, type Invoice, type Receipt, type Signable, type Signer, type Source } from "../../packages/sdk/src/index.ts";
 import { chain, XLM } from "../lib/config.ts";
 import { toView, type InvoiceView } from "../lib/data.ts";
-import { connectWallet, DEMO_ID, Declined, filledDemoWallet, payInvoice, payShown, pickerOptions, transferIn } from "../lib/wallet.ts";
+import { OwnWords, STRINGS } from "../lib/strings.ts";
+import { connectWallet, DEMO_ID, Declined, filledDemoWallet, payInvoice, payShown, pickerOptions, transferIn, Unconfirmed, type Wallet } from "../lib/wallet.ts";
 
 const keypair = Keypair.random();
 // The wallet keeps its key in the browser; with one there it asks no faucet.
@@ -654,6 +655,161 @@ test("the pay page and the demo shop's own button pay by that one way", () => {
   assert.match(page, /const came = await payShown\(wallet, vaultId, invoiceId, current, seen, \(\) => setPhase\("sending"\)\);\s+if \(!came\.paid\) \{[^}]*setSeen\(came\.seen\);[^}]*\}\)\);\s+setPhase\("connected"\);\s+return;/);
   assert.match(page, /toView\(vaultId, invoiceId, data\.invoice, linkMeta, Date\.now\(\), seen\)/);
   for (const file of ["web/components/pay.tsx", "web/components/shop.tsx"]) assert.doesNotMatch(readFileSync(file, "utf8"), /chain\.invoke\(|"transfer"/, file);
+  // A payment nobody has heard of is not called failed. Nor is it by the next press, when that one comes to nothing before it has found out.
+  assert.match(page, /if \(failure instanceof Unconfirmed \|\| phase === "unknown"\) setPhase\("unknown"\);\s+else setPhase\(failure instanceof Declined \? "declined" : "failed"\);\s+setError\(failure instanceof OwnWords \? failure\.key : reason\(failure\)\);/);
+});
+
+// --- once the wallet has signed ---------------------------------------------------------------
+
+/**
+ * `testnet` again, with the chain's own code to build a payment, send it and wait for it. `take` is what the RPC does with a
+ * signed transaction, and `result` what it says came of one. Nobody waits here: a pause is over at once.
+ */
+function sending(t: TestContext) {
+  browser(t, keypair.secret());
+  const net = Object.assign(testnet(t), {
+    /** The hash of every transaction that went out. */
+    out: [] as string[],
+    /** What the RPC asks for the transfer. */
+    fee: 1000n,
+    /** The wallet holds too little: the token refuses the transfer when it is simulated, and nobody is asked to sign. */
+    isPoor: false,
+    take: (): object => ({ status: "PENDING" }),
+    result: (): object => ({ status: "SUCCESS", ledger: LATEST + 1 }),
+  });
+  (chain.invoke as unknown as { mock: { restore(): void } }).mock.restore();
+  const server = {
+    getAccount: async (account: string) => new Account(account, String(net.sequence)),
+    simulateTransaction: async () => {
+      const answer = { id: "1", latestLedger: LATEST, events: [] };
+      if (net.isPoor) return rpc.parseRawSimulation({ ...answer, error: "HostError: Error(Contract, #10)\n\nEvent log" });
+      const transactionData = new SorobanDataBuilder().setResourceFee(net.fee).build().toXDR("base64");
+      return rpc.parseRawSimulation({ ...answer, minResourceFee: net.fee.toString(), transactionData, results: [{ auth: [], xdr: xdr.ScVal.scvVoid().toXDR("base64") }] });
+    },
+    sendTransaction: async (tx: Signable) => {
+      const hash = Buffer.from(tx.hash()).toString("hex");
+      net.out.push(hash);
+      return { hash, ...net.take() };
+    },
+    getTransaction: async () => net.result(),
+  };
+  for (const [name, answer] of Object.entries(server)) t.mock.method(chain.server, name as "getHealth", answer as unknown as typeof chain.server.getHealth);
+  t.mock.method(globalThis, "setTimeout", ((go: () => void) => void go()) as unknown as typeof setTimeout);
+  return net;
+}
+const lost = (error: unknown) => (): never => {
+  throw error;
+};
+
+// Found on 2026-12-26 by the last review. Whatever was no decline read "The transfer wasn't sent", also when the network had taken
+// the transaction and one look for its result had failed: whoever believed it and paid from another wallet paid twice.
+test("a payment that was signed and sent is called unconfirmed unless the network itself said no, and what goes wrong before that is told as it is", async (t) => {
+  const net = sending(t);
+  const shown = toView(VAULT, 7n, net.invoice as Invoice, null);
+  let signed = 0;
+  const press = async (wallet?: Wallet) => payShown(wallet ?? (await demo()), VAULT, 7n, shown, 0n, () => void (signed += 1));
+  const plain = (words: RegExp) => (error: unknown) => error instanceof Error && !(error instanceof Unconfirmed) && words.test(error.message);
+  const { take: taken, result: found } = net;
+
+  // It is in a ledger, or can get into one in the next minutes. What went wrong is kept; the RPC client throws plain objects too.
+  const open: [what: string, take: () => object, result: () => object, cause: RegExp][] = [
+    ["nobody could ask what came of it", taken, lost(new Error("timeout of 20000ms exceeded")), /timeout of 20000ms/],
+    ["no ledger had it within a minute", taken, () => ({ status: "NOT_FOUND" }), /did not show up in time/],
+    ["the connection was lost as it went out", lost({ code: -32000, message: "socket hang up" }), found, /socket hang up/],
+  ];
+  for (const [what, take, result, cause] of open) {
+    Object.assign(net, { take, result });
+    await assert.rejects(press(), (error: unknown) => error instanceof Unconfirmed && error.key === "pay.unknown" && cause.test((error.cause as Error).message), what);
+  }
+  assert.deepEqual([signed, net.out.length], [3, 3]);
+  // The run pays the same way, and is told the same.
+  await assert.rejects(payInvoice(await demo(), VAULT, 7n), Unconfirmed);
+
+  // The network's own no: it did not take the transaction, it had no room for it, or it failed in a ledger. Nothing was paid.
+  const refused: [take: () => object, result: () => object, words: RegExp][] = [
+    [() => ({ status: "ERROR" }), found, /^Transaction was not accepted: ERROR/],
+    [() => ({ status: "TRY_AGAIN_LATER" }), found, /^Transaction was not accepted: TRY_AGAIN_LATER/],
+    [taken, () => ({ status: "FAILED", ledger: LATEST + 1 }), /failed in ledger/],
+  ];
+  for (const [take, result, words] of refused) {
+    Object.assign(net, { take, result });
+    await assert.rejects(press(), plain(words), String(words));
+  }
+
+  // Before the wallet has signed nothing goes out, whatever goes wrong.
+  signed = net.out.length = 0;
+  net.broken = new Error("fetch failed");
+  await assert.rejects(press(), plain(/fetch failed/));
+  net.broken = null;
+  await assert.rejects(press(await demo(false)), Declined);
+  assert.deepEqual([signed, net.out.length], [0, 0]);
+  // A fee that the transaction has no room for goes into a fee bump, which is signed after it. Without that one nothing goes out either.
+  net.fee = MAX_PLAIN_FEE;
+  Object.assign(net, { take: taken, result: lost(new Error("timeout of 20000ms exceeded")) });
+  const whole = await demo();
+  const closed: Wallet = { ...whole, signTransaction: async (tx, networkPassphrase) => (isFeeBump(tx) ? lost(new Error("The window was closed"))() : whole.signTransaction(tx, networkPassphrase)) };
+  await assert.rejects(press(closed), plain(/The window was closed/));
+  assert.deepEqual([signed, net.out.length], [1, 0]);
+  await assert.rejects(press(whole), Unconfirmed);
+  assert.equal(net.out.length, 1);
+});
+
+test("pressed again, a payment that nobody had heard of is found on the ledger, also from a wallet that has nothing left to pay with", async (t) => {
+  const net = sending(t);
+  const shown = toView(VAULT, 7n, net.invoice as Invoice, null);
+  let signed = 0;
+  const press = async () => payShown(await demo(), VAULT, 7n, shown, 0n, () => void (signed += 1));
+  net.result = lost(new Error("timeout of 20000ms exceeded"));
+  await assert.rejects(press(), Unconfirmed);
+
+  // It got into a ledger all the same. Nothing is signed a second time.
+  const hash = net.out[0] as string;
+  net.transfer({ tx: hash });
+  const there = { paid: true, fresh: false, tx: { hash, ledger: LATEST - 1 } };
+  assert.deepEqual(await press(), there);
+  // Test funds are bought to the unit, so the wallet that has paid holds nothing, and the token refuses another transfer from it.
+  net.isPoor = true;
+  assert.deepEqual(await press(), there);
+  assert.deepEqual(await payInvoice(await demo(), VAULT, 7n), { tx: hash, fresh: false });
+  assert.deepEqual([signed, net.out.length], [1, 1]);
+
+  // With no such payment there, or a ledger that is not read, the refusal is what there is to tell.
+  net.transfers.length = 0;
+  await assert.rejects(press(), ContractError);
+  net.broken = new Error("fetch failed");
+  await assert.rejects(press(), ContractError);
+});
+
+// Found on 2026-12-26 by the same review: these were in English on the Indonesian page as well.
+test("what the app says itself of a payment it does not make is a line in both languages, and the error carries its key", async (t) => {
+  browser(t, keypair.secret());
+  const net = testnet(t);
+  const open = net.invoice as Invoice;
+  const why = async () => payInvoice(await demo(), VAULT, 7n).then(() => null, (error: unknown) => (error instanceof OwnWords ? error.key : error));
+  const cases: [Invoice | null, string][] = [
+    [null, "proof.why.no-invoice"],
+    [{ ...open, expiresAt: 1n }, "pay.why.expired"],
+    [{ ...open, status: "Cancelled" }, "pay.why.cancelled"],
+    [{ ...open, status: "Refunded" }, "pay.why.refunded"],
+    // The released contract opens no invoice of nothing. One that only looks like it can say that it has one.
+    [{ ...open, amount: 0n }, "pay.qrClosed"],
+  ];
+  for (const [invoice, key] of cases) {
+    net.invoice = invoice;
+    assert.equal(await why(), key);
+  }
+
+  // No sentence is left beside those but one that cannot reach a page: the app is set to testnet.
+  const source = readFileSync("web/lib/wallet.ts", "utf8");
+  assert.deepEqual([...source.matchAll(/new Error\(["`]([^"`]*)/g)].map(([, words]) => words), ["The demo wallet is for testnet only"]);
+  const named = [...source.matchAll(/(?:new OwnWords|super)\("((?:pay|proof)\.[\w.-]+)"/g)].map(([, key]) => key as string);
+  const keys = new Set([...cases.map(([, key]) => key), ...named]);
+  assert.ok(["pay.unknown", "pay.why.behind", "pay.why.price"].every((key) => keys.has(key)), [...keys].join());
+  for (const key of keys) {
+    assert.ok((STRINGS.id[key] ?? "") !== "" && STRINGS.id[key] !== STRINGS.en[key], key);
+    assert.equal(new OwnWords(key).message, STRINGS.en[key], key);
+  }
+  assert.deepEqual(Object.keys(STRINGS.en).filter((key) => key.startsWith("pay.why.") && !keys.has(key)), []);
 });
 
 // --- what a wallet may do here ---------------------------------------------------------------

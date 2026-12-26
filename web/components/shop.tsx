@@ -452,8 +452,8 @@ function OrderBoard({
           run={mine ? run : null}
           facts={facts}
           notes={runNotes(t, { order, purse: facts.purse, refused: model.shop.refused, paymentTx, settleTx, file, seconds })}
-          // A payment the visitor is approving by hand is not on the ledger yet: the run would make another one.
-          disabled={flow.phase === "confirm" || flow.phase === "sending"}
+          // A payment the visitor is approving by hand is not on the ledger yet, and one that was sent may not be: the run would make another one.
+          disabled={flow.phase === "confirm" || flow.phase === "sending" || flow.phase === "unknown"}
           onStop={run.stop}
           onGoOn={() => run.start({ ...facts, purse: null })}
         >

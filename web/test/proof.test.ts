@@ -1784,6 +1784,29 @@ test("V07 with the events dropped and no recording to be had, Horizon is still a
   privateFree(live, seen);
 });
 
+// Found on 2026-12-26 by the last review: "Transfer 1 succeeded", said of the second one, passed for a word about the first, which nobody had asked about.
+test("PROOF-1 Horizon's line about a transfer has the number the transfer has among the payments, also when one before it has no transaction to ask about", () => {
+  const { sim, id } = vaultOf();
+  sim.pay(id, 40_000_000n);
+  sim.pay(id, 60_000_000n);
+  const whole = evidenceOf(sim, id);
+  const read = whole.events.read ? whole.events.value : assert.fail();
+  const [first, second] = [0, 1].map((at) => ({ ...(read.transfers[at] ?? assert.fail()), txHash: ["a1", "b2"][at]?.repeat(32) as string })) as [(typeof read.transfers)[number], (typeof read.transfers)[number]];
+  /** The receipt of what was read of the transfers, and the page with Horizon's word on each that has a transaction. */
+  const seen = (...transfers: typeof read.transfers) => {
+    const events = { ...read, transfers, ledgers: transfers.map(({ ledger }): LedgerRange => [ledger, ledger]), complete: transfers.length === 2 };
+    const made = receipt(proofOf(), verifyProof(proofOf(), { ...whole, events: { read: true, value: events } }, DEPLOYMENT, NOW));
+    const answers = new Map<string, HorizonAnswer>(
+      transfers.map((one) => [one.txHash, { successful: true, ledger: one.ledger, closedAt: "2026-12-20T11:59:00Z", transfers: [{ asset: XLM, from: PAYER, to: VAULT, amount: one.amount, muxId: id.toString() }] }]),
+    );
+    const said = [...drawn(withHorizon(made, answers, CHECKED_AT)).matchAll(/<p>(Transfer \d) succeeded in ledger .*? It moved ([\d.]+ XLM) to this invoice's address\./g)].map(([, name, moved]) => `${name}: ${moved}`);
+    return { payments: made.ledger.payments.map(({ amount, tx }) => [amount, tx]), said };
+  };
+  assert.deepEqual(seen(first, second), { payments: [["40000000", first.txHash], ["60000000", second.txHash]], said: ["Transfer 1: 4.00 XLM", "Transfer 2: 6.00 XLM"] });
+  // The first part was paid in a ledger that neither the RPC nor a recording has any more.
+  assert.deepEqual(seen(second), { payments: [["40000000", null], ["60000000", second.txHash]], said: ["Transfer 2: 6.00 XLM"] });
+});
+
 test("V08 what Horizon sends is read strictly: another transaction, another shape or half an answer is no answer", async () => {
   const hash = "7be4cff2630aea450ec0462f8aba945956b294990e93da013bf11687c45edf61";
   const good = () => answered(hash, PAID_IN, "2026-12-21T03:31:51Z", [{ from: PAYER, to: VAULT, amount: "2.0000000", mux: "1" }]);

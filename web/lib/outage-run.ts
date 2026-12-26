@@ -13,6 +13,7 @@
 import { errorText } from "../../packages/reconciler/src/errors.ts";
 import type { Mark } from "./order.ts";
 import type { OrderView } from "./shop.ts";
+import { OwnWords } from "./strings.ts";
 import { reason } from "./ui.ts";
 
 /** What a run goes through, in the order it happens. */
@@ -193,7 +194,7 @@ async function make(move: RunMove, { shop, wallet, pause }: RunDeps, signal: Abo
 
 const throughIn = (facts: RunFacts) => stepsOf(facts).flatMap(({ key, mark }) => (mark === "done" ? [key] : []));
 
-/** How a run ended. `why` is the reason the last step did not go through, in the words of whoever refused it. */
+/** How a run ended. `why` is the reason the last step did not go through: the key of the app's own line, or the words of whoever refused it. */
 export type RunEnd = { state: "done" | "stopped" } | { state: "failed"; why: string };
 
 /**
@@ -221,7 +222,7 @@ export async function runOutage(
       facts = { ...facts, ...(await make(move, deps, signal)) };
     } catch (error) {
       // A payment that the stop kept from being signed did not fail.
-      return signal.aborted ? { state: "stopped" } : { state: "failed", why: reason(errorText(error)) };
+      return signal.aborted ? { state: "stopped" } : { state: "failed", why: error instanceof OwnWords ? error.key : reason(errorText(error)) };
     }
     const seconds = Math.floor((deps.now() - began) / 1000);
     const fresh = throughIn(facts).filter((key) => !before.includes(key) && times[key] === undefined);

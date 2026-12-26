@@ -36,7 +36,7 @@ export interface OutageRun extends RunClock {
   /** `none` before one was started on this page. `stopping` while what was under way at the stop is seen through. */
   state: "none" | "going" | "stopping" | RunEnd["state"];
   facts: RunFacts;
-  /** Why the last step did not go through. */
+  /** Why the last step did not go through, as `RunEnd` has it. Drawn through `t`, which leaves what is no key as it is. */
   why: string;
   /** Null until it has. */
   endedAt: number | null;
@@ -272,7 +272,7 @@ export function RunOffer({
         <p>{t("run.offer.fine", { amount })}</p>
       </div>
       <div className="run__do" aria-live="polite">
-        {run.state === "failed" && run.facts.order === null ? <Message kind="bad" title={t("shop.openFailed")} detail={run.why} /> : null}
+        {run.state === "failed" && run.facts.order === null ? <Message kind="bad" title={t("shop.openFailed")} detail={t(run.why)} /> : null}
         {going ? (
           <>
             <span className="btn btn--wait">
@@ -346,7 +346,7 @@ export function RunPanel({
           </>
         ) : over ? null : (
           <>
-            <Message kind={failed ? "bad" : ""} title={t(failed ? "run.failed" : "run.stopped")} detail={failed ? run.why : undefined} />
+            <Message kind={failed ? "bad" : ""} title={t(failed ? "run.failed" : "run.stopped")} detail={failed ? t(run.why) : undefined} />
             <button type="button" className="btn btn--blue btn--small" disabled={disabled} onClick={onGoOn}>
               {t("run.continue")}
             </button>

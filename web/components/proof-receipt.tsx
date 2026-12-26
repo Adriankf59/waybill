@@ -251,6 +251,8 @@ function LedgerPanel({ receipt, words }: { receipt: PublicReceipt; words: Words 
   // Under the settlement: that it came from the recording, or why a paid invoice's could not be shown.
   const note = settlementNote(receipt);
   const over = ledger.invoice === null ? 0n : BigInt(ledger.invoice.received) - BigInt(ledger.invoice.asked);
+  // Horizon's lines start with the transfers that have a transaction to ask about (`withHorizon`), and each keeps the number it has in the list of payments.
+  const numbers = ledger.payments.flatMap((payment, index) => (payment.tx === null ? [] : [index + 1]));
   return (
     <section className="card panel" aria-labelledby="proof-ledger">
       <PanelHead id="proof-ledger" title={t("proof.ledger")} who={t(SOURCES[column])} />
@@ -333,7 +335,7 @@ function LedgerPanel({ receipt, words }: { receipt: PublicReceipt; words: Words 
         <Section title={t("proof.h.horizon")} sources={["horizon"]} column={column}>
           <ul className="proof__checks">
             {receipt.horizon.transactions.map((line, index) => (
-              <HorizonCheck key={`${line.of} ${index}`} line={line} n={index + 1} words={words} />
+              <HorizonCheck key={`${line.of} ${index}`} line={line} n={numbers[index] ?? index + 1} words={words} />
             ))}
           </ul>
           <p className="invoice__fine proof__second">{t("proof.horizon.fine")}</p>

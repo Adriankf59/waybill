@@ -49,7 +49,7 @@ export function LangToggle() {
   const { lang, setLang } = useLanguage();
   const languages: Language[] = ["en", "id"];
   return (
-    <div className="lang" role="group" aria-label="Language">
+    <div className="lang" role="group" aria-label={lang === "id" ? "Bahasa" : "Language"}>
       {languages.map((code) => (
         <button key={code} type="button" aria-pressed={lang === code} onClick={() => setLang(code)}>
           {code.toUpperCase()}

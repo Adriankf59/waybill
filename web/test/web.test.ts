@@ -13,6 +13,7 @@ import {
   encodeMeta,
   findStrays,
   History,
+  idFromLink,
   loadPaidRecord,
   metaFromLink,
   metaHash,
@@ -177,7 +178,7 @@ test("the pay page says an invoice cannot be paid only of one it has read and fo
 
   // The page takes its word from here, starts from nothing else, and says "encodes the address above" only with an address above.
   const source = readFileSync("web/components/pay.tsx", "utf8");
-  assert.match(source, /const qr = qrWord\(\{ named: vaultId !== null && invoiceId !== null, loaded: data\.loaded, status: invoice\?\.status \?\? null, sent: phase === "sent" \}\);/);
+  assert.match(source, /const qr = qrWord\(\{ named: vaultId !== null && invoiceId !== null, loaded: data\.loaded, status: invoice\?\.status \?\? null, sent: isOut\(phase\) \}\);/);
   assert.doesNotMatch(source, /pay\.qr(Closed|Paid|Sent|Wait|None)?"/);
   assert.match(source, /\{invoice === null \? null : <small>\{t\("pay\.qrNote"\)\}<\/small>\}/);
 });
@@ -225,6 +226,15 @@ test("a pay link opens the static pay page and carries the details it was given"
   assert.equal(link.searchParams.get("id"), "7");
   assert.equal(metaFromLink(link.searchParams.get("d")), META);
   assert.equal(new URL(payLink(VAULT, 7n, null, "https://waybill.example")).searchParams.has("d"), false);
+});
+
+// Found on 2026-12-26 by the last review: with a number of twenty digits that is too large, the page said for ever that the network was out of reach.
+test("a pay link names an invoice only by a number that an invoice can have", () => {
+  const largest = 2n ** 64n - 1n;
+  assert.deepEqual(["1", "0042", largest.toString()].map(idFromLink), [1n, 42n, largest]);
+  for (const none of [(largest + 1n).toString(), "9".repeat(20), "9".repeat(21), "0", "", "-1", "1.5", "1e3", "0x10", " 7", null]) assert.equal(idFromLink(none), null, String(none));
+  // A number that is none leaves the page without an invoice, and it says that the link does not say which one.
+  assert.match(readFileSync("web/components/pay.tsx", "utf8"), /const invoiceId = idFromLink\(params\.get\("id"\)\);/);
 });
 
 test("copy falls back to English, then to the key, and fills in values", () => {

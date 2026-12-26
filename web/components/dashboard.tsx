@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { recordedOnly } from "../../packages/reconciler/src/report.ts";
 import { verify } from "../../packages/reconciler/src/verify.ts";
 import {
+  CallRefused,
   ContractError,
   ledgerOf,
   PUBLISHED_WASM_HASH,
@@ -108,6 +109,23 @@ const codeOf = (contract: string) => assetOf(contract)?.code ?? shorten(contract
  * is one, so that it can be tried out here.
  */
 export const vaultCode = (named: string, env: string | undefined = process.env.NODE_ENV): string => (env === "development" ? named : PUBLISHED_WASM_HASH);
+
+/** So often a node that is behind a vault's deployment is asked again, once a poll: for half a minute. */
+const BEHIND_LOOKS = 6;
+
+/**
+ * Whether what reading a vault's configuration failed with says that there is
+ * no vault at the contract id. Network trouble does not. Nor does a node that
+ * has not got to the ledger the vault was deployed in from this browser
+ * (`fromLedger`): it says the same of a vault that is there. `behind` counts
+ * how often one did, and after `BEHIND_LOOKS` its word is taken: a reset of
+ * testnet takes the vault away, and every node is that far behind for months.
+ */
+export function saysNoVault(error: unknown, fromLedger: number, behind: { current: number }): boolean {
+  if (!(error instanceof ContractError) && !/MissingValue|not found|non-existent/i.test(reason(error))) return false;
+  const isBehind = error instanceof CallRefused && (error.ledger ?? 0) < fromLedger;
+  return !isBehind || behind.current++ >= BEHIND_LOOKS;
+}
 
 /** The vault named by the link, or the last one that was deployed or opened by hand here when the link names none. */
 function chosenVault(params: URLSearchParams): string | null {
@@ -297,6 +315,8 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
   );
 
   const refreshing = useRef(false);
+  /** How often a node that is behind the vault's deployment has said that there is no such vault. */
+  const behind = useRef(0);
   /** Reads the vault again. Resolves true once the vault has been read. */
   const refresh = useCallback(async (): Promise<boolean> => {
     if (vault === null || vaultId === null || refreshing.current || dataRef.current.status === "missing") return false;
@@ -308,8 +328,8 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
           config = await vault.config();
           vaultPrefs.opened(vaultId, true);
         } catch (error) {
-          // A contract id with no vault behind it. Network trouble just retries.
-          if (/MissingValue|not found|non-existent/i.test(reason(error)) || error instanceof ContractError) {
+          // A contract id with no vault behind it. Anything else is asked again on the next tick.
+          if (saysNoVault(error, prefs.fromLedger ?? 0, behind)) {
             setData((now) => ({ ...now, status: "missing" }));
             vaultPrefs.opened(vaultId, false);
             return false;
@@ -333,7 +353,7 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
       refreshing.current = false;
       void refreshService(config);
     }
-  }, [vault, vaultId, refreshService]);
+  }, [vault, vaultId, prefs, refreshService]);
 
   const transfersRunning = useRef(false);
   const refreshTransfers = useCallback(async () => {
@@ -1043,7 +1063,7 @@ export function InvoiceTable(props: {
   return (
     <section className="card">
       <div className="table__tools">
-        <div className="filters" role="group" aria-label="Status">
+        <div className="filters" role="group" aria-label={t("dash.thStatus")}>
           {FILTERS.map((filter) => {
             const count = all.filter((invoice) => matches(invoice, filter)).length;
             const label = filter === "all" ? t("dash.all") : filter === "attention" ? t("dash.attention") : t(`status.${filter}`);
@@ -1058,7 +1078,7 @@ export function InvoiceTable(props: {
           className="search"
           type="search"
           placeholder={t("dash.search")}
-          aria-label="Search invoices"
+          aria-label={t("dash.searchName")}
           value={props.query}
           onChange={(event) => props.onQuery(event.target.value)}
         />

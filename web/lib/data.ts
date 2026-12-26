@@ -12,6 +12,7 @@ import {
   firstInvoiceLedger,
   held,
   ledgerOf,
+  MAX_INVOICE_ID,
   mergeEvents,
   mergeRanges,
   parseEventId,
@@ -100,6 +101,13 @@ export const matchingMeta = (invoice: Invoice, candidates: string[]): string | n
 
 /** Details from a pay link's `d` parameter, still unchecked. */
 export const metaFromLink = (param: string | null) => (param === null ? null : fromParam(param));
+
+/** The invoice number in a pay link's `id` parameter, or null when no invoice can have it. The vault's client throws on one that is too large. */
+export function idFromLink(param: string | null): bigint | null {
+  if (param === null || !/^\d{1,20}$/.test(param)) return null;
+  const id = BigInt(param);
+  return id >= 1n && id <= MAX_INVOICE_ID ? id : null;
+}
 
 /* ------------------------------------------------------------- this device */
 

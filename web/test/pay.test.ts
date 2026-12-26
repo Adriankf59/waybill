@@ -12,12 +12,13 @@ import { someone, XLM } from "../../packages/reconciler/test/ledger.ts";
 import { type Invoice } from "../../packages/sdk/src/index.ts";
 import { checkedMeta, encodeMeta, isDescription, isName, metaHash, toView, type InvoiceView, type PaidRecord } from "../lib/data.ts";
 import { money } from "../lib/format.ts";
-import { STRINGS } from "../lib/strings.ts";
+import { STRINGS, type Language } from "../lib/strings.ts";
 import { appText, shorten, type Vars } from "../lib/ui.ts";
 
 (globalThis as { React?: unknown }).React = React;
 type View = (props: Record<string, unknown>) => React.ReactNode;
-const { GivenName, LeastPart, PayActions, ReceiptBlock } = (await import(String("../components/pay.tsx"))) as Record<"GivenName" | "LeastPart" | "PayActions" | "ReceiptBlock", View>;
+type Steps = (input: Record<string, unknown>) => [title: string, sub: string, state: string][];
+const { GivenName, LeastPart, PayActions, progress, Qr, ReceiptBlock } = (await import(String("../components/pay.tsx"))) as Record<"GivenName" | "LeastPart" | "PayActions" | "Qr" | "ReceiptBlock", View> & { progress: Steps };
 
 const VAULT = "CAT6N25UOQZSIDRUGNPC2YYUIMA5RD6CLZHOSRHMKAECFYJTZABUBNIF";
 const [OWNER, PAYOUT, PAYER] = [3, 4, 5].map(someone) as [string, string, string];
@@ -26,6 +27,17 @@ const TX = "ab".repeat(32);
 
 const en = (key: string, vars?: Vars) => appText("en", key, vars);
 const draw = (view: View, props: Record<string, unknown>) => renderToStaticMarkup(React.createElement(view, props)).replaceAll("&#x27;", "'").replaceAll("&amp;", "&");
+const LANGUAGES: Language[] = ["en", "id"];
+/** `draw` for a page in `lang`. Outside a browser the page's language is English, so for Indonesian that catalogue takes its place while it is drawn. */
+function drawIn(lang: Language, view: View, props: Record<string, unknown>): string {
+  const english = STRINGS.en;
+  STRINGS.en = STRINGS[lang];
+  try {
+    return draw(view, props);
+  } finally {
+    STRINGS.en = english;
+  }
+}
 
 /** An invoice whose vault stores the hash of these details, as the vault of whoever wrote them does. */
 const about = (merchant: string, description: string, more: Partial<Invoice> = {}) => {
@@ -94,6 +106,31 @@ test("W-06 the receipt says in full which address the money was paid out to", ()
   assert.match(readFileSync("web/components/pay.tsx", "utf8"), /\[t\("prog\.paidOut", \{ merchant \}\), input\.payout === null \? "" : shorten\(input\.payout, 6\), "done"\]/);
 });
 
+/** The keys of every list that is drawn somewhere under `node`, list by list. */
+function listsIn(node: React.ReactNode): (string | null)[][] {
+  if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return [];
+  return [node.props.children].flat().flatMap((child: unknown) => {
+    if (!Array.isArray(child)) return listsIn(child as React.ReactNode);
+    return [child.map((one: React.ReactElement) => one.key), ...child.flatMap((one: React.ReactElement) => listsIn(one))];
+  });
+}
+
+test("PAY-4 every payment on a receipt is a row of its own, also when one transaction holds two of them or two were not read", () => {
+  for (const txHash of [TX, null]) {
+    const payment = { amount: PRICE / 2n, ledger: 100, from: PAYER, txHash };
+    const record: PaidRecord = { paidAt: Date.UTC(2026, 11, 26), settleTx: TX, payout: PAYOUT, net: PRICE, fee: 0n, payments: [payment, { ...payment }], recorded: false };
+    let lists: (string | null)[][] = [];
+    // The receipt takes its words from a hook, so it is looked at while it is drawn.
+    draw(() => {
+      const receipt = ReceiptBlock({ record, code: "XLM" });
+      lists = listsIn(receipt);
+      return receipt;
+    }, {});
+    assert.ok(lists.some((keys) => keys.length === 2), JSON.stringify(lists));
+    for (const keys of lists) assert.equal(new Set(keys).size, keys.length, keys.join(" "));
+  }
+});
+
 /** What the pay page's buttons go by, for an invoice at this point. */
 const flow = (invoice: InvoiceView, more: Record<string, unknown> = {}) => ({
   invoice,
@@ -137,6 +174,44 @@ test("W-07 a payment that is on the ledger already is said to be, and what is as
   assert.ok(sent.includes(en("pay.sent")) && !sent.includes(en("pay.already")));
   assert.ok(found.includes(en("pay.already")) && !found.includes(en("pay.sent")));
   for (const page of [sent, found]) assert.ok(page.includes(`/tx/${TX}`) && !page.includes(asks("10.00")));
+});
+
+// Found on 2026-12-26 by the last review. The page said "The transfer wasn't sent" of a payment the network had taken, beside a button
+// that copies the address for another wallet. Which failures leave it open is in wallet.test.ts.
+test("PAY-1 a payment that was signed and sent, and that nobody has heard of since, is not called unsent, and nothing on the page asks for another one", () => {
+  const { json, invoice } = about("Toko Kopi Senja", "Order 7");
+  const view = toView(VAULT, 7n, invoice, json);
+  for (const lang of LANGUAGES) {
+    const say = (key: string) => STRINGS[lang][key] as string;
+    const page = drawIn(lang, PayActions, { flow: flow(view, { phase: "unknown", error: "pay.unknown" }) });
+    assert.ok(page.includes(`<b>${say("pay.unknown")}</b><small>${say("pay.unknownAsk")}</small>`) && !page.includes(say("pay.failed")), page);
+    // The one button there is looks for the payment before it pays, and the line above calls it by its name.
+    assert.deepEqual([...page.matchAll(/<button[^>]*>.*?<span>(.*?)<\/span><\/button>/g)].map(([, label]) => label), [say("pay.tryAgain")]);
+    assert.ok(say("pay.unknownAsk").includes(`“${say("pay.tryAgain")}”`), lang);
+    const steps = progress({ invoice: view, phase: "unknown", merchant: "Toko Kopi Senja", tx: null, payout: null, wallet: null, balance: 0n, code: "XLM", wrongNetwork: false, noTrust: false, poor: false, t: say, lang });
+    assert.deepEqual(steps.slice(1, 3), [[say("prog.unknown"), say("prog.unknownSub"), "now"], [say("prog.seen"), "", "todo"]]);
+  }
+  // Neither the line under the address nor the code beside it asks for a payment meanwhile. The vault's word ends it, as it ends the wait for one that arrived.
+  assert.equal(draw(LeastPart, { flow: flow(view, { phase: "unknown", data: { invoice } }) }), "");
+  const source = readFileSync("web/components/pay.tsx", "utf8");
+  assert.match(source, /const isOut = \(phase: Phase\) => phase === "sent" \|\| phase === "unknown";/);
+  assert.match(source, /if \(found\?\.status === "Paid"\) setPhase\(\(now\) => \(isOut\(now\) \? "idle" : now\)\);/);
+  const paid = toView(VAULT, 7n, { ...invoice, status: "Paid", received: PRICE, paidOut: PRICE }, json);
+  assert.ok(draw(PayActions, { flow: flow(paid, { phase: "unknown" }) }).includes(en("pay.paidFull")));
+});
+
+test("I18N-1 why a payment was not made is said in the page's language when the app says it, and quoted when a wallet or the network does", () => {
+  const { json, invoice } = about("Toko Kopi Senja", "Order 7");
+  for (const lang of LANGUAGES) {
+    const why = (error: string) => /<small>(.*?)<\/small>/.exec(drawIn(lang, PayActions, { flow: flow(toView(VAULT, 7n, invoice, json), { phase: "failed", error }) }))?.[1];
+    for (const key of ["pay.why.expired", "pay.why.behind"]) assert.equal(why(key), STRINGS[lang][key]);
+    for (const words of ["timeout of 20000ms exceeded", "Transaction was not accepted: ERROR txBadSeq"]) assert.equal(why(words), words);
+  }
+});
+
+test("A11Y-1 the picture of the code is named in the page's language, and there is none to name without an address", () => {
+  for (const lang of LANGUAGES) assert.ok(drawIn(lang, Qr, { text: "WABC" }).includes(`role="img" aria-label="${STRINGS[lang]["pay.qrName"]}"`), lang);
+  assert.equal(draw(Qr, { text: null }), '<svg viewBox="0 0 33 33" aria-hidden="true"></svg>');
 });
 
 // Found on 2026-12-24 by the last review. The reconciler passes over a part under a floor of its own, and for good, and the page did
@@ -204,9 +279,10 @@ test("FS-03 the rule the pages take from the reconciler brings nothing of Node's
   }
 });
 
-test("W-06 W-07 FS-03 every line these states add is written in English and in Indonesian, with the same blanks", () => {
+test("W-06 W-07 FS-03 PAY-1 every line these states add is written in English and in Indonesian, with the same blanks", () => {
   const blanks = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map(([, name]) => name).sort();
-  for (const key of ["pay.givenName", "pay.least", "pay.coming", "pay.already", "pay.badDesc", "receipt.paidOut", "new.errDesc", "setup.errName"]) {
+  const unknown = ["pay.unknown", "pay.unknownAsk", "prog.unknown", "prog.unknownSub"];
+  for (const key of ["pay.givenName", "pay.least", "pay.coming", "pay.already", "pay.badDesc", "receipt.paidOut", "new.errDesc", "setup.errName", ...unknown]) {
     const [english, indonesian] = [STRINGS.en[key] as string, STRINGS.id[key] as string];
     assert.ok(english?.length > 0 && indonesian?.length > 0 && english !== indonesian, key);
     assert.deepEqual(blanks(indonesian), blanks(english), key);

@@ -6,6 +6,7 @@ import { Address, Asset, Operation, scValToNative, type Transaction } from "@ste
 import type { KnownAsset, Receipt, Signer } from "../../packages/sdk/src/index.ts";
 import { chain, HORIZON } from "./config.ts";
 import { toAmountText } from "./format.ts";
+import { OwnWords } from "./strings.ts";
 
 export interface Holding {
   /** Smallest units held; 0 when it cannot hold the asset yet. */
@@ -51,11 +52,11 @@ export async function quoteInXlm(known: KnownAsset, amount: bigint): Promise<{ s
     destination_amount: toAmountText(amount),
   });
   const response = await fetch(`${HORIZON}/paths/strict-receive?${query}`);
-  if (!response.ok) throw new Error(`No DEX quote (HTTP ${response.status})`);
+  if (!response.ok) throw new OwnWords("pay.swap.noQuote");
   type Hop = { asset_type: string; asset_code?: string; asset_issuer?: string };
   const body = (await response.json()) as { _embedded?: { records?: { source_amount: string; path: Hop[] }[] } };
   const best = body._embedded?.records?.[0];
-  if (best === undefined) throw new Error("No DEX path from XLM");
+  if (best === undefined) throw new OwnWords("pay.swap.noPath");
   const [whole = "0", fraction = ""] = best.source_amount.split(".");
   const quoted = BigInt(whole) * 10_000_000n + BigInt(fraction.padEnd(7, "0").slice(0, 7));
   return {

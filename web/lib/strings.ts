@@ -2,6 +2,21 @@
 // marks a value filled in at render time.
 export type Language = "en" | "id";
 
+/**
+ * A failure that the app words itself. It carries the key of its line, so that
+ * the page says it in the reader's language; `message` is the English one. What
+ * a wallet, the network or the shop says for itself is quoted as it came.
+ */
+export class OwnWords extends Error {
+  constructor(
+    readonly key: string,
+    options?: ErrorOptions,
+  ) {
+    super(STRINGS.en[key] ?? key, options);
+    this.name = "OwnWords";
+  }
+}
+
 export const STRINGS: Record<Language, Record<string, string>> = {
   en: {
     "status.awaiting": "Awaiting",
@@ -82,6 +97,7 @@ export const STRINGS: Record<Language, Record<string, string>> = {
     "pay.missingAsk": "Check the link, or ask the sender for a new one.",
     "pay.qr": "Scan with a wallet that can send to W addresses",
     "pay.qrNote": "Encodes the address above.",
+    "pay.qrName": "QR code of the deposit address",
     "pay.qrSent": "Payment already sent for this invoice",
     "pay.qrPaid": "This invoice is paid",
     "pay.qrClosed": "This invoice can’t be paid",
@@ -103,6 +119,8 @@ export const STRINGS: Record<Language, Record<string, string>> = {
     "prog.paidOut": "Paid out to {merchant}",
     "prog.declined": "Request declined",
     "prog.declinedSub": "nothing was sent",
+    "prog.unknown": "Signed and sent",
+    "prog.unknownSub": "no confirmation yet",
     "prog.poor": "Wallet needs more {asset}",
     "prog.trust": "Wallet needs a {asset} trustline",
     "prog.trustSub": "one-time setup in the wallet",
@@ -141,6 +159,7 @@ export const STRINGS: Record<Language, Record<string, string>> = {
     "dash.countOne": "{asset} · 1 invoice",
     "dash.all": "All",
     "dash.search": "Search by number or description",
+    "dash.searchName": "Search invoices",
     "dash.thInvoice": "Invoice",
     "dash.thDesc": "Description",
     "dash.thAmount": "Amount",
@@ -215,6 +234,15 @@ export const STRINGS: Record<Language, Record<string, string>> = {
     "pay.noDesc": "No description in this link",
     "pay.badDesc": "The name and description in this link aren’t shown: they don’t match the invoice, or can’t be shown as plain text.",
     "pay.failed": "The transfer wasn’t sent.",
+    "pay.unknown": "The transfer was signed and sent, but no confirmation has come back yet.",
+    "pay.unknownAsk": "It can still arrive, so please don’t pay from another wallet. “Try again” looks for it on the ledger before it sends anything.",
+    "pay.why.behind": "The network does not show its newest ledgers yet. Try again in a moment.",
+    "pay.why.price": "The vault asks for something else than the order's price. Nothing was signed.",
+    "pay.swap.noQuote": "Testnet's exchange gave no price just now. Try again in a moment.",
+    "pay.swap.noPath": "Testnet's exchange has no offer that turns XLM into this token right now.",
+    "pay.why.expired": "This invoice is expired.",
+    "pay.why.cancelled": "This invoice is cancelled.",
+    "pay.why.refunded": "This invoice was refunded.",
     "pay.fromUnknown": "Vault owner {owner}",
     "pay.checking": "Checking the wallet…",
     "pay.otherAsset": "This invoice is in another token ({token}). Pay it by sending that token to the address above.",
@@ -253,7 +281,7 @@ export const STRINGS: Record<Language, Record<string, string>> = {
     "dash.reconUnknown": "service not reachable from this page",
     "dash.reconNone": "no payment settled yet",
     "dash.verifyRunning": "Reading the ledger…",
-    "dash.verifyPartial": "Every settlement that could be checked matches. The vault’s history is older than the RPC keeps, so totals were not checked.",
+    "dash.verifyPartial": "Every settlement that could be checked matches. Part of the vault’s history is older than the RPC keeps, so not everything could be checked.",
     "dash.verifyFailed": "Verify couldn’t finish: {reason}",
     "refund.title": "Refund {amount} {asset}",
     "refund.to": "Send to",
@@ -278,6 +306,7 @@ export const STRINGS: Record<Language, Record<string, string>> = {
     "setup.noService": "The reconciler service isn’t reachable from this page, so a new vault would never see its payments. Start everything with npm run dev.",
     "setup.open": "Open an existing vault",
     "setup.openHint": "Anyone can view any vault. Paste its contract ID.",
+    "setup.openId": "Vault contract ID",
     "setup.openGo": "Open",
     "setup.example": "See an example vault",
     "setup.exampleFine": "The demo shop's own vault, with its paid invoices. Read-only, and no wallet is needed.",
@@ -1133,6 +1162,7 @@ export const STRINGS: Record<Language, Record<string, string>> = {
     "pay.missingAsk": "Periksa tautannya, atau minta tautan baru ke pengirim.",
     "pay.qr": "Pindai dengan wallet yang bisa mengirim ke alamat W",
     "pay.qrNote": "Berisi alamat di atas.",
+    "pay.qrName": "Kode QR alamat deposit",
     "pay.qrSent": "Pembayaran untuk invoice ini sudah dikirim",
     "pay.qrPaid": "Invoice ini sudah lunas",
     "pay.qrClosed": "Invoice ini tidak bisa dibayar",
@@ -1154,6 +1184,8 @@ export const STRINGS: Record<Language, Record<string, string>> = {
     "prog.paidOut": "Dicairkan ke {merchant}",
     "prog.declined": "Permintaan ditolak",
     "prog.declinedSub": "tidak ada yang terkirim",
+    "prog.unknown": "Sudah ditandatangani dan dikirim",
+    "prog.unknownSub": "belum ada konfirmasi",
     "prog.poor": "Wallet butuh {asset} lagi",
     "prog.trust": "Wallet butuh trustline {asset}",
     "prog.trustSub": "pengaturan sekali di wallet",
@@ -1192,6 +1224,7 @@ export const STRINGS: Record<Language, Record<string, string>> = {
     "dash.countOne": "{asset} · 1 invoice",
     "dash.all": "Semua",
     "dash.search": "Cari nomor atau deskripsi",
+    "dash.searchName": "Cari invoice",
     "dash.thInvoice": "Invoice",
     "dash.thDesc": "Deskripsi",
     "dash.thAmount": "Jumlah",
@@ -1266,6 +1299,15 @@ export const STRINGS: Record<Language, Record<string, string>> = {
     "pay.noDesc": "Tautan ini tanpa deskripsi",
     "pay.badDesc": "Nama dan deskripsi di tautan ini tidak ditampilkan: isinya tidak cocok dengan invoice, atau tidak bisa ditampilkan sebagai teks biasa.",
     "pay.failed": "Transfer tidak terkirim.",
+    "pay.unknown": "Transfer sudah ditandatangani dan dikirim, tetapi konfirmasinya belum diterima.",
+    "pay.unknownAsk": "Pembayaran ini masih bisa masuk, jadi mohon jangan membayar dari wallet lain. “Coba lagi” mencarinya di ledger sebelum mengirim apa pun.",
+    "pay.why.behind": "Jaringan belum menampilkan ledger terbarunya. Coba lagi sebentar lagi.",
+    "pay.why.price": "Yang diminta vault tidak sama dengan harga pesanan. Tidak ada yang ditandatangani.",
+    "pay.swap.noQuote": "Bursa testnet belum memberi harga. Coba lagi sebentar lagi.",
+    "pay.swap.noPath": "Bursa testnet sedang tidak punya penawaran untuk menukar XLM ke token ini.",
+    "pay.why.expired": "Invoice ini sudah kedaluwarsa.",
+    "pay.why.cancelled": "Invoice ini sudah dibatalkan.",
+    "pay.why.refunded": "Invoice ini sudah di-refund.",
     "pay.fromUnknown": "Pemilik vault {owner}",
     "pay.checking": "Memeriksa wallet…",
     "pay.otherAsset": "Invoice ini memakai token lain ({token}). Bayar dengan mengirim token itu ke alamat di atas.",
@@ -1304,7 +1346,7 @@ export const STRINGS: Record<Language, Record<string, string>> = {
     "dash.reconUnknown": "layanan tidak terjangkau dari halaman ini",
     "dash.reconNone": "belum ada pembayaran yang di-settle",
     "dash.verifyRunning": "Membaca ledger…",
-    "dash.verifyPartial": "Semua settlement yang bisa diperiksa cocok. Riwayat vault lebih tua dari yang disimpan RPC, jadi total tidak diperiksa.",
+    "dash.verifyPartial": "Semua settlement yang bisa diperiksa cocok. Sebagian riwayat vault lebih tua dari yang disimpan RPC, jadi tidak semuanya bisa diperiksa.",
     "dash.verifyFailed": "Verify tidak selesai: {reason}",
     "refund.title": "Refund {amount} {asset}",
     "refund.to": "Kirim ke",
@@ -1329,6 +1371,7 @@ export const STRINGS: Record<Language, Record<string, string>> = {
     "setup.noService": "Layanan reconciler tidak terjangkau dari halaman ini, jadi vault baru tidak akan pernah melihat pembayarannya. Jalankan semuanya dengan npm run dev.",
     "setup.open": "Buka vault yang sudah ada",
     "setup.openHint": "Siapa pun bisa melihat vault mana pun. Tempel ID kontraknya.",
+    "setup.openId": "ID kontrak vault",
     "setup.openGo": "Buka",
     "setup.example": "Lihat contoh vault",
     "setup.exampleFine": "Vault milik toko demo sendiri, dengan invoice-invoice yang sudah lunas. Hanya baca, dan tidak perlu wallet.",

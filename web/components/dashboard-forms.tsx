@@ -114,7 +114,7 @@ export function SetupForms(props: {
               autoComplete="off"
               spellCheck={false}
               placeholder="C…"
-              aria-label="Vault contract ID"
+              aria-label={t("setup.openId")}
               aria-describedby={described("open-id")}
               value={vault}
               onChange={(event) => setVault(event.target.value)}

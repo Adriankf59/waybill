@@ -10,9 +10,11 @@ import { Address, Keypair, nativeToScVal, Networks, scValToNative, TransactionBu
 import { decide, openingsOf } from "../../packages/reconciler/src/decide.ts";
 import {
   aboutInvoice,
+  CallRefused,
   comparePositions,
   ContractError,
   depositAddress,
+  FailedInLedger,
   fetchEvents,
   held,
   isFeeBump,
@@ -30,6 +32,7 @@ import {
 } from "../../packages/sdk/src/index.ts";
 import { chain, XLM } from "./config.ts";
 import { owesTheSame, toView, type InvoiceView } from "./data.ts";
+import { OwnWords } from "./strings.ts";
 
 /** The user said no in their wallet. Nothing was signed. */
 export class Declined extends Error {
@@ -270,7 +273,7 @@ export async function filledDemoWallet(name: string, amount: bigint, approve: Ap
   const isNew = savedSecret("customer") === null;
   const wallet = await connectWallet({ id: DEMO_ID, name }, "customer", async (tx) => {
     const transfer = transferIn(tx);
-    if (transfer?.asset !== XLM || transfer.amount > amount) throw new Error("The vault asks for something else than the order's price. Nothing was signed");
+    if (transfer?.asset !== XLM || transfer.amount > amount) throw new OwnWords("pay.why.price");
     return approve(tx);
   });
   if (isNew) return { wallet, filled: true }; // connecting has made and filled it
@@ -344,7 +347,7 @@ async function eventsUntil(asOf: number, vault: string, id: bigint) {
     if (latestLedger >= asOf) return { events, now: Number(closeTime) };
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-  throw new Error("The network does not show its newest ledgers yet; try again in a moment");
+  throw new OwnWords("pay.why.behind");
 }
 
 /** What a vault will have received for an invoice, and the last payment in it: null when that one is older than the ledgers that were read. */
@@ -364,7 +367,7 @@ interface Sent {
 async function sentTo(vault: string, id: bigint, invoice: Invoice, asOf: number): Promise<Sent> {
   const { events, now } = await eventsUntil(asOf, vault, id);
   // What reaches the vault after the expiry is not counted, and it goes by the ledger's clock, not by this device's.
-  if (toView(vault, id, invoice, null, now * 1000).status === "expired") throw new Error("This invoice is expired");
+  if (toView(vault, id, invoice, null, now * 1000).status === "expired") throw new OwnWords("pay.why.expired");
   let received = invoice.received;
   let counted: Position | null = null;
   for (const event of events) {
@@ -400,32 +403,54 @@ class OnItsWay extends Error {
 }
 
 /**
+ * A payment that was signed and sent, and that nobody has heard of since: the
+ * connection failed, or no ledger had it within a minute. It can still get into
+ * one, so nobody may be told that it was not sent. `cause` is what went wrong.
+ */
+export class Unconfirmed extends OwnWords {
+  constructor(cause: unknown) {
+    super("pay.unknown", { cause });
+    this.name = "Unconfirmed";
+  }
+}
+
+/** Whether the network itself said no to a payment that was sent: it did not take it, or it failed in a ledger. Then nothing was paid. */
+const wasRefused = (error: unknown) => error instanceof FailedInLedger || (error instanceof Error && error.message.startsWith("Transaction was not accepted"));
+
+/**
  * Sends `amount` to an invoice's deposit address in a plain transfer, unless
  * the ledger shows that less is left to pay. That is asked once the
  * transaction has its sequence number: a payment from this same wallet that
  * gets into a ledger from then on carries the same number, and the ledger
  * takes only one of the two. And what is signed is noted in this browser, so
  * that a run that comes in the seconds before it is in a ledger waits for that
- * one instead of making another.
+ * one instead of making another. Rejects with `Unconfirmed` when it was sent
+ * and what came of it could not be read.
  */
 function send(wallet: Wallet, vault: string, id: bigint, { invoice, asOf }: { invoice: Invoice; asOf: number }, amount: bigint, onSigned?: () => void): Promise<Receipt> {
   const address = depositAddress(vault, id);
+  /** Asks the ledger. Throws when it shows that less is left to pay. */
+  const look = async () => {
+    const sent = await sentTo(vault, id, invoice, asOf);
+    const left = invoice.amount - held({ ...invoice, received: sent.received });
+    if (left < amount) throw new OnItsWay(sent, left);
+  };
+  /** Whether everything has its signature. What goes wrong after that goes wrong once the payment is on its way. */
+  let isSigned = false;
   const signer: Signer = {
     publicKey: () => wallet.publicKey(),
     signTransaction: async (tx, networkPassphrase) => {
+      isSigned = false; // a signed payment does not go out without its fee bump
       // A fee bump carries a payment that was looked for a moment ago.
-      if (!isFeeBump(tx)) {
-        const sent = await sentTo(vault, id, invoice, asOf);
-        const left = invoice.amount - held({ ...invoice, received: sent.received });
-        if (left < amount) throw new OnItsWay(sent, left);
-      }
+      if (!isFeeBump(tx)) await look();
       const signed = await wallet.signTransaction(tx, networkPassphrase);
       noteSent(address, Buffer.from(signed.hash()).toString("hex"));
       onSigned?.();
+      isSigned = true;
       return signed;
     },
   };
-  return chain.invoke(
+  const sending = chain.invoke(
     signer,
     invoice.asset,
     "transfer",
@@ -433,6 +458,12 @@ function send(wallet: Wallet, vault: string, id: bigint, { invoice, asOf }: { in
     new Address(address).toScVal(),
     nativeToScVal(amount, { type: "i128" }),
   );
+  return sending.catch(async (error: unknown) => {
+    // Refused before anybody was asked to sign. A wallet that has just paid this invoice with all it had cannot pay it again: then the payment is there.
+    const found = error instanceof CallRefused ? await look().catch((one: unknown) => one) : null;
+    if (found instanceof OnItsWay) throw found;
+    throw isSigned && !wasRefused(error) ? new Unconfirmed(error) : error;
+  });
 }
 
 /**
@@ -445,10 +476,11 @@ export async function payInvoice(wallet: Wallet, vault: string, id: bigint): Pro
   const before = await sentBefore(depositAddress(vault, id));
   if (before !== null) return { tx: before, fresh: false };
   const { invoice, asOf } = await readInvoice(vault, id);
-  if (invoice === null) throw new Error("The vault has no such invoice");
+  if (invoice === null) throw new OwnWords("proof.why.no-invoice");
   const { status, due } = toView(vault, id, invoice, null);
   if (status === "paid") return { tx: null, fresh: false };
-  if (due === 0n) throw new Error(`This invoice is ${status}`);
+  // One that is open and asks for nothing: no released vault has such an invoice.
+  if (due === 0n) throw new OwnWords(status === "awaiting" || status === "partial" ? "pay.qrClosed" : `pay.why.${status}`);
   let amount = due;
   for (;;) {
     try {
@@ -475,7 +507,8 @@ export type Pressed =
  * the invoice is read again and the ledger is asked, and when less is left
  * than was shown nothing is signed: the page takes the new state, and the
  * payer decides from that. `seen` is what the last such look brought
- * (`toView`). `onSigned` is called once the wallet has said yes.
+ * (`toView`). `onSigned` is called once the wallet has said yes. After that it
+ * rejects with `Unconfirmed` when the payment may have been made all the same.
  */
 export async function payShown(wallet: Wallet, vault: string, id: bigint, shown: InvoiceView, seen: bigint, onSigned: () => void): Promise<Pressed> {
   const { invoice, asOf } = await readInvoice(vault, id);

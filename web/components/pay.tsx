@@ -14,13 +14,14 @@ import { useHydrated } from "../hooks/hydrated.ts";
 import { useLanguage, useT } from "../hooks/language.tsx";
 import { usePoll } from "../hooks/poll.ts";
 import { assetOf, chain, explorerTx, vaultRecording, vaultWatch, type PutOff } from "../lib/config.ts";
-import { attentionOf, loadPaidRecord, metaFromLink, qrWord, toView, type InvoiceView, type PaidRecord } from "../lib/data.ts";
+import { attentionOf, idFromLink, loadPaidRecord, metaFromLink, qrWord, toView, type InvoiceView, type PaidRecord } from "../lib/data.ts";
 import { EXAMPLE_INVOICE } from "../lib/example.ts";
 import { money } from "../lib/format.ts";
 import { qrPath } from "../lib/qr.ts";
+import { OwnWords } from "../lib/strings.ts";
 import { addTrustline, buyWithXlm, describe, holding, type Holding } from "../lib/tokens.ts";
 import { invoiceLabel, reason, shorten, when } from "../lib/ui.ts";
-import { Declined, payShown, restoreWallet, transferIn, type Wallet } from "../lib/wallet.ts";
+import { Declined, payShown, restoreWallet, transferIn, Unconfirmed, type Wallet } from "../lib/wallet.ts";
 import { AppHeader, ArrowIcon, CopyButton, Dialog, Message, Spinner, StatusChip } from "./ui.tsx";
 import { useWalletPicker } from "./wallet-dialog.tsx";
 
@@ -32,7 +33,11 @@ const RECORD_TRIES = 4;
 /** Left in the wallet for the account's minimum balance and the network fee, when paying in XLM. */
 const XLM_RESERVE = 15_000_000n;
 
-type Phase = "idle" | "connecting" | "connected" | "confirm" | "sending" | "sent" | "declined" | "failed";
+/** `unknown`: signed and sent, and what came of it was not read. */
+type Phase = "idle" | "connecting" | "connected" | "confirm" | "sending" | "sent" | "unknown" | "declined" | "failed";
+
+/** Whether a payment went out from here, so that nothing on the page asks for another one. */
+const isOut = (phase: Phase) => phase === "sent" || phase === "unknown";
 
 interface Chain {
   loaded: boolean;
@@ -47,8 +52,7 @@ function useLinkParams() {
   return useMemo(() => {
     const vault = params.get("vault");
     const vaultId = vault !== null && StrKey.isValidContract(vault) ? vault : null;
-    const id = params.get("id") ?? "";
-    const invoiceId = /^\d{1,20}$/.test(id) && BigInt(id) >= 1n ? BigInt(id) : null;
+    const invoiceId = idFromLink(params.get("id"));
     return { vaultId, invoiceId, linkMeta: metaFromLink(params.get("d")), bare: !["vault", "id", "d"].some((name) => params.has(name)) };
   }, [params]);
 }
@@ -146,6 +150,7 @@ export function usePayFlow(vaultId: string | null, invoiceId: bigint | null, lin
   const [already, setAlready] = useState(false);
   /** What the vault will have received for the invoice, by the last look at the ledger. */
   const [seen, setSeen] = useState(0n);
+  /** Why the last press came to nothing: the key of the app's own line, or the words of whoever refused it. */
   const [error, setError] = useState("");
   const [data, setData] = useState<Chain>({ loaded: false, offline: false, invoice: null, owner: null });
 
@@ -168,7 +173,7 @@ export function usePayFlow(vaultId: string | null, invoiceId: bigint | null, lin
       const found = await vault.invoice(invoiceId);
       setData({ loaded: true, offline: false, invoice: found, owner });
       // Paid while we were waiting for it: the page is done.
-      if (found?.status === "Paid") setPhase((now) => (now === "sent" ? "idle" : now));
+      if (found?.status === "Paid") setPhase((now) => (isOut(now) ? "idle" : now));
     } catch {
       setData((now) => ({ ...now, offline: true })); // keep what was last read and try again on the next tick
     }
@@ -315,8 +320,10 @@ export function usePayFlow(vaultId: string | null, invoiceId: bigint | null, lin
       setAlready(!came.fresh);
       setPhase("sent");
     } catch (failure) {
-      setPhase(failure instanceof Declined ? "declined" : "failed");
-      setError(reason(failure));
+      // A press that comes to nothing does not say what came of the payment that the one before it had sent.
+      if (failure instanceof Unconfirmed || phase === "unknown") setPhase("unknown");
+      else setPhase(failure instanceof Declined ? "declined" : "failed");
+      setError(failure instanceof OwnWords ? failure.key : reason(failure));
     }
     void refresh();
   };
@@ -332,7 +339,7 @@ export function usePayFlow(vaultId: string | null, invoiceId: bigint | null, lin
       if (step === "trust") await addTrustline(wallet, asset);
       else await buyWithXlm(wallet, asset, current.due - held.balance);
     } catch (failure) {
-      setPrepareError(failure instanceof Declined ? t("pay.declined") : t("pay.setupFailed", { reason: reason(failure) }));
+      setPrepareError(failure instanceof Declined ? t("pay.declined") : t("pay.setupFailed", { reason: failure instanceof OwnWords ? t(failure.key) : reason(failure) }));
     } finally {
       setPreparing(null);
       await inspectWallet(wallet);
@@ -468,7 +475,7 @@ function Pay() {
   /* --------------------------------------------------------------- render */
 
   let card: ReactNode;
-  const qr = qrWord({ named: vaultId !== null && invoiceId !== null, loaded: data.loaded, status: invoice?.status ?? null, sent: phase === "sent" });
+  const qr = qrWord({ named: vaultId !== null && invoiceId !== null, loaded: data.loaded, status: invoice?.status ?? null, sent: isOut(phase) });
   let steps: Step[] = [];
   if (!data.loaded) card = <EmptyCard id={invoiceId} title={data.offline ? t("pay.offline") : t("pay.loading")} />;
   else if (invoice === null) card = <EmptyCard id={invoiceId} title={t("pay.missing")} detail={t("pay.missingAsk")} />;
@@ -590,7 +597,7 @@ export function LeastPart({ flow }: { flow: PayFlow }) {
   const t = useT();
   const stored = flow.data.invoice;
   // What was just sent covers the rest. Asking for "one transfer" beside it would read as a second one.
-  if (flow.invoice === null || stored === null || flow.phase === "sent") return null;
+  if (flow.invoice === null || stored === null || isOut(flow.phase)) return null;
   const { status, due } = flow.invoice;
   if (status !== "awaiting" && status !== "partial") return null;
   const floor = smallestPart(stored);
@@ -633,12 +640,13 @@ function EmptyCard({ id, title, detail }: { id: bigint; title: string; detail?: 
   );
 }
 
-function Qr({ text }: { text: string | null }) {
+export function Qr({ text }: { text: string | null }) {
+  const t = useT();
   const art = useMemo(() => (text === null ? null : qrPath(text)), [text]);
   // No address yet: the place is kept, and nothing is announced as a code.
   if (art === null) return <svg viewBox="0 0 33 33" aria-hidden="true" />;
   return (
-    <svg viewBox={`0 0 ${art.size} ${art.size}`} shapeRendering="crispEdges" role="img" aria-label="QR code of the deposit address">
+    <svg viewBox={`0 0 ${art.size} ${art.size}`} shapeRendering="crispEdges" role="img" aria-label={t("pay.qrName")}>
       <path d={art.path} fill="currentColor" />
     </svg>
   );
@@ -859,11 +867,21 @@ function Actions(props: {
           </p>
         </>
       );
+    case "unknown":
+      // Without the button that copies the address: to pay it from elsewhere now could be to pay it twice.
+      return (
+        <>
+          <Message kind="warn" title={t("pay.unknown")} detail={t("pay.unknownAsk")} />
+          <div className="invoice__row">
+            <PayButton label={t("pay.tryAgain")} onClick={props.onPay} />
+          </div>
+        </>
+      );
     case "declined":
     case "failed":
       return (
         <>
-          {phase === "declined" ? <Message kind="bad" title={t("pay.declined")} /> : <Message kind="bad" title={t("pay.failed")} detail={props.error} />}
+          {phase === "declined" ? <Message kind="bad" title={t("pay.declined")} /> : <Message kind="bad" title={t("pay.failed")} detail={t(props.error)} />}
           <div className="invoice__row">
             <PayButton label={t("pay.tryAgain")} onClick={props.onPay} />
             {copyButton}
@@ -917,8 +935,9 @@ export function ReceiptBlock({ record, code }: { record: PaidRecord | null | und
             <dd className="mono">{payer}</dd>
           </div>
         ))}
-        {record.payments.map((payment) => (
-          <div key={`${payment.ledger}-${payment.txHash ?? payment.amount}`}>
+        {/* One transaction can hold two of them, so the place in the list is part of the key. */}
+        {record.payments.map((payment, index) => (
+          <div key={`${index}-${payment.ledger}-${payment.txHash ?? payment.amount}`}>
             <dt>
               {record.payments.length === 1
                 ? t("receipt.payment")
@@ -947,7 +966,7 @@ export function ReceiptBlock({ record, code }: { record: PaidRecord | null | und
 type Step = [title: string, sub: string, state: "done" | "now" | "todo" | "ended" | "fail"];
 
 /** The progress list beside the invoice. */
-function progress(input: {
+export function progress(input: {
   invoice: InvoiceView;
   phase: Phase;
   merchant: string;
@@ -983,6 +1002,7 @@ function progress(input: {
       [t("prog.paying", { merchant }), t("prog.payingSub"), "now"],
     );
   } else if (phase === "confirm" || phase === "sending") rest([t("prog.sign"), t("prog.signSub"), "now"]);
+  else if (phase === "unknown") rest([t("prog.unknown"), t("prog.unknownSub"), "now"]);
   else if (phase === "declined") rest([t("prog.declined"), t("prog.declinedSub"), "fail"]);
   else if (phase === "failed") rest([t("pay.failed"), "", "fail"]);
   else if (phase === "connected" && input.wrongNetwork) rest([t("prog.wrongNet"), t("prog.wrongNetSub"), "now"]);

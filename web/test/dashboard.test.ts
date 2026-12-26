@@ -6,7 +6,7 @@
 // are for when there is nothing to open (D05). After those, what the dashboard
 // offers its owner to send away, and to whom (SC-03, SC-04).
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -18,6 +18,8 @@ import { follow } from "../../packages/reconciler/src/reconcile.ts";
 import { MemoryVault, someone, XLM } from "../../packages/reconciler/test/ledger.ts";
 import { parseDeployment } from "../../packages/release/src/deployment.ts";
 import {
+  CallRefused,
+  ContractError,
   emptyRecording,
   parseEventId,
   parseRecording,
@@ -70,7 +72,7 @@ interface Outgoing {
   recorded: string | null;
 }
 type Words = (key: string, vars?: Vars) => string;
-const { ActivityList, DashboardPage, Detail, InvoiceTable, Outside, outgoingRequest, refundRequest, sendBack, vaultCode } = (await import(String("../components/dashboard.tsx"))) as {
+const { ActivityList, DashboardPage, Detail, InvoiceTable, Outside, outgoingRequest, refundRequest, saysNoVault, sendBack, vaultCode } = (await import(String("../components/dashboard.tsx"))) as {
   ActivityList: View;
   DashboardPage: View;
   Detail: View;
@@ -78,6 +80,7 @@ const { ActivityList, DashboardPage, Detail, InvoiceTable, Outside, outgoingRequ
   Outside: View;
   outgoingRequest: (t: Words, outgoing: Outgoing) => Sending;
   refundRequest: (t: Words, invoice: InvoiceView, payers: Payers) => Sending;
+  saysNoVault: (error: unknown, fromLedger: number, behind: { current: number }) => boolean;
   sendBack: (stray: Stray) => Outgoing;
   vaultCode: (named: string, env?: string) => string;
 };
@@ -437,6 +440,54 @@ test("W-02 a vault that only a link names is not remembered, and a link to nothi
     "setLast deployed.vault.id",
     "typed id",
   ]);
+});
+
+// Found on 2026-12-26 by the last review. The dashboard opens a new vault right after its deployment, and a node one ledger behind says
+// what it says of an id with nothing there: the page then told the owner so for good, and forgot the vault.
+test("DASH-1 a node that has not got to the ledger a vault was deployed in is asked again before the vault is called missing, and not for ever", () => {
+  const DEPLOYED = 6_453_100;
+  /** What the page takes one refusal after another for, each from a node whose newest ledger this is. The words are testnet's own. */
+  const looks = (ledgers: (number | undefined)[], fromLedger: number) => {
+    const behind = { current: 0 };
+    return ledgers.map((ledger) => saysNoVault(new CallRefused("HostError: Error(Storage, MissingValue)", null, ledger), fromLedger, behind));
+  };
+  assert.deepEqual(looks([DEPLOYED - 1, DEPLOYED - 1, DEPLOYED], DEPLOYED), [false, false, true]);
+  // After a reset of testnet every node is that far behind for months, and the vault is gone. That is said after half a minute.
+  const often = looks(Array<number>(8).fill(41_000), DEPLOYED);
+  assert.deepEqual(often, [false, false, false, false, false, false, true, true]);
+  assert.match(readFileSync("web/components/dashboard.tsx", "utf8"), /const POLL_MS = 5000;/);
+  // Of a vault that was not deployed from here nobody knows since when it is there: an id with nothing behind it is said to be one at once.
+  assert.deepEqual(looks([41_000], 0), [true]);
+  // Network trouble says nothing of what is there, and is not counted as a look. A contract that refuses is there, and is no vault.
+  const behind = { current: 0 };
+  for (const error of [new Error("fetch failed"), { code: -32000, message: "timeout of 20000ms exceeded" }]) assert.equal(saysNoVault(error, DEPLOYED, behind), false);
+  assert.equal(behind.current, 0);
+  assert.equal(saysNoVault(new ContractError(4, "Error(Contract, #4)", DEPLOYED), DEPLOYED, behind), true);
+
+  // Until then the page goes on loading, asks at the next poll, and forgets nothing.
+  const source = readFileSync("web/components/dashboard.tsx", "utf8");
+  assert.match(source, /if \(saysNoVault\(error, prefs\.fromLedger \?\? 0, behind\)\) \{\s+setData\(\(now\) => \(\{ \.\.\.now, status: "missing" \}\)\);\s+vaultPrefs\.opened\(vaultId, false\);\s+return false;\s+\}\s+throw error;/);
+  assert.match(source, /vaultPrefs\.set\(deployed\.vault\.id, \{ name: input\.name, fromLedger: deployed\.receipt\.ledger \}\);/);
+});
+
+test("A11Y-1 what a screen reader calls the search field, the filters and the field for a vault's id is in the page's language, and no view writes a name in one language alone", () => {
+  const english = STRINGS.en;
+  for (const lang of ["en", "id"] as const) {
+    // Outside a browser the page's language is English, so for Indonesian that catalogue takes its place while the views are drawn.
+    STRINGS.en = STRINGS[lang];
+    try {
+      const table = draw(InvoiceTable, { ...PAGE, all: [] });
+      const forms = draw(SetupForms, { terms: "", canCreate: false, connected: false, missing: false, exampleHref: "", onCreate() {}, onOpen() {} });
+      for (const [page, key] of [[table, "dash.searchName"], [table, "dash.thStatus"], [forms, "setup.openId"]] as const) assert.ok(page.includes(`aria-label="${en(key)}"`), `${lang} ${key}`);
+    } finally {
+      STRINGS.en = english;
+    }
+  }
+  for (const key of ["dash.searchName", "setup.openId", "pay.qrName"]) assert.notEqual(STRINGS.id[key], STRINGS.en[key], key);
+  // The header's two are not a view's own: the product's name, and the word for the switch between the languages.
+  const views = readdirSync("web/components").filter((name) => name.endsWith(".tsx") && name !== "ui.tsx");
+  assert.ok(views.length > 10, views.join(" "));
+  for (const name of views) assert.doesNotMatch(readFileSync(`web/components/${name}`, "utf8"), /\s(?:aria-label|aria-description|alt|title)="[^"]/, name);
 });
 
 test("W-02 whoever makes an invoice sees in full where it is paid out, when that is not the connected wallet", () => {
