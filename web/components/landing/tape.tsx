@@ -1,8 +1,8 @@
 "use client";
-// The order on the first screen: a real one, on a strip of paper, and a film
-// of a few seconds that tells how it went. The film is told by the strip's own
-// marks and lines (`site.css`, "the strip's film"). Before it, after it, and
-// for whoever does not see it, the strip holds the same words and figures.
+// The order on the first screen: a real one, on a card, and a film
+// of a few seconds that tells how it went. The film is told by the card's own
+// marks and lines (`site.css`, "the card's film"). Before it, after it, and
+// for whoever does not see it, the card holds the same words and figures.
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { explorerTx, ORDER } from "../../lib/home.ts";
@@ -19,7 +19,7 @@ const COUNT = 900;
  * own two transactions on testnet. The second is named for what it shows, the
  * payout: no ledger shows a file being released. The refusals and the seconds
  * are the shop's word and nobody else can show them, so the caption says whose
- * they are, on the strip itself.
+ * they are, on the card itself.
  */
 export function OrderTape({ t }: { t: T }) {
   const strip = useRef<HTMLElement>(null);
@@ -99,7 +99,7 @@ export function OrderTape({ t }: { t: T }) {
               <span key={index}>{answer} </span>
             ))}
           </span>
-          <i className="shutter" aria-hidden="true" />
+          <i className="tape__off" aria-hidden="true" />
           <i className="tape__notice" aria-hidden="true" />
         </li>
         <li data-s="done">

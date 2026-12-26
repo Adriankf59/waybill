@@ -5,6 +5,14 @@ December was committed on the 26th. The contract has releases of its own:
 `v0.1.0`, of 21 December, is the only one, and the contract's source has not
 changed since the first commit.
 
+## 27 December 2026
+
+- Landing page: a new look. The order strip of the first screen is a card on
+  the dark ground, the illustration's switch reads Offline and Online and each
+  lane names the shop and how often it is tried, and the four steps are drawn
+  as who sends what to whom. What the page says and the rules it keeps are
+  the same.
+
 ## 26 December 2026
 
 What a last review found, put right:

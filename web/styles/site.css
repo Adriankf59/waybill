@@ -22,6 +22,7 @@
   --ink-2: #1c1c1c; /* blocks on black: the bar, the command, the footer */
   --ink-3: #3a3a3a;
   --paper: #fff;
+  --panel: #f4f4f4; /* a card on white */
   --rule: #dcdcdc;
   --rule-dark: #333;
   --soft: #767676; /* a heading's second tone on white */
@@ -29,20 +30,23 @@
   --body: #5c5c5c;
   --body-dark: #bdbdbd;
   --blue: #2f5bff;
-  --blue-hover: #2148d8;
+  --green: #15a34a; /* a step that is done */
+  --wash: #262626; /* what runs in under a button's label */
   --gutter: max(32px, calc((100vw - 1440px) / 2));
   --section: 96px;
-  --fast: 320ms;
-  --slow: 900ms;
+  /* How things move here. What arrives sets off at once and takes long to come
+     to rest; what answers a pointer glides; a line is drawn at an even pace.
+     Nothing bounces. */
+  --fast: 420ms;
+  --base: 880ms;
+  --slow: 1250ms;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --spring: cubic-bezier(0.34, 1.5, 0.64, 1);
+  --glide: cubic-bezier(0.65, 0, 0.35, 1);
+  --even: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --settle: cubic-bezier(0.34, 1.12, 0.64, 1);
   --sans: "DM Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-  --strip: clamp(360px, 34vw, 520px); /* the order's strip of paper on the first screen */
-  /* Eight ledgers in a row, each a page with its entries. The last one holds a payment. */
-  --ledgers: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='416' height='37' fill='none'%3E%3Cpath stroke='%23fff' stroke-opacity='.3' d='M0.5.5h36v36h-36zM52.5.5h36v36h-36zM104.5.5h36v36h-36zM156.5.5h36v36h-36zM208.5.5h36v36h-36zM260.5.5h36v36h-36zM312.5.5h36v36h-36z'/%3E%3Cpath stroke='%23fff' stroke-opacity='.18' d='M37 18.5h15M89 18.5h15M141 18.5h15M193 18.5h15M245 18.5h15M297 18.5h15M349 18.5h15M401 18.5h15'/%3E%3Cpath stroke='%23fff' stroke-opacity='.42' stroke-width='4' stroke-dasharray='4 3' d='M6 8h25M6 15h25M6 22h18M58 8h25M58 15h25M58 22h25M58 29h11M110 8h25M110 15h25M110 22h4M162 8h25M162 15h25M162 22h25M162 29h18M214 8h25M214 15h25M214 22h25M266 8h25M266 15h18M318 8h25M318 15h25M318 22h25M318 29h4M370 8h25M370 15h25M370 22h11'/%3E%3Cpath stroke='%232f5bff' d='M364.5.5h36v36h-36z'/%3E%3Cpath fill='%232f5bff' d='M376 12h6v6h-6z'/%3E%3C/svg%3E");
-  /* Lines that thicken into solid paper, as a printer lays them down. */
-  --print: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 128' preserveAspectRatio='none'%3E%3Cpath fill='%23fff' d='M0 7.87h1v.13H0zM0 15.65h1v.35H0zM0 23.35h1v.65H0zM0 31h1v1H0zM0 38.6h1v1.4H0zM0 46.16h1v1.84H0zM0 53.68h1v2.32H0zM0 61.17h1v2.83H0zM0 68.62h1v3.38H0zM0 76.05h1v3.95H0zM0 83.44h1v4.56H0zM0 90.8h1v5.2H0zM0 98.14h1v5.86H0zM0 105.45h1v6.55H0zM0 112.74h1v7.26H0zM0 120h1v8H0z'/%3E%3C/svg%3E");
+  --strip: clamp(360px, 34vw, 520px); /* the order's card on the first screen */
 }
 
 *,
@@ -164,31 +168,37 @@ h3 {
   position: relative;
   isolation: isolate;
   overflow: clip;
-  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease), transform 0.12s var(--ease);
+  transition: color 0.3s var(--glide), border-color 0.3s var(--glide), transform 0.09s var(--ease);
 }
-/* A wash that comes in from the left for a pointer and for the keyboard. */
+/* A dark wash that runs in from the left for a pointer and for the keyboard, and back out the same way. */
 .btn::before {
   content: "";
   position: absolute;
   z-index: -1;
-  inset: 0;
-  background: currentColor;
-  opacity: 0.14;
-  transform: translateX(-101%);
-  transition: transform 0.5s var(--ease);
+  inset: -1px;
+  background: var(--wash);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.3s var(--glide);
 }
-.btn:is(:hover, :focus-visible)::before {
+.btn:focus-visible::before {
   transform: none;
 }
+/* A finger leaves no pointer behind, and a button it pressed must not stay dark. */
+@media (hover: hover) {
+  .btn:hover::before {
+    transform: none;
+  }
+  .btn--line:hover {
+    color: var(--paper);
+  }
+}
 .btn:active {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 .btn--blue {
   background: var(--blue);
   color: var(--paper);
-}
-.btn--blue:hover {
-  background: var(--blue-hover);
 }
 .btn--ghost {
   border-color: #6b6b6b;
@@ -203,9 +213,12 @@ h3 {
 .btn--line:hover {
   border-color: var(--ink);
 }
+.btn--line:focus-visible {
+  color: var(--paper);
+}
 .arrow {
   flex: none;
-  transition: transform var(--fast) var(--ease);
+  transition: transform 0.62s var(--ease);
 }
 .btn:is(:hover, :focus-visible) .arrow {
   transform: translate(3px, 2px);
@@ -241,10 +254,22 @@ h3 {
   background: var(--blue);
   transform: scaleX(0);
   transform-origin: left;
-  transition: transform 0.5s var(--ease);
+  transition: transform 0.5s var(--glide);
 }
 :is(.ways, .new) li:is(:hover, :focus-within)::before {
   transform: none;
+}
+
+/* A word that can come in by itself. */
+.word {
+  display: inline-block;
+}
+/* A line by itself, so that it can be drawn while what is under it rises. */
+.rule {
+  display: block;
+  height: 1px;
+  background: currentColor;
+  transform-origin: left;
 }
 
 /* What became of a step. Blue is kept for what was recovered. */
@@ -282,25 +307,6 @@ h3 {
 }
 .mark:not([data-kind="none"]) .mark__wait {
   opacity: 0;
-}
-
-/* A shop's shutter, down while its server is. It turns what it covers to its
-   opposite, so what is written there stays readable in the dark. */
-.shutter {
-  position: absolute;
-  overflow: hidden;
-  mix-blend-mode: difference;
-  pointer-events: none;
-}
-.shutter::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: repeating-linear-gradient(#fff 0 17px, #dcdcdc 17px 18px);
-  transform: translateY(-101%);
-}
-[data-down] .shutter::before {
-  transform: none;
 }
 
 /* --------------------------------------------------------------- the bar */
@@ -360,7 +366,7 @@ h3 {
 .roll > * {
   display: block;
   font-style: normal;
-  transition: transform var(--fast) var(--ease);
+  transition: transform var(--fast) var(--glide);
 }
 .roll > i {
   position: absolute;
@@ -467,67 +473,73 @@ h1 > .soft {
   color: var(--soft-dark);
 }
 
-/* Behind it, one ledger closes after another. Each goes on to where the strip
-   is printed, with its own pillar of light, and they brighten in the light
-   that follows the pointer. The pillars are gaps in the dark over that light,
-   so moving either is moving one layer. */
+/* Behind it stand columns of one width. In most of them a light runs slowly up
+   and down, each at its own pace, and another follows the pointer across them
+   all. The columns hold still: only light moves. */
 .sky {
-  --feed: 104px; /* where the strip begins */
+  --columns: 16;
   z-index: -1;
   grid-area: 1 / 1 / 2 / 3;
   position: relative;
   margin-inline: calc(var(--gutter) * -1);
   overflow: clip;
   pointer-events: none;
-  background: linear-gradient(rgb(47 91 255 / 0.3), rgb(47 91 255 / 0) 78%);
+  background: linear-gradient(rgb(47 91 255 / 0.1), rgb(47 91 255 / 0) 70%);
 }
 .sky > i {
   position: absolute;
-  inset: 0 0 0 -416px; /* one round of the row, to come in from the left */
 }
 .sky > .sky__light {
-  inset: calc(var(--feed) - 330px) auto auto calc(100% - var(--gutter) - var(--strip) - 470px);
+  inset: -226px auto auto calc(100% - var(--gutter) - var(--strip) - 470px);
   width: 760px;
   height: 760px;
-  background: radial-gradient(closest-side, rgb(47 91 255 / 0.62), rgb(47 91 255 / 0.2) 48%, rgb(47 91 255 / 0));
+  background: radial-gradient(closest-side, rgb(47 91 255 / 0.24), rgb(47 91 255 / 0.08) 52%, rgb(47 91 255 / 0));
 }
-.sky__pillars {
+.sky > .sky__beam {
+  inset: var(--y) auto auto calc(100% / var(--columns) * var(--c));
+  width: calc(100% / var(--columns));
+  height: 58%;
+  background: linear-gradient(rgb(47 91 255 / 0), rgb(47 91 255 / 0.28) 46%, rgb(92 124 255 / 0.22) 72%, rgb(47 91 255 / 0));
+}
+/* The seams between them, and the dark they all end in. */
+.sky > .sky__columns {
+  inset: 0;
   background:
-    linear-gradient(90deg, rgb(0 0 0 / 0.55), rgb(0 0 0 / 0) 40px 104px, rgb(0 0 0 / 0.5) 156px 200px, rgb(0 0 0 / 0) 260px, rgb(0 0 0 / 0.6) 312px 330px, rgb(0 0 0 / 0) 372px) right calc(var(--gutter) + var(--strip)) top / 416px 100%,
-    linear-gradient(90deg, rgb(0 0 0 / 0.52) 8px 29px, #000 40px 49px, rgb(0 0 0 / 0.52) 60px) right calc(var(--gutter) + var(--strip)) top / 52px 100%;
-}
-.sky__rail {
-  background: var(--ledgers) right calc(var(--gutter) + var(--strip)) top calc(var(--feed) + 9px) repeat-x;
+    linear-gradient(90deg, rgb(0 0 0 / 0.7), rgb(0 0 0 / 0) 16% 84%, rgb(0 0 0 / 0.7)) 0 0 / calc(100% / var(--columns)) 100%,
+    linear-gradient(rgb(0 0 0 / 0) 40%, #000 92%);
 }
 
-/* The order, on a strip of paper that prints out of the dark and runs on into
-   the white page below. */
+/* The order, on a dark card of the bar's own make. */
 .tape {
-  --pad: clamp(24px, 2.8vw, 40px);
+  --pad: clamp(24px, 2.4vw, 36px);
+  --card: #1c1c1c;
   position: relative;
   isolation: isolate;
   grid-area: 1 / 2;
-  display: flex;
-  flex-direction: column;
-  margin-top: 104px;
-  padding: 160px var(--pad) 72px;
-  background: var(--print) 0 0 / 100% 128px no-repeat, linear-gradient(var(--paper), var(--paper)) 0 127px / 100% 100% no-repeat;
-  color: var(--ink);
+  align-self: center;
+  margin: 112px 0 56px;
+  padding: var(--pad);
+  border-radius: 8px;
+  background: rgb(28 28 28 / 0.94);
+  color: var(--paper);
 }
 .tape figcaption {
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--rule-dark);
   font-size: 13px;
-  color: var(--body);
+  color: var(--soft-dark);
+}
+/* Its first line shares the row with the button. */
+.tape figcaption p:first-child {
+  padding-right: 116px;
+  color: var(--body-dark);
 }
 .tape ol {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  margin-top: 32px;
+  margin-top: 28px;
 }
 .tape li {
   position: relative;
-  flex: 1;
+  isolation: isolate;
   display: grid;
   grid-template-columns: 1fr auto;
   align-content: start;
@@ -537,7 +549,6 @@ h1 > .soft {
   padding: 0 0 40px 52px;
 }
 .tape li:last-child {
-  flex: none;
   min-height: 0;
   padding-bottom: 0;
 }
@@ -548,13 +559,19 @@ h1 > .soft {
   width: 34px;
   height: 34px;
 }
+.tape .mark__wait {
+  stroke: #6b6b6b;
+}
+.tape [data-s="paid"] .mark path {
+  stroke: var(--card);
+}
 .tape li:not(:last-child)::after {
   content: "";
   position: absolute;
   left: 16px;
   top: 46px;
   bottom: 8px;
-  border-left: 1.5px solid;
+  border-left: 1.5px solid #6b6b6b;
   transform-origin: top;
 }
 .tape li[data-s="down"]::after {
@@ -576,21 +593,26 @@ h1 > .soft {
   height: 9px;
   background: var(--blue);
 }
-.tape .shutter {
-  z-index: 1;
-  inset: -20px calc(var(--pad) * -1) 20px;
+/* What stands out behind the shop's row for as long as its server is down. */
+.tape__off {
+  position: absolute;
+  z-index: -1;
+  inset: -10px -14px auto;
+  height: 57px;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.08);
+  opacity: 0;
 }
-/* Where the paper comes out. */
 .tape__again {
   position: absolute;
-  top: 130px;
+  top: calc(var(--pad) - 2px);
   right: var(--pad);
   display: inline-flex;
   align-items: center;
   gap: 8px;
   height: 24px;
   font-size: 13px;
-  color: var(--body);
+  color: var(--body-dark);
   transition: color var(--fast) var(--ease);
 }
 .tape__again::after {
@@ -599,7 +621,7 @@ h1 > .soft {
   inset: -10px;
 }
 .tape__again:hover {
-  color: var(--ink);
+  color: var(--paper);
 }
 .tape__again svg {
   transition: transform var(--slow) var(--ease);
@@ -607,13 +629,15 @@ h1 > .soft {
 .tape__again:hover svg {
   transform: rotate(180deg);
 }
-.tape [data-s="done"] .mark,
-.tape__after {
+.tape [data-s="done"] .mark {
   color: var(--blue);
+}
+.tape__after {
+  color: #8ea6ff; /* the blue, as light as words on the card need it */
 }
 .tape b,
 .tape__after {
-  font-size: clamp(26px, 2.35vw, 34px);
+  font-size: clamp(24px, 1.95vw, 28px);
   font-weight: 400;
   line-height: 1.15;
   letter-spacing: -0.03em;
@@ -628,7 +652,7 @@ h1 > .soft {
 }
 .tape__said span {
   padding: 3px 8px;
-  border: 1px solid;
+  border: 1px solid #6b6b6b;
   border-radius: 4px;
 }
 .tape__tx {
@@ -639,12 +663,12 @@ h1 > .soft {
   gap: 8px;
   padding: 4px 0;
   font-size: 14px;
-  color: var(--body);
-  border-bottom: 1px solid var(--rule);
+  color: var(--body-dark);
+  border-bottom: 1px solid #4a4a4a;
   transition: color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 .tape__tx:hover {
-  color: var(--ink);
+  color: var(--paper);
   border-color: currentColor;
 }
 
@@ -665,7 +689,7 @@ h1 > .soft {
 .lanes {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 48px;
+  gap: 0 24px;
   margin-top: 64px;
 }
 .lanes figcaption {
@@ -679,180 +703,226 @@ h1 > .soft {
 .switch {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   font-size: 15px;
 }
 .switch > span {
-  margin-right: 12px;
+  margin-right: 14px;
   color: var(--body);
 }
 .switch button {
   min-height: 40px;
   padding: 0 16px;
-  border: 1px solid #8f8f8f;
   border-radius: 6px;
+  background: var(--panel);
   font-weight: 500;
-  transition: background var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+  color: var(--body);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .switch button:hover {
-  border-color: var(--ink);
+  color: var(--ink);
 }
 .switch button[aria-pressed="true"] {
   background: var(--ink);
-  border-color: var(--ink);
   color: var(--paper);
 }
-/* Each checkout has its shop, with an awning over the door, and under it the
-   ledger, where time runs to the right: the way to a try is as long as the
-   wait for it. A notice goes along the ledger and up to the door. */
+/* Each checkout is a card made like the order's on the first screen: the
+   payment, the shop, and what became of the order, one under the other. The
+   one that keeps trying is the dark one. The rows stand at fixed heights, so
+   the picture and the words meet, and no ending moves the page. */
 .lane {
-  --door: 58px;
-  --ledger: 104px;
-  position: relative;
-  padding-top: 18px;
-  border-top: 1px solid var(--ink);
+  --card: var(--panel);
+  --on: var(--ink);
+  --dim: var(--body);
+  --line: #b0b0b0;
+  --lit: rgb(0 0 0 / 0.06);
+  --row: 124px;
+  padding: 28px 32px 32px;
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--on);
+}
+.lane + .lane {
+  --card: #1c1c1c;
+  --on: var(--paper);
+  --dim: var(--body-dark);
+  --line: #6b6b6b;
+  --lit: rgb(255 255 255 / 0.08);
 }
 .lane h3 {
-  min-height: 28px;
-  margin-bottom: 20px;
-  padding-right: 200px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid color-mix(in srgb, var(--on) 16%, transparent);
   font-size: 17px;
-  line-height: 28px;
   letter-spacing: -0.01em;
+  color: var(--dim);
 }
 .lane__stage {
   position: relative;
   isolation: isolate;
-  height: calc(var(--ledger) + 42px);
-  background: var(--paper);
+  height: calc(var(--row) * 2 + 36px);
+  margin-top: 28px;
 }
 .lane li {
   position: absolute;
-  z-index: 1;
-  font-size: 15px;
-}
-.lane li:first-child .mark {
-  position: absolute;
-  left: 0;
-  top: -29px;
-  width: 24px;
-  height: 24px;
-  background: var(--paper);
-}
-.lane li:first-child {
-  left: 0;
-  top: calc(var(--ledger) + 18px);
+  top: 0;
+  left: 52px;
+  right: 0;
+  font-size: clamp(24px, 1.95vw, 28px);
+  line-height: 36px;
+  letter-spacing: -0.03em;
 }
 .lane li:nth-child(2) {
-  left: calc(11.6% + 8px);
-  right: 0;
-  top: calc(var(--door) + 13px);
-  font: 12px/1.5 var(--mono);
+  top: var(--row);
 }
-.lane li:nth-child(2) span + span {
-  position: absolute;
-  right: 0;
-  top: calc(var(--ledger) - var(--door) + 6px);
-  font-size: 13px;
-  color: var(--body);
-}
-.lane li[data-yet] > span:first-child {
-  opacity: 0;
-}
-/* The mark stays where it is as the words beside it change. */
 .lane li:last-child {
-  right: 0;
-  bottom: calc(100% + 20px);
-  display: flex;
-  flex-direction: row-reverse;
-  align-items: center;
-  gap: 10px;
-  width: 220px;
-  font-size: 17px;
-  letter-spacing: -0.01em;
+  top: calc(var(--row) * 2);
 }
-.lane__play,
-.lane__play > i {
+.lane small {
+  display: block;
+  font-size: 15px;
+  line-height: 22px;
+  letter-spacing: 0;
+  color: var(--dim);
+}
+.lane li .mark {
   position: absolute;
-}
-.lane__play {
-  inset: 0;
-  overflow: clip; /* a notice's way is as wide as the ledger, and moves with it */
-}
-.lane__shop {
-  inset: 0 0 auto;
-  height: var(--door);
-  border: 1px solid var(--ink);
-  background: radial-gradient(circle at 50% 0, var(--ink) 7px, rgb(0 0 0 / 0) 7.6px) 0 0 / 16px 9px repeat-x;
-}
-.lane .shutter {
-  inset: 10px 1px auto;
-  height: calc(var(--door) - 10px);
-}
-/* The ledger, and how much of it was read. */
-.lane__way {
-  inset: var(--ledger) 0 auto;
-  height: 2px;
-  background: var(--rule);
-}
-.lane__way::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: var(--ink);
-  transform: scaleX(var(--x));
-  transform-origin: left;
-}
-.lane__try {
-  left: calc(var(--x) * 100%);
   top: 0;
+  left: -52px;
+  width: 36px;
+  height: 36px;
 }
-.lane__try::before {
-  content: "";
-  position: absolute;
-  left: -0.75px;
-  top: var(--door);
-  height: calc(var(--ledger) - var(--door));
-  border-left: 1.5px solid var(--ink);
-  transform: scaleY(0);
-  transform-origin: bottom;
+.lane .mark__wait {
+  stroke: var(--line);
 }
-.lane__try[data-tried]::before {
-  transform: none;
+.lane [data-kind="done"] path {
+  stroke: var(--card);
 }
-.lane__try .mark {
-  position: absolute;
-  left: -13px;
-  top: 21px;
-  width: 26px;
-  height: 26px;
-}
-.lane [data-kind="done"]:not(li:first-child *) {
+.lane li:last-child [data-kind="done"],
+.lane__tries [data-kind="done"] {
   color: var(--blue);
 }
+.lane li:last-child [data-kind="done"] path,
+.lane__tries [data-kind="done"] path {
+  stroke: var(--paper);
+}
+.lane li:last-child [data-kind="none"] + span {
+  color: var(--dim);
+}
+.lane__play > * {
+  position: absolute;
+}
+/* What stands out behind the shop for as long as its server is down. */
+.lane__down {
+  z-index: -2;
+  inset: calc(var(--row) - 12px) -14px auto;
+  height: 82px;
+  border-radius: 6px;
+  background: var(--lit);
+}
+.lanes:not([data-down]) .lane__down {
+  opacity: 0;
+}
+/* From the payment to the shop, and from there to the order: broken until something has gone down it. */
+.lane__line {
+  left: 17px;
+  top: 44px;
+  height: calc(var(--row) - 52px);
+  border-left: 1.5px solid var(--line);
+}
+.lane__line + .lane__line {
+  top: calc(var(--row) + 44px);
+  border-left-style: dashed;
+}
+.lane__line + .lane__line::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 -1.5px;
+  width: 1.5px;
+  background: var(--blue);
+  transform: scaleY(0);
+  transform-origin: top;
+}
+[data-at="taken"] .lane__line::before {
+  transform: none;
+}
+/* It passes behind the server, which stands on the card's own ground. */
 .lane__notice {
-  left: 0;
-  top: calc(var(--ledger) - 5px);
-  width: 100%;
-  transform: translateX(calc(var(--x) * 100%));
+  z-index: -1;
+  left: 12px;
+  top: 42px;
+  width: 12px;
+  height: 12px;
 }
 .lane__notice i {
   display: block;
-  width: 11px;
-  height: 11px;
-  margin-left: -5.5px;
+  height: 100%;
   background: var(--blue);
 }
-[data-at="door"] .lane__notice i {
-  transform: translateY(calc(var(--door) - var(--ledger) + 8px));
+:is([data-at="door"], [data-lost]) .lane__notice {
+  transform: translateY(calc(var(--row) - 60px));
 }
-[data-at="taken"] .lane__notice i {
-  opacity: 0;
-  transform: translateY(calc(34px - var(--ledger)));
+[data-at="taken"] .lane__notice {
+  transform: translateY(calc(var(--row) * 2 - 60px));
 }
-[data-lost] .lane__notice i {
+/* Turned away it goes back without its colour, and what is sent once is gone. */
+[data-at="away"] .lane__notice i {
+  background: var(--line);
+}
+:is([data-at="taken"], [data-lost]) .lane__notice i {
   opacity: 0;
-  transform: translateY(26px) rotate(70deg);
+}
+.lane__server {
+  top: var(--row);
+  left: 0;
+  width: 36px;
+  height: 36px;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.lane__on {
+  stroke: var(--card);
+}
+.lane__on rect {
+  fill: var(--on);
+  stroke: none;
+}
+.lane__on path + path {
+  stroke-width: 3;
+}
+.lane__off {
+  stroke: var(--dim);
+}
+.lane__off rect {
+  fill: var(--card);
+  stroke-dasharray: 4 4;
+}
+.lanes:not([data-down]) .lane__off,
+.lanes[data-down] .lane__on {
+  opacity: 0;
+}
+.lane__tries {
+  top: calc(var(--row) + 5px);
+  right: 0;
+  display: flex;
+  gap: 6px;
+}
+.lane__tries > i,
+.lane__tries .mark {
+  display: block;
+  width: 26px;
+  height: 26px;
+}
+/* A try that is still to come. */
+.lane__tries > i:empty::before {
+  content: "";
+  display: block;
+  width: 4px;
+  height: 4px;
+  margin: 11px;
+  border-radius: 50%;
+  background: var(--line);
 }
 
 /* ------------------------------------------------------------ how it works */
@@ -861,7 +931,7 @@ h1 > .soft {
   counter-reset: step;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  position: relative;
+  gap: 48px 24px;
   margin-top: 64px;
 }
 .steps li {
@@ -869,81 +939,117 @@ h1 > .soft {
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: 32px 28px 0 0;
-}
-.steps li + li {
-  padding-left: 28px;
-  border-left: 1px solid var(--rule);
 }
 /* The numbers are the list's own: drawn, not written. */
 .steps li::before {
   content: counter(step);
   content: counter(step) / "";
-  margin-bottom: 36px;
-  font-size: clamp(72px, 7.4vw, 108px);
-  line-height: 0.8;
-  letter-spacing: -0.05em;
-}
-/* The line that joins them, a stretch for each step, and what travels at its head. */
-.steps li::after {
-  content: "";
   position: absolute;
-  inset: 0 0 auto;
-  height: 2px;
-  background: var(--ink);
-  transform-origin: 0 0;
+  top: 16px;
+  left: 20px;
+  font: 15px/1.5 var(--mono);
+  color: var(--body);
 }
-.steps::after {
-  content: "";
+/* The four drawings, each on a card: boxes for who acts and where it leads, and
+   the logo's blue for what is on its way and what it has reached. */
+.drawn {
+  display: grid;
+  place-items: center;
+  min-height: clamp(196px, 15vw, 216px);
+  margin-bottom: 24px;
+  padding: 36px 16px 24px;
+  border-radius: 8px;
+  background: var(--panel);
+}
+.drawn > div {
+  position: relative;
+  width: min(100%, 300px);
+  aspect-ratio: 2;
+}
+/* Each box's name, under it, and the fee's beside it. */
+.drawn i {
   position: absolute;
-  inset: -3.5px 0 auto;
-  height: 9px;
-  background: linear-gradient(var(--blue), var(--blue)) right / 9px no-repeat;
+  top: 79%;
+  left: 20%;
+  font-size: 14px;
+  font-style: normal;
+  line-height: 20px;
+  white-space: nowrap;
+  color: var(--body);
+  transform: translateX(-50%);
 }
-/* The four drawings: ink lines, and the logo's blue square for what is on its way. */
+.drawn i::before {
+  content: attr(data-text);
+}
+.drawn > div > .drawn__into {
+  left: 80%;
+}
+.drawn > div > .drawn__side {
+  top: 11%;
+  left: 86%;
+  transform: translateY(-50%);
+}
 .glyph {
-  position: absolute;
-  top: 31px;
-  right: 28px;
-  width: min(136px, 100% - 132px);
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
   fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
+  stroke: var(--paper);
+  stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.glyph .box {
+  fill: var(--ink);
+  stroke: none;
+}
+.glyph .paper {
+  fill: var(--paper);
+  stroke: var(--ink);
+}
 .glyph .faint {
   stroke: #b0b0b0;
+  stroke-width: 1.5;
+}
+.glyph .dots {
+  stroke-width: 2.75;
 }
 .glyph [class^="glyph__"] {
   transform-box: fill-box;
 }
 .glyph__no {
   stroke: var(--blue);
+  stroke-width: 2;
 }
-.glyph__stamp,
-.glyph__in,
+.glyph__go,
+.glyph__knock,
+.glyph__lit,
 .glyph__net,
-.glyph__fee,
-.glyph__shut {
-  fill: var(--ink);
-  stroke: none;
-}
-.glyph__coin,
-.glyph__notice {
+.glyph__dot {
   fill: var(--blue);
   stroke: none;
 }
-/* Gone by the end: the stamp, the amount that was split, the shutter. */
-.glyph__stamp,
-.glyph__in {
-  opacity: 0;
+.glyph__fee {
+  fill: var(--ink);
+  stroke: none;
 }
-.glyph__shut {
-  transform: scaleY(0);
-  transform-origin: top;
+.glyph__ok {
+  transform-origin: center;
+}
+.glyph__ok circle {
+  fill: var(--green);
+  stroke: var(--panel);
+  stroke-width: 2.5;
+}
+.glyph__ok path {
+  stroke-width: 2;
+}
+.steps h3 {
+  text-wrap: balance;
 }
 .steps li > p {
+  max-width: 34ch;
   margin-top: 10px;
   color: var(--body);
   text-wrap: pretty;
@@ -966,6 +1072,7 @@ h1 > .soft {
   color: var(--soft);
 }
 .figures span {
+  display: inline-block;
   white-space: nowrap;
 }
 .figures i {
@@ -1065,11 +1172,18 @@ h1 > .soft {
 }
 .new li {
   position: relative;
-  padding: 18px 0;
-  border-top: 1px solid var(--rule);
+  padding: 19px 0 18px;
   font-size: 22px;
   line-height: 1.35;
   letter-spacing: -0.015em;
+}
+.new li::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: var(--rule);
+  transform-origin: left;
 }
 
 /* --------------------------------------------------------- check it yourself */
@@ -1081,11 +1195,12 @@ main > .check {
 .check .soft {
   color: var(--soft-dark);
 }
+.check .rule {
+  margin-top: 64px;
+}
 .ways {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin-top: 64px;
-  border-top: 1px solid var(--paper);
 }
 .ways li {
   position: relative;
@@ -1179,19 +1294,21 @@ main > .check {
   align-self: start;
   min-width: 0;
   overflow: clip;
-  border-radius: 8px;
+  overflow-clip-margin: 1px; /* the paper over it reaches past its edges, or they would show */
 }
-/* The light that goes over the sample as it comes in. */
+/* Paper over the sample, which is drawn down off it as it comes in. */
 .sample::after {
   content: "";
   position: absolute;
-  inset: 0;
-  background: linear-gradient(rgb(47 91 255 / 0), rgb(47 91 255 / 0.34) 42%, rgb(47 91 255 / 0) 44%);
-  opacity: 0;
+  inset: -1px;
+  background: var(--paper);
+  transform: scaleY(0);
+  transform-origin: bottom;
   pointer-events: none;
 }
 .code {
   padding: 36px 40px;
+  border-radius: 8px;
   background: var(--ink);
   color: var(--paper);
   font-size: 14px;
@@ -1297,10 +1414,6 @@ main > .check {
   width: fit-content;
   padding: 4px 0;
 }
-.footer > div:not(.footer__brand) > a:hover {
-  text-decoration: underline;
-  text-underline-offset: 5px;
-}
 
 /* ---------------------------------------------------------- smaller screens */
 
@@ -1323,24 +1436,15 @@ main > .check {
   .hero__copy {
     padding: 152px 0 0;
   }
-  /* The strip is below the words here, and its sky comes with it. */
+  /* The card is below the words here, and the sky is behind both. */
   .sky {
-    --feed: 168px;
-    grid-area: 2 / 1;
-    align-self: start;
-    height: 460px;
-    margin-top: -128px;
+    --columns: 8;
+    grid-area: 1 / 1 / 3 / 2;
   }
   .sky > .sky__light {
-    inset: calc(var(--feed) - 250px) auto auto calc(50% - 250px);
+    inset: -120px auto auto calc(50% - 250px);
     width: 500px;
     height: 500px;
-  }
-  .sky::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(#000, rgb(0 0 0 / 0) 150px);
   }
   h1 {
     font-size: clamp(28px, 8.8vw, 72px);
@@ -1350,23 +1454,14 @@ main > .check {
   }
   .tape {
     grid-area: 2 / 1;
-    margin-top: 40px;
-    padding-bottom: 40px;
+    margin: 48px 0 72px;
   }
   .tape b,
   .tape__after {
-    font-size: 30px;
+    font-size: 28px;
   }
   .steps {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    row-gap: 56px;
-  }
-  .steps li:nth-child(odd) {
-    padding-left: 0;
-    border-left: 0;
-  }
-  .steps::after {
-    content: none;
   }
   .new,
   .addresses,
@@ -1390,9 +1485,12 @@ main > .check {
   .limits {
     gap: 48px;
   }
+  .check .rule {
+    display: none;
+  }
   .ways {
     grid-template-columns: minmax(0, 1fr);
-    border-top: 0;
+    margin-top: 64px;
   }
   .ways li,
   .ways li + li {
@@ -1414,6 +1512,8 @@ main > .check {
 
 @media (max-width: 720px) {
   :root {
+    --base: 700ms;
+    --slow: 900ms;
     --gutter: 20px;
     --section: 72px;
   }
@@ -1473,7 +1573,7 @@ main > .check {
   }
   .tape {
     --pad: 20px;
-    padding: 152px var(--pad) 24px;
+    margin-bottom: 48px;
   }
   .tape li {
     padding-left: 48px;
@@ -1492,13 +1592,13 @@ main > .check {
   }
   .lanes {
     grid-template-columns: minmax(0, 1fr);
-    gap: 32px;
+    gap: 16px;
     margin-top: 48px;
   }
   .lanes figcaption {
     flex-direction: column;
     align-items: flex-start;
-    padding-bottom: 0;
+    padding-bottom: 8px;
   }
   .steps,
   .limits dl,
@@ -1506,38 +1606,11 @@ main > .check {
     grid-template-columns: minmax(0, 1fr);
   }
   .steps {
-    row-gap: 0;
+    gap: 40px;
     margin-top: 40px;
   }
-  .steps li,
-  .steps li + li {
-    display: grid;
-    grid-template-columns: 56px minmax(0, 1fr);
-    padding: 26px 0 28px;
-    border-left: 0;
-  }
-  .steps li + li {
-    border-top: 1px solid var(--rule);
-  }
-  /* Here the line runs down beside them. */
-  .steps li::after {
-    inset: 0 auto 0 -11px;
-    width: 2px;
-    height: auto;
-  }
-  .steps li > * {
-    grid-column: 2;
-  }
-  .steps li::before {
-    grid-row: 1 / span 3;
-    margin: 3px 0 0;
-    font-size: 60px;
-  }
-  .glyph {
-    top: auto;
-    right: 0;
-    bottom: 30px;
-    width: 88px;
+  .drawn {
+    margin-bottom: 20px;
   }
   .steps li > .steps__record {
     padding-top: 14px;
@@ -1580,9 +1653,9 @@ main > .check {
   }
   .sample {
     margin-inline: calc(var(--gutter) * -1);
-    border-radius: 0;
   }
   .code {
+    border-radius: 0;
     padding: 28px var(--gutter);
     font-size: 13px;
   }
@@ -1595,10 +1668,14 @@ main > .check {
   }
 }
 
-/* Too narrow for the strip to have anything beside a state: it stands below. */
+/* Too narrow for the card to have anything beside a state: it stands below. */
 @media (max-width: 359px) {
   .tape li {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .tape__off {
+    bottom: 28px;
+    height: auto;
   }
 }
 
@@ -1638,9 +1715,9 @@ main > .check {
   html {
     scroll-behavior: smooth;
   }
-  /* The strip's film. It begins on the strip as it stands, takes it back, and
+  /* The card's film. It begins on the card as it stands, takes it back, and
      tells it again: `--at` is when a step happens, in seconds. Every part
-     ends where it is without the film, and every word stays on the strip while
+     ends where it is without the film, and every word stays on the card while
      it runs, only paler until its turn: a picture taken halfway has them all. */
   [data-film] [data-s="paid"] {
     --at: 0.6s;
@@ -1653,16 +1730,16 @@ main > .check {
   }
   [data-film] b,
   [data-film] a {
-    animation: dim 0.3s linear forwards, lit 0.3s linear var(--at) forwards;
+    animation: dim 0.5s ease-out forwards, lit 0.6s ease-out var(--at) forwards;
   }
   [data-film] .mark__wait {
     animation: lit 0.3s linear forwards, gone 0.2s linear var(--at) forwards;
   }
   [data-film] .mark__face {
-    animation: gone 0.2s linear forwards, pop 0.5s var(--spring) var(--at) forwards;
+    animation: gone 0.3s linear forwards, pop 0.6s var(--settle) var(--at) forwards;
   }
   [data-film] .mark__cover {
-    animation: uncover 0.3s ease-in-out calc(var(--at) + 0.2s) backwards;
+    animation: uncover 0.4s var(--glide) calc(var(--at) + 0.2s) backwards;
   }
   [data-film] li::after {
     animation: undraw 0.3s var(--ease) forwards, draw 0.4s ease-in 1s forwards;
@@ -1680,53 +1757,67 @@ main > .check {
   [data-film] [data-s="down"] .tape__notice {
     animation: shown 0.35s linear 4.15s, go 0.35s linear 4.15s;
   }
-  [data-film] .shutter::before {
-    animation: shut 0.4s ease-in 1s forwards, open 0.5s var(--ease) 3.45s forwards;
+  [data-film] .tape__off {
+    animation: after 0.5s var(--ease) 1s forwards, gone 0.7s var(--glide) 3.3s forwards;
   }
   [data-film] .tape__said span {
-    animation: dim 0.3s linear forwards, stamp 0.4s var(--ease) var(--at) forwards;
+    animation: dim 0.5s ease-out forwards, stamp 0.6s var(--ease) var(--at) forwards;
   }
   [data-film] .tape__said span + span {
     animation-delay: 0s, 2.6s;
   }
   [data-film] .tape__after {
-    animation: dim 0.3s linear forwards, clock 0.2s linear 4.6s forwards;
+    animation: dim 0.5s ease-out forwards, clock 0.2s linear 4.6s forwards;
   }
-  /* A step lights up under the pointer, or with its link in focus, and the shop's goes dark. */
+  /* A step lights up under the pointer, or with its link in focus, and the shop's stands out. */
   @media (hover: hover) {
     .tape ol:not([data-film]):has(li:hover, :focus-visible) li:not(:hover, :has(:focus-visible)) > :is(b, a, span, svg) {
       opacity: 0.35;
     }
-    .tape ol:not([data-film]) li:hover .shutter::before {
-      transform: none;
+    .tape ol:not([data-film]) li:hover .tape__off {
+      opacity: 1;
     }
   }
-  .tape li > :is(b, a, span, svg) {
+  .tape li > :is(b, a, span, svg, .tape__off) {
     transition: opacity var(--fast) var(--ease);
   }
-  .shutter::before {
-    transition: transform 0.45s var(--ease);
-  }
-  .sky__pillars,
-  .sky__rail {
-    animation: close 40s var(--ease) infinite paused;
+  .sky__beam {
+    animation: drift var(--t) ease-in-out var(--d) infinite alternate paused;
   }
   .sky[data-live] > i {
     animation-play-state: running;
-    will-change: translate;
-  }
-  /* No pointer to follow: the light goes to and fro by itself. */
-  @media (hover: none) {
-    .sky__light {
-      animation: drift 15s ease-in-out infinite alternate paused;
-    }
+    will-change: translate, transform;
   }
   /* What the reader gets to rises into place, and what stands side by side does so one after the other. */
   [data-rise="wait"] {
     opacity: 0;
   }
-  [data-rise="in"] {
-    animation: rise var(--slow) var(--ease) calc(var(--i, 0) * var(--beat, 90ms)) backwards;
+  [data-rise] {
+    --late: calc(var(--i, 0) * var(--beat, 75ms));
+  }
+  [data-rise="in"]:not(h2, .rule, .figures, .sample) {
+    animation: rise var(--slow) var(--ease) var(--late) backwards, after var(--base) var(--ease) var(--late) backwards;
+  }
+  /* A heading comes word by word, and the three figures one by one. */
+  [data-rise="in"] .word,
+  .figures[data-rise="in"] > span {
+    animation: lift 0.86s var(--ease) calc(var(--w, 0) * 72ms) backwards, after 0.62s var(--ease) calc(var(--w, 0) * 72ms) backwards;
+  }
+  .figures[data-rise="in"] > i {
+    animation: after var(--base) var(--ease) 0.3s backwards;
+  }
+  .figures > span:nth-of-type(2) {
+    --w: 2;
+  }
+  .figures > span:nth-of-type(3) {
+    --w: 4;
+  }
+  /* Lines are drawn from the left. */
+  .rule[data-rise="in"] {
+    animation: line 1.1s var(--even) backwards;
+  }
+  .new li[data-rise="in"]::after {
+    animation: line 1.1s var(--even) var(--late) backwards;
   }
   @media (min-width: 721px) {
     :is(li, dl > div)[data-rise]:nth-child(even) {
@@ -1747,55 +1838,41 @@ main > .check {
       --i: 1;
     }
   }
-  /* The steps come one after the other as the line gets to them, and then play. */
+  /* The steps come one after the other, and then play. */
   .steps {
-    --beat: 0.3s;
-  }
-  .steps [data-rise="in"]::after {
-    animation: line var(--beat) linear calc(var(--i, 0) * var(--beat)) backwards;
-  }
-  .steps:has([data-rise="in"])::after {
-    animation: head calc(var(--beat) * 4) linear backwards;
-  }
-  @media (max-width: 720px) {
-    .steps [data-rise="in"]::after {
-      animation: draw 0.9s var(--ease) backwards;
-    }
+    --beat: 140ms;
   }
   .steps li {
-    --go: calc(var(--i, 0) * var(--beat) + 0.4s);
+    --go: calc(var(--i, 0) * 0.35s + 0.6s);
   }
   .steps li[data-again] {
-    --go: 0s;
+    --go: 0.1s;
   }
   .steps li:is([data-rise="in"], [data-rise="seen"], [data-again]) {
-    .glyph__stamp {
-      animation: press 1.3s ease-in-out var(--go) backwards;
+    .glyph__go {
+      animation: send 0.9s var(--glide) var(--go) backwards;
     }
-    .glyph__no {
-      animation: after 0.1s linear calc(var(--go) + 0.62s) backwards;
+    .glyph__knock {
+      animation: knock 3s linear var(--go) backwards;
     }
-    .glyph__coin {
-      animation: send 1s cubic-bezier(0.6, 0, 0.2, 1) var(--go) backwards;
+    :is(.glyph__lit, .glyph__net, .glyph__no) {
+      animation: after 0.4s var(--ease) calc(var(--go) + 0.75s) backwards;
     }
-    .glyph__in {
-      animation: enter 0.6s ease-in var(--go) backwards;
+    .glyph__knock ~ g .glyph__lit {
+      animation-delay: calc(var(--go) + 2.85s);
     }
-    .glyph__net {
-      animation: leave 0.7s var(--ease) calc(var(--go) + 0.6s) backwards;
+    .glyph__ok {
+      animation: pop 0.5s var(--settle) calc(var(--go) + 1.05s) backwards;
+    }
+    .glyph__knock ~ .glyph__ok {
+      animation-delay: calc(var(--go) + 3.15s);
     }
     .glyph__fee {
-      animation: leave 0.7s var(--ease) calc(var(--go) + 0.75s) backwards;
-    }
-    .glyph__notice {
-      animation: knock 2.4s linear var(--go) backwards;
-    }
-    .glyph__shut {
-      animation: unshut 2.4s linear var(--go) backwards;
+      animation: after 0.4s var(--ease) calc(var(--go) + 0.95s) backwards;
     }
   }
   .addresses [data-more] {
-    animation: row 0.4s var(--ease);
+    animation: row 0.6s var(--ease);
   }
   .addresses [data-more] li:first-child .address::after {
     animation: printed 0.75s linear 0.1s backwards;
@@ -1803,40 +1880,43 @@ main > .check {
   .addresses [data-more] li:first-child .address::before {
     animation: printing 0.75s linear 0.1s;
   }
-  /* The sample's calls light up as the light gets to them, and the prompt blinks a few times. */
-  .sample:is([data-rise="in"], [data-rise="seen"])::after {
-    animation: sweep 2.1s ease-in-out 0.3s;
+  /* The sample is uncovered from its top, its calls come in after it, and the prompt blinks a few times. */
+  .sample[data-rise="in"]::after {
+    animation: uncover var(--slow) var(--glide) backwards;
   }
-  .sample:is([data-rise="in"], [data-rise="seen"]) .code__call {
-    animation: lit 0.5s linear 0.6s backwards;
+  .sample[data-rise="in"] .code__call {
+    animation: lift 0.86s var(--ease) 0.35s backwards, after 0.62s var(--ease) 0.35s backwards;
   }
-  .sample:is([data-rise="in"], [data-rise="seen"]) .code__call:nth-child(2) {
-    animation-delay: 1.1s;
+  .sample[data-rise="in"] .code__call:nth-child(2) {
+    animation-delay: 0.55s;
   }
-  .sample:is([data-rise="in"], [data-rise="seen"]) .code__call:nth-child(3) {
-    animation-delay: 1.6s;
+  .sample[data-rise="in"] .code__call:nth-child(3) {
+    animation-delay: 0.75s;
   }
   .command:is([data-rise="in"], [data-rise="seen"]) code::after {
     animation: blink 1s steps(1) 4;
   }
-  /* The two checkouts. A notice walks at one speed, so a longer wait is a longer way. */
-  .lane__way::before,
+  /* The two checkouts. Between two tries the notice stands still, twice as long each time. */
   .lane__notice {
-    transition: transform var(--stay) linear;
+    transition: transform var(--stay) var(--glide);
   }
   .lane__notice i {
-    transition: transform var(--stay) ease-in, opacity 0.25s linear;
+    transition: opacity 0.3s linear, background 0.3s linear;
   }
-  [data-at="away"] .lane__notice i {
-    transition: transform var(--stay) ease-out, opacity 0.25s linear;
+  [data-at="taken"] .lane__notice i {
+    transition: opacity 0.2s linear 0.4s;
   }
-  [data-at="payment"] .lane__notice i {
+  [data-at="payment"] :is(.lane__notice, .lane__notice i),
+  [data-at="payment"] .lane__line::before {
     transition: none;
   }
-  .lane__try::before {
-    transition: transform 0.28s ease-in;
+  [data-at="taken"] .lane__line::before {
+    transition: transform var(--stay) var(--glide);
   }
-  .lane li > span,
+  .lane__down,
+  .lane__server g {
+    transition: opacity 0.5s var(--ease);
+  }
   .lane .mark__wait {
     transition: opacity 0.2s linear;
   }
@@ -1844,83 +1924,44 @@ main > .check {
     animation: after 0.25s linear;
   }
   [data-played] .lane :is(.lane__play, li:last-child) .mark__face {
-    animation: pop 0.45s var(--spring);
+    animation: pop 0.6s var(--settle);
   }
   [data-played] .lane :is(.lane__play, li:last-child) .mark__cover {
-    animation: uncover 0.3s ease-in-out 0.15s backwards;
+    animation: uncover 0.4s var(--glide) 0.15s backwards;
+  }
+  /* The order ships when the notice has reached it. */
+  [data-played] [data-at="taken"] li:last-child > span {
+    animation: after 0.3s linear 0.4s backwards;
+  }
+  [data-played] [data-at="taken"] li:last-child .mark__face {
+    animation: pop 0.6s var(--settle) 0.4s backwards;
+  }
+  [data-played] [data-at="taken"] li:last-child .mark__cover {
+    animation: uncover 0.4s var(--glide) 0.55s backwards;
   }
 }
+/* A light in its column, brightest halfway. */
 @keyframes drift {
   from {
-    transform: translateX(-34%);
-  }
-  to {
-    transform: translateX(34%);
-  }
-}
-/* A ledger closes about every five seconds, and the row moves on by one. After eight it looks as it did. */
-@keyframes close {
-  0% {
-    transform: translateX(0px);
-  }
-  2.75%,
-  12.49% {
-    transform: translateX(52px);
-  }
-  12.5% {
-    transform: translateX(52px);
-  }
-  15.25%,
-  24.99% {
-    transform: translateX(104px);
-  }
-  25% {
-    transform: translateX(104px);
-  }
-  27.75%,
-  37.49% {
-    transform: translateX(156px);
-  }
-  37.5% {
-    transform: translateX(156px);
-  }
-  40.25%,
-  49.99% {
-    transform: translateX(208px);
+    opacity: 0.25;
+    transform: translateY(-40%);
   }
   50% {
-    transform: translateX(208px);
+    opacity: 1;
   }
-  52.75%,
-  62.49% {
-    transform: translateX(260px);
-  }
-  62.5% {
-    transform: translateX(260px);
-  }
-  65.25%,
-  74.99% {
-    transform: translateX(312px);
-  }
-  75% {
-    transform: translateX(312px);
-  }
-  77.75%,
-  87.49% {
-    transform: translateX(364px);
-  }
-  87.5% {
-    transform: translateX(364px);
-  }
-  90.25%,
-  99.99% {
-    transform: translateX(416px);
+  to {
+    opacity: 0.4;
+    transform: translateY(70%);
   }
 }
 @keyframes rise {
   from {
-    opacity: 0;
-    transform: translateY(28px);
+    transform: translateY(32px);
+  }
+}
+@keyframes lift {
+  from {
+    transform: translateY(0.5em);
   }
 }
 @keyframes line {
@@ -1928,84 +1969,25 @@ main > .check {
     transform: scale(0, 1);
   }
 }
-@keyframes head {
-  from {
-    transform: translateX(calc(9px - 100%));
-  }
-}
-@keyframes press {
-  from {
-    opacity: 0;
-    transform: translateY(-16px);
-  }
-  20% {
-    opacity: 1;
-    transform: translateY(-16px);
-  }
-  45%,
-  60% {
-    opacity: 1;
-    transform: translateY(21px);
-  }
-  85% {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-    transform: translateY(-16px);
-  }
-}
 @keyframes send {
   from {
-    transform: translateX(-104px);
+    transform: translateX(-112px);
   }
 }
-@keyframes enter {
-  from {
-    opacity: 0;
-    transform: translateX(-24px);
-  }
-  40% {
-    opacity: 1;
-  }
-  85% {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-    transform: translateX(18px);
-  }
-}
-@keyframes leave {
-  from {
-    opacity: 0;
-    transform: translateX(-48px);
-  }
-}
+/* Up to the shop's box and back, twice, and the third time in. */
 @keyframes knock {
   from {
-    transform: translateX(-96px);
+    transform: translateX(-112px);
   }
-  20%,
-  42% {
-    transform: translateX(-35px);
+  17%,
+  51% {
+    transform: translateX(-23px);
   }
-  28%,
-  34% {
-    transform: translateX(-54px);
-  }
-  50%,
-  76% {
-    transform: translateX(-64px);
-  }
-}
-@keyframes unshut {
-  from,
-  60% {
-    transform: none;
-  }
-  74% {
-    transform: scaleY(0);
+  30%,
+  38%,
+  64%,
+  80% {
+    transform: translateX(-86px);
   }
 }
 @keyframes row {
@@ -2026,16 +2008,6 @@ main > .check {
   to {
     opacity: 1;
     transform: translateX(100%);
-  }
-}
-@keyframes sweep {
-  from {
-    opacity: 1;
-    transform: translateY(-44%);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(100%);
   }
 }
 @keyframes blink {
@@ -2078,7 +2050,7 @@ main > .check {
 @keyframes pop {
   from {
     opacity: 0;
-    transform: scale(0.4);
+    transform: scale(0.6);
   }
   to {
     opacity: 1;
@@ -2092,7 +2064,7 @@ main > .check {
   }
   35% {
     opacity: 1;
-    transform: scale(1.35);
+    transform: scale(1.12);
   }
   to {
     opacity: 1;
@@ -2127,7 +2099,7 @@ main > .check {
 }
 @keyframes drop {
   from {
-    transform: translateY(-84px);
+    transform: translateY(-68px);
   }
   to {
     transform: translateY(-32px);
@@ -2147,19 +2119,6 @@ main > .check {
   }
   to {
     transform: none;
-  }
-}
-@keyframes shut {
-  to {
-    transform: none;
-  }
-}
-@keyframes open {
-  from {
-    transform: none;
-  }
-  to {
-    transform: translateY(-101%);
   }
 }
 @media (prefers-reduced-motion: reduce) {

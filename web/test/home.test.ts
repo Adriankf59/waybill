@@ -252,7 +252,7 @@ test("whoever asks for less motion gets a page that stands still, and what moves
   assert.deepEqual([...new Set(answers)].filter((property) => !["transform", "opacity", "color", "background", "border-color", "text-decoration-color", "none"].includes(property)), []);
   // Only the first screen's background goes on by itself, and it is held until a script finds it on screen.
   const endless = [...moving.matchAll(/animation:[^;]*\binfinite\b[^;]*;/g)].map(([rule]) => rule);
-  assert.deepEqual(endless.map((rule) => /animation: (\w+)/.exec(rule)?.[1]), ["close", "drift"]);
+  assert.deepEqual(endless.map((rule) => /animation: (\w+)/.exec(rule)?.[1]), ["drift"]);
   for (const rule of endless) assert.match(rule, / paused;$/);
   assert.match(moving, /\.sky\[data-live\] > i \{\s*animation-play-state: running;/);
   // The rest waits for a script to say that its time has come. None of these is on the page the server sends, so opening the page moves nothing.

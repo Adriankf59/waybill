@@ -1,21 +1,19 @@
 "use client";
 // One outage as two checkouts see it, for a reader to play with. A notice is a
-// blue square that walks along the ledger and knocks at the shop's door. The
-// switch closes both shops. The rules it follows are in `lib/home.ts`.
+// blue square that goes down from the payment to the shop, and past it to the
+// order once the shop takes it. Each answer stays beside the shop. The switch
+// takes both shops offline. The rules it follows are in `lib/home.ts`.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
 import { nextOf, TAKEN, TRIES, waitBefore, type Notice } from "../../lib/home.ts";
 import type { Language } from "../../lib/strings.ts";
 import { useLive, useMotion } from "./motion.ts";
-import { Mark, type T } from "./pieces.tsx";
+import { Mark, SERVER, type T } from "./pieces.tsx";
 
-/** The first wait, and the way to the door or back, in milliseconds. */
-const WAIT = 420;
-const KNOCK = 280;
+/** The first wait, and the way to the server or back, in milliseconds. */
+const WAIT = 400;
+const KNOCK = 560;
 
-/** How far along the ledger each try is: every way is as long as the wait it stands for. */
-const along = (refused: number) => 0.116 * 2 ** Math.min(refused, TRIES - 1);
-const PLACES = Array.from({ length: TRIES }, (_, index) => along(index));
 const stay = ({ refused, at }: Notice) => (at === "ledger" ? waitBefore(refused) * WAIT : KNOCK);
 const vars = (values: Record<string, string | number>) => values as CSSProperties;
 
@@ -89,7 +87,7 @@ export function Lanes({ t, lang }: { t: T; lang: Language }) {
   useEffect(() => setSaid(""), [lang]);
   return (
     <figure className="lanes" ref={figure} data-down={down || undefined} data-played={played || undefined}>
-      <figcaption>
+      <figcaption data-rise="">
         <span className="tag mono">{t("lanes.tag")}</span>{" "}
         <span className="switch" role="group" aria-label={t("lanes.server")}>
           <span>{t("lanes.server")}</span>{" "}
@@ -110,44 +108,61 @@ export function Lanes({ t, lang }: { t: T; lang: Language }) {
   );
 }
 
-/** One checkout's side of it: its notice, the tries it has, and what became of the order. */
+/** One checkout's side of it: its notice, the tries it has made, and what became of the order. */
 function Lane({ t, name, notice, lost, tries, end }: { t: T; name: string; notice: Notice; lost: boolean; tries: number; end: string }) {
   const { refused, at } = notice;
   const ships = at === "taken";
-  const x = at === "payment" ? 0 : along(at === "away" ? refused - 1 : refused);
   // The try it is at now. When there is no room for another, the last one is tried again.
   const now = Math.min(refused, TRIES - 1);
   return (
-    <div className="lane">
+    <div className="lane" data-rise="">
       <h3>{t(name)}</h3>
-      <div className="lane__stage" data-at={at} data-lost={lost || undefined}>
+      <div className="lane__stage" data-at={at} data-lost={lost || undefined} style={vars({ "--stay": `${at === "payment" ? 0 : stay(notice)}ms` })}>
         <ol>
           <li>
             <Mark kind="done" />
             <span>{t("lanes.paid")}</span>
           </li>
-          <li data-yet={refused === 0 || undefined}>
-            <span>503</span> {tries > 1 ? <span>{t("lanes.ledger")}</span> : null}
+          <li>
+            <span>{t("lanes.shop")}</span> <small>{t(tries > 1 ? "lanes.more" : "lanes.one")}</small>
           </li>
           <li>
             <Mark kind={ships ? "done" : "none"} />
             <span key={end}>{t(end)}</span>
           </li>
         </ol>
-        <div className="lane__play" style={vars({ "--x": x, "--stay": `${at === "payment" ? 0 : stay(notice)}ms` })} aria-hidden="true">
-          <i className="lane__shop" />
-          <i className="lane__way" />
-          {PLACES.slice(0, tries).map((place, index) => (
-            <i key={place} className="lane__try" style={vars({ "--x": place })} data-tried={index < refused || (index === now && (at === "door" || ships)) || undefined}>
-              {ships && index === now ? <Mark kind="done" /> : index < refused ? <Mark kind="refused" /> : null}
-            </i>
-          ))}
-          <i className="shutter" />
+        <div className="lane__play" aria-hidden="true">
+          <i className="lane__down" />
+          <i className="lane__line" />
+          <i className="lane__line" />
           <i className="lane__notice">
             <i />
           </i>
+          <Server />
+          {/* What the shop answered to each try. */}
+          <span className="lane__tries">
+            {Array.from({ length: tries }, (_, index) => (
+              <i key={index}>{ships && index === now ? <Mark kind="done" /> : index < refused ? <Mark kind="refused" /> : null}</i>
+            ))}
+          </span>
         </div>
       </div>
     </div>
   );
 }
+
+/** The shop's server, as it runs and as it does not. The stylesheet shows one of the two. */
+const Server = () => (
+  <svg className="lane__server" viewBox="0 0 48 48" aria-hidden="true">
+    <g className="lane__on">
+      <rect width="48" height="48" rx="8" />
+      <path d={SERVER.units} />
+      <path d={SERVER.lights} />
+    </g>
+    <g className="lane__off">
+      <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="7.25" />
+      <path d={SERVER.units} />
+      <path d="M12 36 36 12" />
+    </g>
+  </svg>
+);

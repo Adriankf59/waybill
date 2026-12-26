@@ -14,7 +14,7 @@ import { translate } from "../../lib/ui.ts";
 import { Addresses } from "./addresses.tsx";
 import { Lanes } from "./lanes.tsx";
 import { useArrivals } from "./motion.ts";
-import { Arrow, Logo, Out, Right, Roll, type T } from "./pieces.tsx";
+import { Arrow, Logo, Out, Right, Roll, Words, type T } from "./pieces.tsx";
 import { Sky } from "./sky.tsx";
 import { Steps } from "./steps.tsx";
 import { OrderTape } from "./tape.tsx";
@@ -118,6 +118,7 @@ export function LandingView({ home, lang, onLanguage }: { home: Home; lang: Lang
 
         <section className="check" id="check">
           <Heading t={t} of="check" />
+          <i className="rule" data-rise="" aria-hidden="true" />
           <ul className="ways">
             <Way t={t} index={0}>
               <a className="btn btn--blue" href={PLACES.outage}>
@@ -178,7 +179,9 @@ export function LandingView({ home, lang, onLanguage }: { home: Home; lang: Lang
         <section className="limits" id="limits">
           <div>
             <Heading t={t} of="limits" />
-            <Away href={PLACES.limits}>{t("limits.all")}</Away>
+            <p data-rise="">
+              <Away href={PLACES.limits}>{t("limits.all")}</Away>
+            </p>
           </div>
           <dl>
             {[0, 1, 2, 3].map((index) => (
@@ -260,11 +263,19 @@ function Header({ t, lang, onLanguage }: { t: T; lang: Language; onLanguage: (la
 }
 
 /** A section's heading in its two tones: a firm first part and a soft second one. */
-const Heading = ({ t, of }: { t: T; of: string }) => (
-  <h2 data-rise="">
-    <span>{t(`${of}.h1`)}</span> <span className="soft">{t(`${of}.h2`)}</span>
-  </h2>
-);
+const Heading = ({ t, of }: { t: T; of: string }) => {
+  const [firm, soft] = [t(`${of}.h1`), t(`${of}.h2`)];
+  return (
+    <h2 data-rise="">
+      <span>
+        <Words text={firm} />
+      </span>{" "}
+      <span className="soft">
+        <Words text={soft} from={firm.split(" ").length} />
+      </span>
+    </h2>
+  );
+};
 
 /** One way to check the page's claim: what it is read from, what to do, and the way there. */
 const Way = ({ t, index, children }: { t: T; index: number; children: ReactNode }) => (
@@ -293,23 +304,35 @@ const Footer = ({ t }: { t: T }) => (
     </div>
     <div>
       <h2>{t("foot.product")}</h2>
-      <a href="/shop/">{t("nav.shop")}</a>
-      <a href="/dashboard/">{t("foot.dashboard")}</a>
-      <a href="/recovery/">{t("foot.lab")}</a>
-      <a href="/proof/">{t("foot.proofs")}</a>
-      <a href="/judge/">{t("nav.judge")}</a>
+      <a href="/shop/">
+        <Roll text={t("nav.shop")} />
+      </a>
+      <a href="/dashboard/">
+        <Roll text={t("foot.dashboard")} />
+      </a>
+      <a href="/recovery/">
+        <Roll text={t("foot.lab")} />
+      </a>
+      <a href="/proof/">
+        <Roll text={t("foot.proofs")} />
+      </a>
+      <a href="/judge/">
+        <Roll text={t("nav.judge")} />
+      </a>
     </div>
     <div>
       <h2>{t("foot.dev")}</h2>
-      <a href="/docs/">{t("dev.guide")}</a>
+      <a href="/docs/">
+        <Roll text={t("dev.guide")} />
+      </a>
       <a href={PLACES.contract} target="_blank" rel="noopener">
-        {t("foot.contract")}
+        <Roll text={t("foot.contract")} />
       </a>
       <a href={PLACES.reconciler} target="_blank" rel="noopener">
-        {t("foot.reconciler")}
+        <Roll text={t("foot.reconciler")} />
       </a>
       <a href={REPO} target="_blank" rel="noopener">
-        GitHub
+        <Roll text="GitHub" />
       </a>
     </div>
   </footer>

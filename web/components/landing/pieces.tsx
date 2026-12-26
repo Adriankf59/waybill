@@ -1,7 +1,11 @@
 "use client";
 // Small things the landing page draws in more than one place: the logo, the
-// icons, what became of a step, and the header's rolling labels.
+// icons, what became of a step, labels that roll, and headings that come in
+// word by word.
+import type { CSSProperties } from "react";
+
 import type { Vars } from "../../lib/ui.ts";
+import { useMotion } from "./motion.ts";
 
 /** The page's copy, in the language it is shown in. */
 export type T = (key: string, vars?: Vars) => string;
@@ -48,6 +52,9 @@ export const Again = () => (
   </svg>
 );
 
+/** A server's two units, in a box of 48: how the shop is drawn wherever it is. */
+export const SERVER = { units: "M14 14.5h20v7H14zM14 26.5h20v7H14z", lights: "M18 18h.01M18 30h.01" };
+
 /**
  * What became of a step: it happened, it was refused, or it never came. The
  * ring of the last one is under the other two as well, for the moments a mark
@@ -76,3 +83,18 @@ export const Roll = ({ text }: { text: string }) => (
     <i aria-hidden="true" data-text={text} />
   </span>
 );
+
+/**
+ * A heading's words, each a piece that can come in after the one before; `from`
+ * is how many came earlier. The server sends the text whole, and whole it stays
+ * for a reader who asked for less motion.
+ */
+export const Words = ({ text, from = 0 }: { text: string; from?: number }) =>
+  useMotion()
+    ? text.split(" ").flatMap((word, index) => [
+        index > 0 ? " " : null,
+        <span key={index} className="word" style={{ "--w": from + index } as CSSProperties}>
+          {word}
+        </span>,
+      ])
+    : text;
