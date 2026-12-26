@@ -318,7 +318,9 @@ const stopped = (server: Server) =>
     server.closeAllConnections();
   });
 
-test("E01 step 7: the answer is 204 only for what is on disk, 401 for what is not Waybill's, 503 for what could not be kept", async () => {
+test("E01 step 7: the answer is 204 only for what is on disk, 401 for what is not Waybill's, 503 for what could not be kept", async (t) => {
+  // What the receiver says of a webhook it could not take, kept off this report.
+  const complaints = t.mock.method(console, "error", () => undefined);
   const folder = mkdtempSync(join(tmpdir(), "waybill-integration-test-"));
   const file = join(folder, "orders.json");
   const secret = "s".repeat(64);
@@ -360,6 +362,9 @@ test("E01 step 7: the answer is 204 only for what is on disk, 401 for what is no
     const second = JSON.stringify(paid({ invoice: "2", id: "8-0" }));
     assert.deepEqual(await post(second, sign(second)), [503, "5"]);
     assert.equal(orders.get("2")?.entitlement, null);
+    // Only that one was not taken, and the shop's own log has the reason.
+    assert.equal(complaints.mock.callCount(), 1);
+    assert.match(String(complaints.mock.calls[0]?.arguments.join(" ")), /^A webhook was not taken: ENOENT/);
   } finally {
     await stopped(server);
     rmSync(folder, { recursive: true, force: true });

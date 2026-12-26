@@ -343,8 +343,8 @@ test("transfers no invoice took are listed with the reason, newest first", () =>
     incoming(101, null, 5_0000000n), // no number
     incoming(102, 999n, 6_0000000n), // a number that names nothing
     incoming(103, 1n, 7_0000000n), // paid twice
-    incoming(104, 2n, 8_0000000n), // behind the cursor, never settled
-    incoming(106, 2n, 9_0000000n), // the reconciler has not come to it yet
+    incoming(104, 2n, 18_0000000n), // behind the cursor, never settled
+    incoming(106, 2n, 19_0000000n), // the reconciler has not come to it yet
     incoming(107, null, 1n, { token: OTHER_TOKEN }), // a token nobody asked about
     incoming(99, 2n, 0n), // nothing, which anyone can send
     incoming(108, null, 0n),
@@ -366,7 +366,7 @@ test("transfers no invoice took are listed with the reason, newest first", () =>
       [101, "no invoice number"],
     ],
   );
-  assert.deepEqual([...found.pending], [[XLM, 9_0000000n]]);
+  assert.deepEqual([...found.pending], [[XLM, 19_0000000n]]);
 });
 
 test("a stray transfer leaves the list once the same amount went back to its sender", () => {
@@ -387,20 +387,20 @@ test("a stray transfer leaves the list once the same amount went back to its sen
 
 test("strays are shown only while the vault holds the funds to send them back", () => {
   const found = findStrays({
-    transfers: [incoming(101, null, 5_0000000n), incoming(102, null, 6_0000000n), incoming(103, 1n, 9_0000000n)],
+    transfers: [incoming(101, null, 5_0000000n), incoming(102, null, 6_0000000n), incoming(103, 1n, 19_0000000n)],
     ownEvents: [],
     invoices: new Map([[1n, invoice()]]),
     cursor: null,
     now: NOW / 1000,
     tokens: new Set([XLM]),
   });
-  // 9 is on its way to invoice 1. Of the other 13, the vault holds 8: the newer stray and 2 nothing explains.
-  const fits = withinFunds(found, new Map([[XLM, 17_0000000n]]));
+  // 19 is on its way to invoice 1. Of the other 11, the vault holds 8: the newer stray and 2 nothing explains.
+  const fits = withinFunds(found, new Map([[XLM, 27_0000000n]]));
   assert.deepEqual(fits.shown.map((stray) => stray.ledger), [102]);
   assert.deepEqual([...fits.other], [[XLM, 2_0000000n]]);
 
   // Everything accounted for: both strays, nothing else.
-  const all = withinFunds(found, new Map([[XLM, 20_0000000n]]));
+  const all = withinFunds(found, new Map([[XLM, 30_0000000n]]));
   assert.deepEqual(all.shown.map((stray) => stray.ledger), [102, 101]);
   assert.equal(all.other.size, 0);
 });
@@ -498,7 +498,7 @@ test("a dashboard's history takes from a recording what the RPC no longer serves
   assert.equal(await history.refresh(), true);
   assert.deepEqual(history.of(1n).map((entry) => entry.type), ["created", "received", "paid"]);
   assert.deepEqual(history.of(3n).map((entry) => entry.type), ["created", "cancelled"]);
-  assert.equal(history.lastPayer(1n), "GCPKBQCAVO5JLNSJHUYG2IHHG7NVMZPD3RHTJXP47FBNHKWMUD7H2AM5");
+  assert.equal((history.of(1n)[1] as { from: string | null }).from, "GCPKBQCAVO5JLNSJHUYG2IHHG7NVMZPD3RHTJXP47FBNHKWMUD7H2AM5");
   assert.equal(history.recordedBefore, 9_000_010);
   // Asking again adds nothing: the recording is taken once.
   assert.equal(await history.refresh(), false);

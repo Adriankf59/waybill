@@ -701,11 +701,15 @@ test("G05 every scenario of the recorded payment carries the same label, with th
   const duplicate = scenarioOf(recording, "duplicate");
   const end = { source: "recorded-testnet" as const, lab: { scenario: "duplicate" as const, at: duplicate.steps.length - 1, playing: false } };
   const { html, text } = await drawn(end);
-  assert.deepEqual(tags(html), ["Recorded replay", "Recorded testnet payment · Simulated merchant outage", "Answer lost (simulated)"]);
+  assert.deepEqual(tags(html), ["Recorded testnet payment · Simulated merchant outage", "Answer lost (simulated)"]);
+  // The case the page opens on has one label, which says both what is real and what is not.
   const outage = await drawn({ source: "recorded-testnet", lab: begin(recording, "outage") });
-  assert.deepEqual(tags(outage.html), ["Recorded replay", "Recorded testnet payment · Simulated merchant outage"]);
+  assert.deepEqual(tags(outage.html), ["Recorded testnet payment · Simulated merchant outage"]);
+  // Over the fixtures the ledger is simulated and said to be no testnet, and the fault, which that label does not name, stands beside it.
   const fixture = await drawn({ source: "fixture", lab: begin(trace(), "duplicate") });
-  assert.deepEqual(tags(fixture.html), ["Recorded replay", "Answer lost (simulated)", "Simulated ledger · Not Stellar testnet"]);
+  assert.deepEqual(tags(fixture.html), ["Simulated ledger · Not Stellar testnet", "Answer lost (simulated)"]);
+  assert.deepEqual(tags((await drawn({ source: "fixture", lab: begin(trace(), "outage") })).html), ["Simulated ledger · Not Stellar testnet", "Simulated outage"]);
+  assert.deepEqual(tags((await drawn({ source: "fixture", lab: begin(trace(), "normal") })).html), ["Simulated ledger · Not Stellar testnet"]);
   assert.ok(fixture.text.includes("Nothing on this page is a payment"));
   assert.ok(!fixture.text.includes("Recorded testnet payment · Simulated merchant outage"));
   // At the end of the recorded duplicate: the disk read once more, the order line, the invoice's source, the recording's time, and the second note.
@@ -805,6 +809,41 @@ test("the scoreboard and the buttons as drawn: every figure from the step shown,
   assert.deepEqual(await label(outage.recovered), ["false", "Replay notification 3 times"]);
   assert.deepEqual(await label(outage.recovered + 2), ["false", "Replay the last repeat"]);
   assert.deepEqual(await label(outage.steps.length - 1), ["true", "Replayed 3 times"]);
+});
+
+test("the lab opens on the problem: one sentence and one label before the controls, the two views straight under them, one set of counters, and the rest after", async () => {
+  const words = (markup: string) => markup.replace(/<[^>]+>/g, " ").replaceAll("&#x27;", "'").split(/\s+/).filter(Boolean);
+  for (const lang of ["en", "id"] as const) assert.equal((STRINGS[lang]["lab.lede"] as string).match(/[.!?](\s|$)/g)?.length, 1, `the lede is one sentence in ${lang}`);
+  for (const source of ["recorded-testnet", "fixture"] as const) {
+    const { html } = await drawn({ source, lab: begin(source === "fixture" ? trace() : recordedTrace(), "outage") });
+    // Before what the buttons move: the heading, the sentence and the label, and no other prose.
+    const before = html.slice(html.indexOf("<h1>"), html.indexOf('<div class="lab__console"'));
+    assert.ok(words(before).length <= 32, `${words(before).length} words before the story`);
+    assert.equal(before.match(/<p[ >]/g)?.length, 2);
+    // The story, the controls, both views, then what the step changed, the five steps, the other cases, and what is said of the recording.
+    const places = ['class="lab__console"', 'class="lab__controls"', 'class="lab__track"', 'class="views"', 'class="lab__changed"', 'aria-labelledby="order-steps"', 'aria-labelledby="lab-cases"', 'aria-labelledby="lab-log"', 'aria-labelledby="lab-about"'].map((one) => html.indexOf(one));
+    assert.ok(places.every((at) => at > 0), JSON.stringify(places));
+    assert.deepEqual(places, [...places].sort((a, b) => a - b), "the page's parts are in another order");
+    // Nothing stands between the controls and the views but the replay's own bar and its hint.
+    assert.match(html, /<\/ol><p class="lab__hint">[^<]*<\/p><div class="views"/);
+    // Each count is on the page once as a count. The merchant's own books, in that view, name the rights again: they are what is being shown there.
+    const [story, after] = [html.slice(0, html.indexOf('class="views"')), html.slice(html.indexOf('class="lab__changed"'))];
+    for (const key of ["lab.m.requests", "lab.m.received", "lab.m.rights"]) {
+      assert.deepEqual([story, after].map((part) => part.split(`<dt>${STRINGS.en[key]}</dt>`).length - 1), [1, 0], key);
+    }
+    assert.equal(html.match(/<dl class="lab__score"/g)?.length, 1);
+    // What is real and what is not is still said in full, under the heading about the recording and nowhere before it.
+    const about = html.slice(html.indexOf('aria-labelledby="lab-about"')).replaceAll("&#x27;", "'");
+    const said = STRINGS.en[source === "fixture" ? "lab.real" : "lab.recorded.split"] as string;
+    assert.ok(about.includes(said) && html.replaceAll("&#x27;", "'").split(said).length === 2, source);
+  }
+  // The two buttons the README and the documents name are called what they are called there.
+  assert.deepEqual([STRINGS.en["lab.resume"], (STRINGS.en["lab.replayAll"] as string).replace("{n}", "3")], ["Resume delivery", "Replay notification 3 times"]);
+  assert.ok(["Resume delivery", "Replay notification 3 times"].every((name) => readFileSync("docs/recovery-lab.md", "utf8").includes(`**${name}**`)));
+  // Another case starts over at the top, and that is where the reader is taken: the switch is further down the page than what it changes.
+  const page = readFileSync(PAGE, "utf8");
+  assert.match(page, /const openCase = \(action: DeskAction\) => \{\s+dispatch\(action\);\s+story\.current\?\.scrollIntoView\(\{ block: "start" \}\);/);
+  assert.equal(page.match(/onClick=\{\(\) => openCase\(/g)?.length, 2);
 });
 
 test("G05 the page links a published proof only when it names the same paid event of the same invoice", () => {

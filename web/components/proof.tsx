@@ -6,34 +6,71 @@
 // (`lib/proofs.json`, written by `npm run proof:publish`). An id that is not
 // in it shows no proof at all: there is no nearest match and no default.
 //
-// The ledger's side is read again on every visit and on every press of
-// Verify again: the invoice, the events about it, the fee rate and the code
-// the vault runs, all from Stellar testnet, all read-only. Events older than
-// testnet's RPC serves come from the service's recording, and the page says
-// so once a receipt rests on it. Nothing is sent, signed or stored, and the
-// id is never put into a request. A simulated example reads no network: its
-// ledger is a fixture it carries.
+// What the proof itself says is on screen at once, under a label that calls it
+// the published record and says that nothing in it has been checked yet. The
+// ledger's side is read again on every visit and on every press of Verify
+// again: the invoice, the events about it, the fee rate and the code the vault
+// runs, all from Stellar testnet, all read-only. When that read ends its result
+// takes the record's place. Events older than testnet's RPC serves come from
+// the service's recording, and the page says so once a receipt rests on it;
+// Horizon, testnet's other public server, is asked about the same transactions.
+// Nothing is sent, signed or stored, and the id is never put into a request. A
+// simulated example reads no network: its ledger is a fixture it carries.
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 
 import { useHydrated } from "../hooks/hydrated.ts";
 import { useLanguage, useT } from "../hooks/language.tsx";
-import { checkProof, PUBLISHED } from "../lib/proof-read.ts";
-import { findProof, proofIdFrom, receiptText, restsOnRecording, turn, unchecked, type OrderProof } from "../lib/proof.ts";
+import { assetOf } from "../lib/config.ts";
+import { money } from "../lib/format.ts";
+import { followProof, PUBLISHED, type ProofCheck } from "../lib/proof-read.ts";
+import { alterOneDigit, controllable, findProof, proofIdFrom, publishedOf, receiptText, restsOnRecording, summaryOf, turn, unchecked, withWitness, type Altered, type OrderProof, type PublicReceipt } from "../lib/proof.ts";
 import { invoiceLabel, when } from "../lib/ui.ts";
-import { ReceiptView } from "./proof-receipt.tsx";
+import { PublishedFacts, PublishedView, ReceiptView, verdictWord } from "./proof-receipt.tsx";
 import { AppHeader, Message, Spinner } from "./ui.tsx";
 
 const PUBLISH = "npm run proof:publish";
 
-/** The proof comes from the link, which the server does not have: until hydration only the header is drawn. */
+/**
+ * The proof comes from the link, which the server does not have: until
+ * hydration the page is its heading. A reader without scripts gets the
+ * published records themselves, and the command that checks one.
+ */
 export function ProofPage() {
-  return useHydrated() ? <Proof /> : <AppHeader current="proof" />;
+  return useHydrated() ? <Proof /> : <Shell />;
 }
 
 function Proof() {
   return <ProofFor asked={useSearchParams().get("id")} />;
+}
+
+function Shell() {
+  const t = useT();
+  return (
+    <>
+      <AppHeader current="proof" />
+      <main className="shop proof">
+        <Head />
+        <noscript>
+          <p className="panel__lede">{t("proof.noscript")}</p>
+          {(PUBLISHED.ok ? PUBLISHED.proofs.proofs : []).map((proof) => (
+            <section className="card panel" key={proof.id}>
+              <h2>
+                {t(`proof.kind.${kindOf(proof)}`)} · {t("pay.invoice")} {invoiceLabel(BigInt(proof.invoice))}
+              </h2>
+              <PublishedFacts record={publishedOf(proof)} />
+              <p className="lab__cmd">
+                <code className="mono">
+                  {PUBLISH} -- --check {proof.id}
+                </code>
+              </p>
+            </section>
+          ))}
+        </noscript>
+      </main>
+    </>
+  );
 }
 
 /** The page for what the link asked for: one exact id, or none. Apart from `Proof` so it can be drawn for any address. */
@@ -125,24 +162,40 @@ function Receipt({ proof }: { proof: OrderProof }) {
   const [state, dispatch] = useReducer(turn, proof.id, unchecked);
   // Mirrors the reducer's count, so an answer can say which run asked for it.
   const runs = useRef(0);
+  // The check of the receipt on screen, for the control: it runs over the same reading.
+  const recheck = useRef<ProofCheck["recheck"] | null>(null);
+  const [control, setControl] = useState<{ altered: Altered; receipt: PublicReceipt } | null>(null);
 
   const check = useCallback(() => {
     const run = ++runs.current;
+    setControl(null);
     dispatch({ type: "start", id: proof.id });
-    void checkProof(proof).then((receipt) => dispatch({ type: "done", id: proof.id, run, receipt }));
+    void followProof(proof, (answer) => {
+      if (run === runs.current) recheck.current = answer.recheck;
+      dispatch({ type: "done", id: proof.id, run, receipt: answer.receipt });
+    });
   }, [proof]);
   useEffect(() => check(), [check]);
 
   const { receipt } = state;
   // Once the receipt rests on the service's recording in part, the page's sources and its line say so.
   const recorded = receipt !== null && restsOnRecording(receipt);
+  // Only the published proof's own receipt is exported or printed: never the control's.
+  const own = control === null ? receipt : null;
   const save = () => {
-    if (receipt === null) return;
+    if (own === null) return;
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([receiptText(receipt)], { type: "application/json" }));
-    link.download = `waybill-receipt-${receipt.id}.json`;
+    link.href = URL.createObjectURL(new Blob([receiptText(own)], { type: "application/json" }));
+    link.download = `waybill-receipt-${own.id}.json`;
     link.click();
     URL.revokeObjectURL(link.href);
+  };
+  const runControl = () => {
+    const altered = alterOneDigit(proof);
+    if (altered === null || receipt === null || recheck.current === null) return;
+    // The verifier itself, over what was just read. Horizon was asked about transactions, which the control leaves alone, so
+    // its answers stand beside this receipt too, with the weight they have beside the published proof's own.
+    setControl({ altered, receipt: withWitness(recheck.current(altered.proof), receipt.horizon) });
   };
 
   return (
@@ -173,18 +226,73 @@ function Receipt({ proof }: { proof: OrderProof }) {
           {state.checking ? <Spinner /> : null}
           {t(state.checking ? "proof.checking" : "proof.again")}
         </button>
-        <button type="button" className="btn btn--ghost" aria-disabled={receipt === null} onClick={save}>
+        <button type="button" className="btn btn--ghost" title={own === null ? t("proof.actions.off") : undefined} aria-disabled={own === null} onClick={save}>
           {t("proof.export")}
         </button>
-        <button type="button" className="btn btn--ghost" aria-disabled={receipt === null} onClick={() => (receipt === null ? undefined : window.print())}>
+        <button type="button" className="btn btn--ghost" title={own === null ? t("proof.actions.off") : undefined} aria-disabled={own === null} onClick={() => (own === null ? undefined : window.print())}>
           {t("proof.print")}
         </button>
         <span className="lab__steps mono" aria-live="polite">
-          {receipt === null ? t("proof.checking") : t("proof.checked", { time: when(lang, Date.parse(receipt.checkedAt), true), n: state.run })}
+          {receipt === null ? t("proof.checking") : t("proof.checked", { time: when(lang, Date.parse(receipt.checkedAt), true), n: state.shown })}
         </span>
       </div>
 
-      {receipt === null ? <Message title={t("proof.first")} detail={t(proof.basis === "fixture" ? "proof.first.fixture" : "proof.first.fine")} /> : <ReceiptView receipt={receipt} />}
+      {receipt === null ? (
+        <>
+          <Line kind="reading">
+            <b>{t(proof.basis === "fixture" ? "proof.published.reading.fixture" : "proof.published.reading")}</b>
+            <small>{t("proof.published.unchecked")}</small>
+          </Line>
+          <PublishedView record={publishedOf(proof)} />
+        </>
+      ) : control !== null ? (
+        <>
+          <Line kind="control" button={t("proof.control.back")} onPress={() => setControl(null)}>
+            <ControlWords altered={control.altered} receipt={control.receipt} />
+          </Line>
+          <ReceiptView receipt={control.receipt} />
+        </>
+      ) : (
+        <>
+          <Line kind="result" button={controllable(receipt) ? t("proof.control") : undefined} onPress={runControl}>
+            <b>{t(summaryOf(receipt).key, summaryOf(receipt).values)}</b>
+          </Line>
+          <ReceiptView receipt={receipt} />
+        </>
+      )}
+    </>
+  );
+}
+
+/**
+ * The line over the three layers: that what follows is the published record
+ * and not checked yet; then the result in one sentence, with the control
+ * beside it; or, while the control is on screen, that this is what it is.
+ */
+function Line({ kind, button, onPress, children }: { kind: "reading" | "result" | "control"; button?: string; onPress?: () => void; children: ReactNode }) {
+  return (
+    <div className="proof__line" data-kind={kind}>
+      {kind === "reading" ? <Spinner /> : null}
+      <p role="status">{children}</p>
+      {button === undefined ? null : (
+        <button type="button" className="btn btn--ghost btn--small" onClick={onPress}>
+          {button}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** What was changed for the control, and what the same check answered. If it did not notice, that is said too. */
+export function ControlWords({ altered, receipt }: { altered: Altered; receipt: PublicReceipt }) {
+  const t = useT();
+  const asset = assetOf(receipt.asset)?.code ?? receipt.merchant?.currency ?? "";
+  const verdict = verdictWord(receipt.verdicts.merchant, receipt.basis);
+  const caught = verdict === "MISMATCH";
+  return (
+    <>
+      <b>{t("proof.control.title", { from: money(BigInt(altered.from)), to: money(BigInt(altered.to)), asset })}</b>
+      <small>{t(caught ? "proof.control.caught" : "proof.control.missed", { verdict: t(`proof.verdict.${verdict}`) })}</small>
     </>
   );
 }

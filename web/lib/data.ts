@@ -2,7 +2,7 @@
 import { Buffer } from "buffer";
 import { hash } from "@stellar/stellar-sdk";
 
-import { decide, type SkipReason } from "../../packages/reconciler/src/decide.ts";
+import { decide, openingsOf, sentBack, whyNotCounted, type SkipReason } from "../../packages/reconciler/src/decide.ts";
 import {
   aboutInvoice,
   comparePositions,
@@ -14,6 +14,7 @@ import {
   ledgerOf,
   mergeEvents,
   mergeRanges,
+  parseEventId,
   parseSettlement,
   parseTransfer,
   parseWithdrawal,
@@ -28,6 +29,7 @@ import {
   type Settlement,
   type Transfer,
   type Vault,
+  type Withdrawal,
 } from "../../packages/sdk/src/index.ts";
 
 /* ------------------------------------------------------- invoice details */
@@ -63,17 +65,38 @@ function fromParam(param: string): string | null {
   }
 }
 
-/** The details in `json`, but only if they hash to what the invoice stores. */
+/** Nothing that breaks the line or turns the reading direction around: with those a text can rewrite the words beside it. */
+const isPlain = (text: string, longest: number) => [...text].length <= longest && !/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(text);
+/** Whether `text` can stand on the pay page as a biller's name: something to see, and a line of plain text. */
+export const isName = (text: string) => /[^\p{C}\p{Z}\p{Default_Ignorable_Code_Point}]/u.test(text) && isPlain(text, 80);
+/** The same for what an invoice is about. It can be left empty. */
+export const isDescription = (text: string) => isPlain(text, 200);
+
+/**
+ * The details in `json`, but only if they hash to what the invoice stores.
+ * That says they are what the vault's owner wrote, and not that they are true:
+ * anybody can deploy a vault and write any name into its invoices. So whoever
+ * shows the name says whose word it is, and one that cannot be read as a plain
+ * line of text counts as none.
+ */
 export function checkedMeta(json: string | null, invoice: Invoice): Meta | null {
   if (json === null || !metaHash(json).equals(invoice.metaHash)) return null;
   try {
-    const raw = JSON.parse(json) as Partial<Meta>;
-    if (typeof raw.merchant !== "string" || typeof raw.description !== "string") return null;
-    return { merchant: raw.merchant, description: raw.description };
+    const { merchant, description } = JSON.parse(json) as Partial<Meta>;
+    if (typeof merchant !== "string" || typeof description !== "string") return null;
+    return isName(merchant) && isDescription(description) ? { merchant, description } : null;
   } catch {
     return null;
   }
 }
+
+/**
+ * The one of these details that is the invoice's: the text whose hash the
+ * vault stores. A shop with a public catalogue writes the same few texts into
+ * its invoices, so anyone can tell which of them an invoice is about, and
+ * nothing is shown that the vault does not vouch for.
+ */
+export const matchingMeta = (invoice: Invoice, candidates: string[]): string | null => candidates.find((json) => checkedMeta(json, invoice) !== null) ?? null;
 
 /** Details from a pay link's `d` parameter, still unchecked. */
 export const metaFromLink = (param: string | null) => (param === null ? null : fromParam(param));
@@ -112,11 +135,28 @@ export interface VaultPrefs {
   /** Ledger the vault was deployed in, when it was deployed from here. */
   fromLedger: number;
 }
+/** The vault whose id the visitor has just given by hand. */
+let typedVault: string | null = null;
 export const vaultPrefs = {
   get: (vault: string) => readJson<Partial<VaultPrefs>>(`waybill:vault:${vault}`, {}),
   set: (vault: string, prefs: VaultPrefs) => writeJson(`waybill:vault:${vault}`, prefs),
+  /** The vault this browser opens when a link names none: the last one that was deployed here, or opened by hand. */
   last: (): string | null => readJson<string | null>("waybill:last-vault", null),
   setLast: (vault: string | null) => writeJson("waybill:last-vault", vault),
+  typed: (vault: string) => {
+    typedVault = vault;
+  },
+  /**
+   * What came of opening `vault`: whether there is one. The one that was given
+   * by hand is remembered. One that only a link names is not: anybody can
+   * deploy a vault that has a merchant for its owner and pays out to somebody
+   * else, and this browser would take it for the merchant's own from then on.
+   * Nor does a link to nothing make it forget the one it knows.
+   */
+  opened(vault: string, isThere: boolean) {
+    if (isThere && typedVault === vault) vaultPrefs.setLast(vault);
+    if (!isThere && vaultPrefs.last() === vault) vaultPrefs.setLast(null);
+  },
 };
 
 /** Path of the pay page, from the site root. */
@@ -141,8 +181,10 @@ export interface InvoiceView {
   amount: bigint;
   /** Received and not sent back. */
   received: bigint;
-  /** Still to pay; zero once the invoice is closed. */
+  /** Still to pay, with `coming` left out; zero once the invoice is closed. */
   due: bigint;
+  /** On the ledger for this invoice, and not counted by the vault yet: known only to a page that has looked (`payShown`). */
+  coming: bigint;
   /** Inside the vault for this invoice right now. */
   held: bigint;
   /** Released to the merchant, fee included. */
@@ -190,8 +232,16 @@ export function qrWord(page: { named: boolean; loaded: boolean; status: ViewStat
   }
 }
 
-export function toView(vault: string, id: bigint, invoice: Invoice, json: string | null, now = Date.now()): InvoiceView {
-  const expires = invoice.expiresAt === 0n ? null : Number(invoice.expiresAt) * 1000;
+/** The last second a `Date` can hold, in the year 275760. The contract takes any later one, and writing it out throws. */
+const LAST_SECOND = 8_640_000_000_000n;
+
+/**
+ * An invoice as the pages show it. `seen` is what the vault will have received
+ * for it by the last look at the ledger, when there was one: a payment is there
+ * some seconds before the vault counts it, and is not asked for again.
+ */
+export function toView(vault: string, id: bigint, invoice: Invoice, json: string | null, now = Date.now(), seen = 0n): InvoiceView {
+  const expires = invoice.expiresAt <= 0n || invoice.expiresAt > LAST_SECOND ? null : Number(invoice.expiresAt) * 1000;
   let status: ViewStatus;
   if (invoice.status === "Paid") status = "paid";
   else if (invoice.status === "Cancelled") status = "cancelled";
@@ -201,13 +251,16 @@ export function toView(vault: string, id: bigint, invoice: Invoice, json: string
 
   const inVault = held(invoice);
   const payable = status === "awaiting" || status === "partial";
+  const coming = payable && seen > invoice.received ? seen - invoice.received : 0n;
+  const left = invoice.amount - inVault - coming;
   const meta = checkedMeta(json, invoice);
   return {
     id,
     asset: invoice.asset,
     amount: invoice.amount,
     received: invoice.received - invoice.refunded,
-    due: payable && invoice.amount > inVault ? invoice.amount - inVault : 0n,
+    due: payable && left > 0n ? left : 0n,
+    coming,
     held: inVault,
     paidOut: invoice.paidOut,
     status,
@@ -249,15 +302,24 @@ export function owesTheSame(shown: InvoiceView, fresh: InvoiceView): boolean {
   return fresh.due > 0n && fresh.due === shown.due;
 }
 
-/** Every invoice of a vault, read a few at a time. */
-export async function loadInvoices(vault: Vault): Promise<Map<bigint, Invoice>> {
-  const next = await vault.nextInvoiceId();
+/** The most invoices a page reads of a vault, the newest ones. A contract can say that it has any number of them, and the list would fill the memory. */
+export const MOST_INVOICES = 2_000n;
+/** The first invoice that is read when `next` is the number the next one gets. */
+export const firstRead = (next: bigint): bigint => (next > MOST_INVOICES ? next - MOST_INVOICES : 1n);
+
+/**
+ * The invoices of a vault, from `firstRead` on, read a few at a time, given
+ * what `vault.numbering` said. A node that is behind it does not know the
+ * newest ones: that is an error, or a payment to one of them would pass for
+ * one to no invoice.
+ */
+export async function loadInvoices(vault: Vault, { next, ledger }: { next: bigint; ledger: number }): Promise<Map<bigint, Invoice>> {
   const ids: bigint[] = [];
-  for (let id = 1n; id < next; id++) ids.push(id);
+  for (let id = firstRead(next); id < next; id++) ids.push(id);
   const invoices = new Map<bigint, Invoice>();
   for (let i = 0; i < ids.length; i += 8) {
     const batch = ids.slice(i, i + 8);
-    const loaded = await Promise.all(batch.map((id) => vault.invoice(id)));
+    const loaded = await Promise.all(batch.map((id) => vault.invoice(id, ledger)));
     loaded.forEach((invoice, index) => {
       const id = batch[index];
       if (invoice !== null && id !== undefined) invoices.set(id, invoice);
@@ -275,16 +337,54 @@ export type Activity =
   | { type: "refunded"; ledger: number; amount: bigint; to: string }
   | { type: "cancelled"; ledger: number };
 
+/** Who paid towards an invoice, as far as this page has read it. */
+export interface Payers {
+  /** Each sender with the sum of what was counted, the first to pay first. */
+  from: { address: string; amount: bigint }[];
+  /**
+   * What the vault counted for the invoice besides, from a sender that is not
+   * known: the transfer was not read, or it is not one that pays this invoice.
+   */
+  unknown: bigint;
+  /**
+   * Whether `from` rests on the service's recording: the RPC has dropped a
+   * payment in it, or the event that says it was counted. Who runs the service
+   * can write any address into that.
+   */
+  recorded: boolean;
+}
+
+/**
+ * The one address that paid all that was counted for an invoice, or null when
+ * there were several, or one of them is not known, or only the recording says
+ * so. Only then does a refund, which sends everything held to one address,
+ * have an address to start with: anyone can pay a little towards someone
+ * else's invoice.
+ */
+export const onlyPayer = ({ from, unknown, recorded }: Payers): string | null => (!recorded && unknown === 0n && from.length === 1 ? (from[0]?.address ?? null) : null);
+
 /**
  * A vault's history, read from its own events and the transfers into it.
- * The first refresh scans back; later ones only read what is new.
+ * The first read scans back; later ones only read what is new.
+ *
+ * The two are read apart because they cost so differently. The RPC finds the
+ * events of one contract in a second or two, and those say all that happened
+ * to each invoice. For the transfers it has to look through every token
+ * transfer on the network: twenty seconds the first time, and at times
+ * minutes. So nobody who needs only the first waits for the second.
  */
 export class History {
   private own = new Map<string, RawEvent>();
   private transfers = new Map<string, Transfer>();
   private ownFrom: number;
+  /** The first ledger the RPC served when the vault's own events were read. */
+  private servedFrom = 0;
   private transfersFrom: number | null = null;
-  private recording: Recording | null = null;
+  /** What the recording holds, until each half has been taken from it. */
+  private recordedOwn: RawEvent[] = [];
+  private recordedTransfers: RawEvent[] = [];
+  /** The positions of what was taken from it. */
+  private readonly recorded = new Set<string>();
   /**
    * Entries from ledgers before this one were not read from the RPC, which
    * no longer serves them, but from a recording. Null when nothing was.
@@ -300,48 +400,70 @@ export class History {
 
   /**
    * Gives the history a recording of this vault to fall back on. The first
-   * refresh after this takes from it what is older than the RPC serves.
+   * reads after this take from it what is older than the RPC serves. One
+   * whose events do not decode counts as none.
    */
   useRecording(recording: Recording | null) {
-    this.recording = recording !== null && recording.vault === this.vault.id ? recording : null;
+    if (recording === null || recording.vault !== this.vault.id) return;
+    try {
+      const { own, transfers } = recordedEvents(recording);
+      this.recordedOwn = own;
+      this.recordedTransfers = transfers;
+    } catch {
+      /* what the RPC serves is shown without it */
+    }
   }
 
-  /** Reads what is new. Resolves true when anything was added. */
-  async refresh(): Promise<boolean> {
-    const before = this.own.size + this.transfers.size;
-    const server = this.vault.chain.server;
-    const own = await fetchEvents(server, [emittedBy(this.vault.id)], this.ownFrom);
-    for (const event of own.events) this.own.set(event.id, event);
-    this.ownFrom = own.latestLedger;
+  /** Reads what the vault itself has emitted since the last time: enough for `of`. Resolves true when anything was added. */
+  async refreshEvents(): Promise<boolean> {
+    const before = this.own.size;
+    const scan = await fetchEvents(this.vault.chain.server, [emittedBy(this.vault.id)], this.ownFrom);
+    for (const event of scan.events) this.own.set(event.id, event);
+    this.ownFrom = scan.latestLedger;
+    if (this.servedFrom === 0) this.servedFrom = scan.startLedger;
 
     // For the ledgers the RPC serves, only the RPC is believed. The recording
     // fills in what is older than that, once.
-    const recorded = this.recording === null ? null : recordedEvents(this.recording);
-    this.recording = null;
-    if (recorded !== null) {
-      for (const event of recorded.own) {
-        if (event.ledger >= own.startLedger || this.own.has(event.id)) continue;
-        this.own.set(event.id, event);
-        this.recordedBefore = own.startLedger;
-      }
+    for (const event of this.recordedOwn.splice(0)) {
+      if (event.ledger >= scan.startLedger || this.own.has(event.id)) continue;
+      this.own.set(event.id, event);
+      this.recorded.add(positionKey(parseEventId(event.id)));
+      this.recordedBefore = Math.max(this.recordedBefore ?? 0, scan.startLedger);
     }
+    return this.own.size !== before;
+  }
 
+  /**
+   * Reads the transfers into the vault since the last time: who paid, and what
+   * no invoice took. Resolves true when anything was added. Reads the vault's
+   * own events first if nobody has, to know from which ledger on to look.
+   */
+  async refreshTransfers(): Promise<boolean> {
+    if (this.servedFrom === 0) await this.refreshEvents();
     // Nothing has happened in this vault yet: no payment to look for either.
     if (this.own.size === 0) return false;
-    this.transfersFrom ??= firstInvoiceLedger([...this.own.values()]) ?? own.startLedger;
-    const incoming = await fetchEvents(server, [transfersTo(this.vault.id)], this.transfersFrom);
-    for (const event of incoming.events) {
+    const before = this.transfers.size;
+    this.transfersFrom ??= firstInvoiceLedger([...this.own.values()]) ?? this.servedFrom;
+    const scan = await fetchEvents(this.vault.chain.server, [transfersTo(this.vault.id)], this.transfersFrom);
+    for (const event of scan.events) {
       const transfer = parseTransfer(event);
       if (transfer !== null && transfer.to === this.vault.id) this.transfers.set(positionKey(transfer.position), transfer);
     }
-    for (const event of recorded?.transfers ?? []) {
-      const transfer = event.ledger < incoming.startLedger ? parseTransfer(event) : null;
+    for (const event of this.recordedTransfers.splice(0)) {
+      const transfer = event.ledger < scan.startLedger ? parseTransfer(event) : null;
       if (transfer === null || transfer.to !== this.vault.id || this.transfers.has(positionKey(transfer.position))) continue;
       this.transfers.set(positionKey(transfer.position), transfer);
-      this.recordedBefore = Math.max(this.recordedBefore ?? 0, incoming.startLedger);
+      this.recorded.add(positionKey(transfer.position));
+      this.recordedBefore = Math.max(this.recordedBefore ?? 0, scan.startLedger);
     }
-    this.transfersFrom = incoming.latestLedger;
-    return this.own.size + this.transfers.size !== before;
+    this.transfersFrom = scan.latestLedger;
+    return this.transfers.size !== before;
+  }
+
+  /** Both, one after the other. Resolves true when anything was added. */
+  async refresh(): Promise<boolean> {
+    const events = await this.refreshEvents();
+    return (await this.refreshTransfers()) || events;
   }
 
   /** Everything the vault emitted, as far back as it was read. */
@@ -352,6 +474,11 @@ export class History {
   /** Every transfer into the vault that was read. */
   incoming(): Transfer[] {
     return [...this.transfers.values()];
+  }
+
+  /** Whether only the recording shows the event at `position`, given as `positionKey` writes it. */
+  isRecorded(position: string): boolean {
+    return this.recorded.has(position);
   }
 
   /** What happened to one invoice, oldest first. */
@@ -379,10 +506,30 @@ export class History {
     return activity;
   }
 
-  /** The address that last paid towards an invoice, if it was seen. */
-  lastPayer(invoiceId: bigint): string | null {
-    const received = this.of(invoiceId).filter((entry) => entry.type === "received");
-    return received.at(-1)?.from ?? null;
+  /**
+   * Who paid towards `invoice`. The vault keeps no payer, only what it counted
+   * and the place of the transfer that brought it. So the transfer there has
+   * to be a payment of this invoice, in its asset and of that amount: any
+   * contract can emit one that names whom it likes. What the vault received
+   * beyond those is `unknown`.
+   */
+  payers(invoiceId: bigint, invoice: Invoice): Payers {
+    const settlements = [...this.own.values()].flatMap((event) => {
+      const settlement = parseSettlement(event);
+      return settlement?.invoiceId === invoiceId ? [{ ...settlement, at: positionKey(parseEventId(event.id)) }] : [];
+    });
+    const sums = new Map<string, bigint>();
+    let unknown = invoice.received;
+    let recorded = false;
+    for (const settlement of settlements.sort((a, b) => comparePositions(a.reported, b.reported))) {
+      const paid = positionKey(settlement.reported);
+      const transfer = this.transfers.get(paid);
+      if (transfer?.token !== invoice.asset || transfer.muxId !== invoiceId || transfer.amount !== settlement.amount) continue;
+      sums.set(transfer.from, (sums.get(transfer.from) ?? 0n) + transfer.amount);
+      unknown -= transfer.amount;
+      recorded ||= this.isRecorded(paid) || this.isRecorded(settlement.at);
+    }
+    return { from: [...sums].map(([address, amount]) => ({ address, amount })), unknown, recorded };
   }
 }
 
@@ -404,6 +551,8 @@ export interface Stray {
   /** The invoice number the transfer named, if it named one. */
   muxId: bigint | null;
   reason: StrayReason;
+  /** Whether only the service's recording shows it, and with it who sent it. */
+  recorded: boolean;
 }
 
 export interface Strays {
@@ -418,10 +567,15 @@ export interface Strays {
 
 /**
  * The transfers into the vault that no invoice took: sent without a number,
- * to a number that names no invoice, in another asset, or to an invoice that
- * had closed or expired. They stay in the vault until the owner sends them
- * out, so each withdrawal of the same amount to the sender takes one off the
- * list.
+ * to a number that names no invoice, in another asset, before the invoice was
+ * opened, too small to count, or to an invoice that had closed or expired.
+ * They stay in the vault until the owner sends them out, so each withdrawal
+ * of the same amount to the sender takes one off the list.
+ *
+ * The owner can send each of them back, so a transfer is on the list only
+ * when the reconciler will never count it, by the rules it goes by itself
+ * (`whyNotCounted`). Counted after it went back, it would be paid for with the
+ * next customer's money. One that may still be counted is `pending`.
  *
  * `tokens` limits the list to tokens worth showing: anyone can deploy a
  * contract that emits `transfer` events naming the vault.
@@ -431,60 +585,59 @@ export function findStrays(input: {
   ownEvents: RawEvent[];
   invoices: Map<bigint, Invoice>;
   cursor: Position | null;
-  /** Ledger clock, in unix seconds. */
+  /**
+   * Ledger clock, in unix seconds, and not this device's: by a clock that is
+   * ahead an invoice has expired while the vault still takes its payment.
+   */
   now: number;
   tokens: Set<string>;
+  /** The ledger as of which `invoices` are all there were. A later transfer can be for one that was opened since. */
+  asOf?: number;
+  /** The first invoice that was read. The vault has those before it too, and nothing here says how they stand. */
+  from?: bigint;
+  /** Which of the transfers come from a recording, by position (`History.isRecorded`). None unless given. */
+  isRecorded?: (position: string) => boolean;
 }): Strays {
-  const settled = new Set(
-    input.ownEvents
-      .map(parseSettlement)
-      .filter((settlement): settlement is Settlement => settlement !== null)
-      .map((settlement) => positionKey(settlement.reported)),
+  const settlements = input.ownEvents.map(parseSettlement).filter((settlement): settlement is Settlement => settlement !== null);
+  const settled = new Set(settlements.map((settlement) => positionKey(settlement.reported)));
+  // Nothing came with a transfer of nothing, so there is nothing to send back.
+  const uncounted = input.transfers.filter(
+    ({ token, position, amount }) => input.tokens.has(token) && !settled.has(positionKey(position)) && amount > 0n,
   );
-  const pending = new Map<string, bigint>();
-  const open: Stray[] = [];
-  const inOrder = [...input.transfers].sort((a, b) => comparePositions(a.position, b.position));
-  for (const transfer of inOrder) {
-    const key = positionKey(transfer.position);
-    // Nothing came with a transfer of nothing, so there is nothing to send back.
-    if (!input.tokens.has(transfer.token) || settled.has(key) || transfer.amount <= 0n) continue;
-    const invoice = transfer.muxId === null ? null : (input.invoices.get(transfer.muxId) ?? null);
-    const decision = decide(transfer, invoice, input.now);
-    let reason: StrayReason;
-    if (decision.action === "skip") reason = decision.reason as StrayReason;
-    // The cursor only moves forward: a transfer behind it will never be settled.
-    else if (input.cursor !== null && comparePositions(transfer.position, input.cursor) <= 0) reason = "passed over";
-    else {
-      pending.set(transfer.token, (pending.get(transfer.token) ?? 0n) + transfer.amount);
-      continue;
+  const why = whyNotCounted(uncounted, { invoices: input.invoices, cursor: input.cursor, events: input.ownEvents, now: input.now });
+  /** Why the reconciler will never count a transfer. Null while it may. */
+  const reasonFor = (transfer: Transfer): StrayReason | null => {
+    const { muxId } = transfer;
+    const unread = muxId !== null && muxId > 0n && muxId < (input.from ?? 1n);
+    const reason = unread ? null : (why.get(transfer) ?? null);
+    if (input.cursor === null || comparePositions(transfer.position, input.cursor) > 0) {
+      return reason === "unknown invoice" && transfer.ledger > (input.asOf ?? Infinity) ? null : (reason as StrayReason | null);
     }
-    open.push({
-      key,
-      ledger: transfer.ledger,
-      txHash: transfer.txHash,
-      token: transfer.token,
-      from: transfer.from,
-      amount: transfer.amount,
-      muxId: transfer.muxId,
-      reason,
-    });
+    // The cursor only moves forward: a transfer behind it will never be settled.
+    if (muxId === null || reason !== "not in view") return (reason as StrayReason | null) ?? "passed over";
+    // These events do not show yet what passed it. Until they do, there is only the invoice as it is now to go by.
+    const decision = decide(transfer, input.invoices.get(muxId) ?? null, input.now, openingsOf(input.ownEvents).get(muxId));
+    return decision.action === "skip" ? (decision.reason as StrayReason) : "passed over";
+  };
+
+  const pending = new Map<string, bigint>();
+  const taken = new Map<Transfer, StrayReason>();
+  // Oldest first.
+  for (const transfer of why.keys()) {
+    const reason = reasonFor(transfer);
+    if (reason !== null) taken.set(transfer, reason);
+    else pending.set(transfer.token, (pending.get(transfer.token) ?? 0n) + transfer.amount);
   }
 
-  const withdrawals = input.ownEvents
-    .map(parseWithdrawal)
-    .filter((withdrawal) => withdrawal !== null)
-    .sort((a, b) => comparePositions(a.position, b.position));
-  for (const withdrawal of withdrawals) {
-    const index = open.findIndex(
-      (stray) =>
-        stray.token === withdrawal.asset &&
-        stray.from === withdrawal.to &&
-        stray.amount === withdrawal.amount &&
-        stray.ledger <= withdrawal.ledger,
-    );
-    if (index !== -1) open.splice(index, 1);
-  }
-  return { strays: open.reverse(), pending };
+  const withdrawals = input.ownEvents.map(parseWithdrawal).filter((withdrawal): withdrawal is Withdrawal => withdrawal !== null);
+  const { returned } = sentBack([...taken.keys()], withdrawals);
+  const strays = [...taken]
+    .filter(([transfer]) => !returned.has(positionKey(transfer.position)))
+    .map(([{ position, ledger, txHash, token, from, amount, muxId }, reason]): Stray => {
+      const key = positionKey(position);
+      return { key, ledger, txHash, token, from, amount, muxId, reason, recorded: input.isRecorded?.(key) ?? false };
+    });
+  return { strays: strays.reverse(), pending };
 }
 
 /**

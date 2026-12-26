@@ -6,8 +6,9 @@ import { StrKey } from "@stellar/stellar-sdk";
 import { useRef, useState, type FormEvent } from "react";
 
 import { useT } from "../hooks/language.tsx";
+import { isDescription, isName } from "../lib/data.ts";
 import { toUnits } from "../lib/format.ts";
-import { ArrowIcon, CopyButton, Dialog, DialogHead, Field, RightIcon } from "./ui.tsx";
+import { ArrowIcon, CopyButton, Dialog, DialogHead, Field, Message, RightIcon } from "./ui.tsx";
 
 export const isAddress = (value: string) => StrKey.isValidEd25519PublicKey(value) || StrKey.isValidContract(value);
 
@@ -50,7 +51,7 @@ export function SetupForms(props: {
   const submitCreate = (event: FormEvent) => {
     event.preventDefault();
     const bad = create.check({
-      "setup-name": name.trim() ? "" : t("setup.errName"),
+      "setup-name": isName(name.trim()) ? "" : t("setup.errName"),
       // An empty payout means the wallet's own address, checked once it is connected.
       "setup-payout": payout.trim() === "" || isAddress(payout.trim()) ? "" : t("setup.errPayout"),
     });
@@ -123,10 +124,14 @@ export function SetupForms(props: {
             {t("setup.openGo")}
           </button>
         </form>
-        <a className="link" href={props.exampleHref}>
-          <span>{t("setup.example")}</span>
-          <RightIcon />
-        </a>
+        {/* For whoever comes without a wallet and without an id: something real to look at. */}
+        <div className="setup__example">
+          <a className="btn btn--ghost" href={props.exampleHref}>
+            <span>{t("setup.example")}</span>
+            <RightIcon />
+          </a>
+          <p>{t("setup.exampleFine")}</p>
+        </div>
       </div>
     </section>
   );
@@ -154,6 +159,8 @@ export interface AssetProblem {
 
 interface NewInvoiceProps {
   assets: { code: string; contract: string }[];
+  /** Where the vault pays out, when that is not the connected wallet. */
+  payout: string | null;
   onClose: () => void;
   /** Whether a paid invoice in this asset could be released; null when it could. */
   onCheck: (asset: string) => Promise<AssetProblem | null>;
@@ -169,7 +176,7 @@ export function NewInvoiceDialog({ open, ...props }: NewInvoiceProps & { open: b
   );
 }
 
-function NewInvoiceForm({ assets, onClose, onCheck, onCreate }: NewInvoiceProps) {
+export function NewInvoiceForm({ assets, payout, onClose, onCheck, onCreate }: NewInvoiceProps) {
   const t = useT();
   const { errors, check, form } = useErrors();
   const [asset, setAsset] = useState(assets[0]?.contract ?? "");
@@ -191,7 +198,7 @@ function NewInvoiceForm({ assets, onClose, onCheck, onCreate }: NewInvoiceProps)
     const units = toUnits(amount);
     const expires = Date.parse(`${date}T17:00:00+07:00`);
     const bad = check({
-      "new-desc": description.trim() ? "" : t("new.errDesc"),
+      "new-desc": description.trim() && isDescription(description.trim()) ? "" : t("new.errDesc"),
       "new-amount": units === null ? t("new.errAmount") : "",
       "new-date": expires > Date.now() ? "" : t("new.errDate"),
     });
@@ -215,6 +222,14 @@ function NewInvoiceForm({ assets, onClose, onCheck, onCreate }: NewInvoiceProps)
     <form ref={form} noValidate onSubmit={(event) => void submit(event)}>
       <DialogHead id="new-title" title={t("new.title")} onClose={onClose} />
       <p />
+      {payout === null ? null : (
+        <div className="field">
+          <Message kind="warn" title={t("new.payoutElsewhere")} />
+          <div className="address">
+            <code>{payout}</code>
+          </div>
+        </div>
+      )}
       <div className="field">
         <span id="new-asset-label">{t("new.asset")}</span>
         <div className="filters" role="group" aria-labelledby="new-asset-label">
@@ -279,13 +294,17 @@ function NewInvoiceForm({ assets, onClose, onCheck, onCreate }: NewInvoiceProps)
 
 /* ---------------------------------------------------------------- refund */
 
-/** Refunds everything held for an invoice, to an address the owner confirms. */
 /** What a send dialog says, and the address it starts with. */
 export interface SendRequest {
   title: string;
   hint: string;
   button: string;
+  /** Empty when nobody can say whose it is: the owner has to choose. */
   to: string;
+  /** Whom the owner chooses between, and what each of them paid. */
+  senders: { address: string; amount: string }[];
+  /** Whether it is the service's recording that names them, and not the ledger. */
+  recorded: boolean;
 }
 
 /** Asks where funds should go: a refund of what an invoice holds, or funds outside invoices. */
@@ -305,7 +324,7 @@ export function SendDialog({
   );
 }
 
-function SendForm({ title, hint, button, to: start, onClose, onSend }: SendRequest & { onClose: () => void; onSend: (to: string) => void }) {
+export function SendForm({ title, hint, button, to: start, senders, recorded, onClose, onSend }: SendRequest & { onClose: () => void; onSend: (to: string) => void }) {
   const t = useT();
   const { errors, check, form } = useErrors();
   const [to, setTo] = useState(start);
@@ -317,6 +336,21 @@ function SendForm({ title, hint, button, to: start, onClose, onSend }: SendReque
     <form ref={form} noValidate onSubmit={submit}>
       <DialogHead id="refund-title" title={title} onClose={onClose} />
       <p />
+      {senders.length === 0 ? null : (
+        <div className="field">
+          <span id="refund-senders">{t(recorded ? "refund.paidByRecorded" : "refund.paidBy")}</span>
+          {/* Several can have paid a part, so it scrolls. Each address in full: one with the same start and end is quickly made. */}
+          <ul aria-labelledby="refund-senders" style={{ display: "grid", gap: 6, maxHeight: 220, overflowY: "auto" }}>
+            {senders.map(({ address, amount }) => (
+              <li key={address} className="address" style={{ padding: "10px 14px" }}>
+                <code title={address}>{address}</code>
+                <b>{amount}</b>
+                <CopyButton className="copy" text={address} label={t("common.copy")} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <Field id="refund-to" label={t("refund.to")} hint={hint} error={errors["refund-to"]}>
         <input
           id="refund-to"

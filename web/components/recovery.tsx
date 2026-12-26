@@ -11,8 +11,13 @@
 // and every number on it is taken from the recording at the step shown. The
 // customer's and the merchant's view are the ones the demo shop's order
 // page draws, fed from the recording instead of a live order.
+//
+// The page opens on the problem and the buttons that move it, under one label
+// for what is real and what is simulated; the two views stand right under the
+// buttons, where a press changes them. The other cases, and all there is to
+// say about the recording, come after.
 import Link from "next/link";
-import { useEffect, useMemo, useReducer, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useReducer, useRef, type KeyboardEvent } from "react";
 
 import { useLanguage, useT } from "../hooks/language.tsx";
 import { money } from "../lib/format.ts";
@@ -127,6 +132,13 @@ export function Lab({ replays, missing, start }: { replays: Replay[]; missing: M
     return () => clearTimeout(timer);
   }, [desk]);
 
+  // Another case starts over at the top of the page, so that is where the reader is taken.
+  const story = useRef<HTMLDivElement>(null);
+  const openCase = (action: DeskAction) => {
+    dispatch(action);
+    story.current?.scrollIntoView({ block: "start" });
+  };
+
   const stepWithKeys = (event: KeyboardEvent) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
     event.preventDefault();
@@ -175,69 +187,17 @@ export function Lab({ replays, missing, start }: { replays: Replay[]; missing: M
         />
       ))}
 
-      {/* The two choices on one row, so the buttons and the counts above them fit the first screen; what each choice is follows below. */}
-      <div className="lab__picks">
-        {replays.length > 1 ? (
-          <div className="lab__pick">
-            <span id="lab-source">{t("lab.source")}</span>
-            <div className="seg" role="group" aria-labelledby="lab-source">
-              {replays.map((one) => (
-                <button key={one.source} type="button" aria-pressed={desk.source === one.source} onClick={() => dispatch({ type: "source", source: one.source })}>
-                  {t(one.source === "recorded-testnet" ? "lab.src.recorded" : "lab.src.ledger")}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-        <div className="lab__pick">
-          <span id="lab-scenario">{t("lab.scenario")}</span>
-          <div className="seg" role="group" aria-labelledby="lab-scenario">
-            {scenariosOf(trace).map((id) => (
-              <button key={id} type="button" aria-pressed={state.scenario === id} onClick={() => dispatch({ type: "pick", scenario: id })}>
-                {t(`lab.scenario.${id}`)}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {recorded === null ? (
-        <p className="lab__sources">
-          <span className="lab__tag">{t("lab.src.replay")}</span>
-          {faults.has("outage") ? <span className="lab__tag lab__tag--warn">{t("lab.src.outage")}</span> : null}
-          {faults.has("lost-answer") ? <span className="lab__tag lab__tag--warn">{t("lab.src.lost")}</span> : null}
-          <span className="lab__tag">{ledgerTag}</span>
-          <span className="lab__real">
-            {t("lab.real")}{" "}
-            <Link className="link" href="/shop/">
-              {t("common.shop").toLowerCase()}
-            </Link>
-            .
-          </span>
-        </p>
-      ) : (
-        <p className="lab__sources">
-          <span className="lab__tag">{t("lab.src.replay")}</span>
-          {/* The one label this source is shown under, in every scenario: the payment is testnet's, the shop's side is the lab's. */}
-          <span className="lab__tag lab__tag--warn lab__tag--source">{`${t("lab.src.recorded")} · ${t("lab.src.merchantOutage")}`}</span>
-          {faults.has("lost-answer") ? <span className="lab__tag lab__tag--warn">{t("lab.src.lost")}</span> : null}
-          <span className="lab__real">
-            {t("lab.recorded.split")} {t("lab.real.recorded")}{" "}
-            <Link className="link" href="/shop/">
-              {t("common.shop").toLowerCase()}
-            </Link>
-            .
-          </span>
-        </p>
-      )}
-
-      <p className="lab__about">
-        <b>{t(`lab.scenario.${state.scenario}`)}.</b> {t(`lab.about.${state.scenario}`)}
+      {/* The one label a source is shown under, in every scenario: the payment is testnet's and the shop's side is the lab's,
+          or the ledger is simulated as well. A fault that label does not name stands beside it. */}
+      <p className="lab__sources">
+        <span className="lab__tag lab__tag--warn lab__tag--source">{recorded === null ? ledgerTag : `${t("lab.src.recorded")} · ${t("lab.src.merchantOutage")}`}</span>
+        {recorded === null && faults.has("outage") ? <span className="lab__tag lab__tag--warn">{t("lab.src.outage")}</span> : null}
+        {faults.has("lost-answer") ? <span className="lab__tag lab__tag--warn">{t("lab.src.lost")}</span> : null}
       </p>
 
       {/* What happened in words, and beside it where the order stands, right above the buttons that move it: the buyer's
-          file and the three counts a press changes. The cards further down say what each one counts. */}
-      <div className="lab__console">
+          file and the three counts a press changes. */}
+      <div className="lab__console" ref={story}>
         <div className="lab__status" aria-live="polite">
           <Banner view={view} />
         </div>
@@ -308,71 +268,6 @@ export function Lab({ replays, missing, start }: { replays: Replay[]; missing: M
         {replayNote} {t("lab.keys")}
       </p>
 
-      <dl className="lab__meter">
-        <div className="card">
-          <dt>{t("lab.m.requests")}</dt>
-          <dd>
-            <b>{counts.requests}</b>
-            <small>{t("lab.m.requests.fine", { initial: counts.initial, retry: counts.retry, repeat: counts.repeat })}</small>
-          </dd>
-        </div>
-        <div className="card">
-          <dt>{t("lab.m.received")}</dt>
-          <dd>
-            <b>{counts.received}</b>
-            <small>{t("lab.m.received.fine", { missed: counts.missed })}</small>
-          </dd>
-        </div>
-        <div className="card" data-rights={counts.rights}>
-          <dt>{t("lab.m.rights")}</dt>
-          <dd>
-            <b>{counts.rights}</b>
-            <small>{t("lab.m.rights.fine")}</small>
-          </dd>
-        </div>
-        <div className="card">
-          <dt>{t("lab.m.clock")}</dt>
-          <dd>
-            <b>{clock(step.at)}</b>
-            <small>{t("lab.m.clock.fine")}</small>
-          </dd>
-        </div>
-      </dl>
-
-      <p className="lab__changed">
-        <b>{t("lab.changed")}</b>
-        {view.changed.length === 0 ? (
-          <span>{t("lab.changed.none")}</span>
-        ) : (
-          view.changed.map((change) => (
-            <span className="lab__tag" key={change.key}>
-              {t(`lab.changed.${change.key}`)} {shown(t, change.key, change.from, asset)} → {shown(t, change.key, change.to, asset)}
-            </span>
-          ))
-        )}
-      </p>
-
-      <OrderTimeline
-        model={model}
-        title={t("views.timeline")}
-        who={t("lab.src.replay")}
-        note={t("views.timelineNote")}
-        titles={{
-          opened: t("shop.step.opened", { id: invoice }),
-          payment: t("shop.step.payment"),
-          settled: t("shop.step.settled"),
-          webhook: t("shop.step.webhook"),
-          shipped: t("shop.step.shipped"),
-        }}
-        notes={{
-          opened: timelineNote(t, view, "opened", ledgerWord),
-          payment: timelineNote(t, view, "payment", ledgerWord),
-          settled: timelineNote(t, view, "settled", ledgerWord),
-          webhook: timelineNote(t, view, "webhook", ledgerWord),
-          shipped: timelineNote(t, view, "shipped", ledgerWord),
-        }}
-      />
-
       <OrderViews
         customer={<CustomerView model={model} product={scenario.order.product} asset={asset} who={t("lab.src.replay")} replay />}
         merchant={
@@ -398,6 +293,70 @@ export function Lab({ replays, missing, start }: { replays: Replay[]; missing: M
           />
         }
       />
+
+      <p className="lab__changed">
+        <b>{t("lab.changed")}</b>
+        {view.changed.length === 0 ? (
+          <span>{t("lab.changed.none")}</span>
+        ) : (
+          view.changed.map((change) => (
+            <span className="lab__tag" key={change.key}>
+              {t(`lab.changed.${change.key}`)} {shown(t, change.key, change.from, asset)} → {shown(t, change.key, change.to, asset)}
+            </span>
+          ))
+        )}
+      </p>
+
+      <OrderTimeline
+        model={model}
+        title={t("views.timeline")}
+        who={t("lab.src.replay")}
+        titles={{
+          opened: t("shop.step.opened", { id: invoice }),
+          payment: t("shop.step.payment"),
+          settled: t("shop.step.settled"),
+          webhook: t("shop.step.webhook"),
+          shipped: t("shop.step.shipped"),
+        }}
+        notes={{
+          opened: timelineNote(t, view, "opened", ledgerWord),
+          payment: timelineNote(t, view, "payment", ledgerWord),
+          settled: timelineNote(t, view, "settled", ledgerWord),
+          webhook: timelineNote(t, view, "webhook", ledgerWord),
+          shipped: timelineNote(t, view, "shipped", ledgerWord),
+        }}
+      />
+
+      <section className="card panel lab__cases" aria-labelledby="lab-cases">
+        <PanelHead id="lab-cases" title={t("lab.cases")} />
+        <div className="lab__picks">
+          <div className="lab__pick">
+            <span id="lab-scenario">{t("lab.scenario")}</span>
+            <div className="seg" role="group" aria-labelledby="lab-scenario">
+              {scenariosOf(trace).map((id) => (
+                <button key={id} type="button" aria-pressed={state.scenario === id} onClick={() => openCase({ type: "pick", scenario: id })}>
+                  {t(`lab.scenario.${id}`)}
+                </button>
+              ))}
+            </div>
+          </div>
+          {replays.length > 1 ? (
+            <div className="lab__pick">
+              <span id="lab-source">{t("lab.source")}</span>
+              <div className="seg" role="group" aria-labelledby="lab-source">
+                {replays.map((one) => (
+                  <button key={one.source} type="button" aria-pressed={desk.source === one.source} onClick={() => openCase({ type: "source", source: one.source })}>
+                    {t(one.source === "recorded-testnet" ? "lab.src.recorded" : "lab.src.ledger")}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+        <p className="lab__about">
+          <b>{t(`lab.scenario.${state.scenario}`)}.</b> {t(`lab.about.${state.scenario}`)}
+        </p>
+      </section>
 
       <div className="board lab__below">
         <section className="card panel" aria-labelledby="lab-log">
@@ -438,7 +397,14 @@ export function Lab({ replays, missing, start }: { replays: Replay[]; missing: M
           </section>
 
           <section className="card panel" aria-labelledby="lab-about">
-            <PanelHead id="lab-about" title={t("lab.aboutTitle")} />
+            <PanelHead id="lab-about" who={t("lab.src.replay")} title={t("lab.aboutTitle")} />
+            <p className="lab__real">
+              {recorded === null ? t("lab.real") : `${t("lab.recorded.split")} ${t("lab.real.recorded")}`}{" "}
+              <Link className="link" href="/shop/">
+                {t("common.shop").toLowerCase()}
+              </Link>
+              .
+            </p>
             <ul className="lab__notes">
               {/* The second note says what the ledger part is: fixtures, or a recorded testnet payment. Around that payment the third says who sent the repeats too. */}
               {[1, 2, 3, 4, 5].map((n) => (

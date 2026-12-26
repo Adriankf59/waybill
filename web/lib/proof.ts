@@ -12,7 +12,9 @@
 // `judge` weighs the vault's code against the deployment manifest.
 //
 // What the page draws, prints and exports is one object, `PublicReceipt`,
-// made field by field in `receiptOf`. Nothing else reaches the screen.
+// made field by field in `receiptOf`. Until there is one, the page shows what
+// the proof itself says (`publishedOf`), under a label that calls it that and
+// without a verdict. Nothing else reaches the screen.
 import { Buffer } from "buffer";
 
 import { audit } from "../../packages/reconciler/src/verify.ts";
@@ -21,8 +23,11 @@ import { comparePositions, ledgerOf, parseSettlement, positionKey, type Invoice,
 import { FIXTURE_NETWORK, parseProofs, PROOF_ID, type Basis, type MerchantRecord, type OrderProof, type Proofs } from "../../packages/shop/src/proof.ts";
 import { paidRecord, toView, type ArchiveState, type InvoiceEvents, type ViewStatus } from "./data.ts";
 import { modelOf, type Mark, type OrderModel, type StepKey } from "./order.ts";
+import type { HorizonWitness } from "./witness.ts";
 
 export type { Basis, MerchantRecord, OrderProof, Proofs };
+/** The second source beside the checks (`witness.ts`): a receipt carries what came of it, so it is had from the same place. */
+export { horizonAgrees, transactionsOf, withHorizon, withWitness, type HorizonAnswer, type HorizonLine, type HorizonTransaction } from "./witness.ts";
 
 /* ------------------------------------------------------------- which proof */
 
@@ -42,6 +47,61 @@ export const proofIdFrom = (param: string | null): string | null => (param !== n
 
 /** The proof with exactly this id. There is no nearest match and no default. */
 export const findProof = (proofs: Proofs, id: string | null): OrderProof | null => (id === null ? null : (proofs.proofs.find((proof) => proof.id === id) ?? null));
+
+/** The shop's record, field by field: what a proof may carry, and nothing that rode along with it. */
+const recordOf = (merchant: MerchantRecord | null): MerchantRecord | null =>
+  merchant === null
+    ? null
+    : {
+        product: merchant.product,
+        currency: merchant.currency,
+        asked: merchant.asked,
+        state: merchant.state,
+        entitlements: merchant.entitlements,
+        deliveries: merchant.deliveries,
+        acknowledgedAt: merchant.acknowledgedAt,
+        fulfilledAt: merchant.fulfilledAt,
+        review: merchant.review,
+        event:
+          merchant.event === null
+            ? null
+            : {
+                id: merchant.event.id,
+                tx: merchant.event.tx,
+                ledger: merchant.event.ledger,
+                paidAt: merchant.event.paidAt,
+                asked: merchant.event.asked,
+                net: merchant.event.net,
+                fee: merchant.event.fee,
+              },
+        recordedAt: merchant.recordedAt,
+      };
+
+/**
+ * What a proof says by itself, before anything is read again: the invoice it
+ * names, and the shop's record as it was copied when the proof was published.
+ * It is a claim. It holds no check and no verdict, so nothing drawn from it
+ * can say that something was verified.
+ */
+export interface PublishedRecord {
+  id: string;
+  basis: Basis;
+  network: string;
+  vault: string;
+  invoice: string;
+  asset: string;
+  merchant: MerchantRecord | null;
+}
+
+export const publishedOf = (proof: OrderProof): PublishedRecord => ({
+  id: proof.id,
+  basis: proof.basis,
+  network: proof.network,
+  vault: proof.vault,
+  invoice: proof.invoice,
+  asset: proof.asset,
+  merchant: recordOf(proof.merchant),
+});
 
 /* ------------------------------------------------------------ the evidence */
 
@@ -67,22 +127,31 @@ export interface Readers {
   executable(): Promise<string | null>;
 }
 
-async function reading<T>(read: () => Promise<T>): Promise<Reading<T>> {
+/** How long a read may take. A server that takes the request and never answers would otherwise leave the page waiting for good. */
+const READ_LIMIT_MS = 60_000;
+
+async function reading<T>(read: () => Promise<T>, limitMs: number): Promise<Reading<T>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer within ${limitMs / 1000} s`)), limitMs);
+  });
   try {
-    return { read: true, value: await read() };
+    return { read: true, value: await Promise.race([read(), late]) };
   } catch (error) {
     return { read: false, why: error instanceof Error ? error.message : String(error) };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-/** Reads everything again. A read that fails is kept as not read; it is never turned into an answer. */
-export async function gather(readers: Readers): Promise<LedgerEvidence> {
+/** Reads everything again. A read that fails, or gives no answer in time, is kept as not read; it is never turned into an answer. */
+export async function gather(readers: Readers, limitMs = READ_LIMIT_MS): Promise<LedgerEvidence> {
   const [network, invoice, events, feeBps, executable] = await Promise.all([
-    reading(readers.network),
-    reading(readers.invoice),
-    reading(readers.events),
-    reading(readers.feeBps),
-    reading(readers.executable),
+    reading(readers.network, limitMs),
+    reading(readers.invoice, limitMs),
+    reading(readers.events, limitMs),
+    reading(readers.feeBps, limitMs),
+    reading(readers.executable, limitMs),
   ]);
   return { basis: "testnet", network, invoice, events, feeBps, executable };
 }
@@ -186,6 +255,8 @@ export type CheckKey =
  * used and still does not hold them (`archive-short`). `no-events` is said
  * when the read does not tell which. `recorded` is given to a pass that rests
  * on the service's recording, so the receipt says why its layer is partial.
+ * `unnamed` is an event the RPC gave without its transaction, which leaves
+ * Horizon nothing to be asked about.
  */
 export type Why =
   | "unread"
@@ -203,6 +274,7 @@ export type Why =
   | "archive-gap"
   | "archive-short"
   | "recorded"
+  | "unnamed"
   | null;
 
 export interface Check {
@@ -228,7 +300,7 @@ export interface Facts {
   invoice: { status: ViewStatus; asked: bigint; received: bigint; refunded: bigint; paidOut: bigint; source: Source } | null;
   /** Transfers the vault counted for the invoice, oldest first. The payer is not kept. */
   payments: { amount: bigint; ledger: number; tx: string | null; source: Source }[];
-  settlement: { tx: string | null; paidAt: string | null; net: bigint; fee: bigint; payout: string; source: Source } | null;
+  settlement: { tx: string | null; ledger: number | null; paidAt: string | null; net: bigint; fee: bigint; payout: string; source: Source } | null;
   feeBps: number | null;
   /** The code the vault runs, and what the manifest says of it. */
   code: { runs: string | null; build: string | null; kind: "release" | "unattested" | null; tag: string | null; role: string | null };
@@ -339,7 +411,12 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
           return one !== null && one.invoiceId === id ? [{ event, one }] : [];
         });
   const settlements = settled.map(({ one }) => one);
-  const record = events === null ? null : paidRecord(id, events.own, events.transfers);
+  // Whatever happens on a network happens in a transaction, and that is what the second source, Horizon, is asked about. An RPC that
+  // does not name it could say anything and nobody would contradict it. So what rests on such an event is not verified.
+  const isTx = (tx: string) => /^[0-9a-f]{64}$/.test(tx);
+  const unnamed = (tx: string | undefined) => tx !== undefined && !fixture && !isTx(tx);
+  const told = events === null ? null : paidRecord(id, events.own, events.transfers);
+  const record = unnamed(told?.settleTx) ? null : told;
   const paidEvent = events?.own.find((one) => one.topics[0] === "invoice_paid" && one.topics[1] === id);
   // The payments rest on their settlements and the transfers those point at; the total on every event about
   // the invoice back to its creation; the payout, the fee and the shop's event on the paid event alone.
@@ -366,6 +443,8 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
             : "before-rpc";
   const absent = onNetwork && evidence.invoice.read && invoice === null;
   const missing: Why = !onNetwork ? away : !evidence.invoice.read ? "unread" : absent ? "no-invoice" : !evidence.events.read ? "unread" : gone;
+  /** Why the paid event says nothing: it was not read, or it came without its transaction. */
+  const noRecord: Why = invoice !== null && told !== record ? "unnamed" : missing;
   const isPaid = invoice?.status === "Paid";
 
   // Every counted payment has to point at a transfer that was addressed to this invoice, in its asset, for that amount.
@@ -380,13 +459,17 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
       cursor: null,
       scannedFrom: 0,
       ranges: events.ledgers,
+      // They show where the invoice was opened: a transfer from before that is no payment of it.
+      events: events.own,
       // Totals are a matter for a whole vault. This invoice's own total is checked below.
       complete: false,
     });
     const wrong = findings.find((finding) => finding.level === "mismatch");
     const unchecked = findings.some((finding) => finding.level === "note" && finding.message.includes("was not checked."));
+    const sentIn = new Map(events.transfers.map((one) => [positionKey(one.position), one.txHash]));
     if (wrong !== undefined) add("ledger", "transfers", "mismatch", paymentsSource, { found: wrong.message });
     else if (unchecked) add("ledger", "transfers", "unavailable", null, { why: gone });
+    else if (settlements.some((one) => unnamed(sentIn.get(positionKey(one.reported))))) add("ledger", "transfers", "unavailable", null, { why: "unnamed" });
     else add("ledger", "transfers", "pass", paymentsSource);
   }
 
@@ -403,13 +486,13 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
 
   // What the vault's paid event says went out is what the invoice says was paid out, and the fee is the vault's own rate of it.
   if (invoice === null || !isPaid) add("ledger", "payout", "unavailable", null, { why: invoice === null ? missing : "not-paid" });
-  else if (record === null) add("ledger", "payout", "unavailable", null, { why: missing });
+  else if (record === null) add("ledger", "payout", "unavailable", null, { why: noRecord });
   else if (record.net + record.fee !== invoice.paidOut) add("ledger", "payout", "mismatch", paidSource, { expected: text(invoice.paidOut), found: text(record.net + record.fee) });
   else add("ledger", "payout", "pass", paidSource);
 
   const feeBps = onNetwork && evidence.feeBps.read ? evidence.feeBps.value : null;
   if (invoice === null || !isPaid) add("ledger", "fee", "unavailable", null, { why: invoice === null ? missing : "not-paid" });
-  else if (record === null || feeBps === null) add("ledger", "fee", "unavailable", null, { why: record === null ? missing : "unread" });
+  else if (record === null || feeBps === null) add("ledger", "fee", "unavailable", null, { why: record === null ? noRecord : "unread" });
   else {
     const due = (invoice.paidOut * BigInt(feeBps)) / 10_000n;
     if (record.fee !== due) add("ledger", "fee", "mismatch", paidSource, { expected: text(due), found: text(record.fee) });
@@ -441,7 +524,7 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
     const event = merchant.event;
     let sameEvent = false;
     if (event === null) add("merchant", "event", "unavailable", null, { why: "no-event" });
-    else if (record === null || paidEvent === undefined) add("merchant", "event", "unavailable", null, { why: missing });
+    else if (record === null || paidEvent === undefined) add("merchant", "event", "unavailable", null, { why: noRecord });
     else if (event.tx !== null && record.settleTx !== "" && event.tx !== record.settleTx) add("merchant", "event", "mismatch", against, { expected: event.tx, found: record.settleTx });
     else if (event.ledger !== paidEvent.ledger || (!fixture && event.id !== paidEvent.id)) {
       add("merchant", "event", "mismatch", against, { expected: `${event.id} @ ${event.ledger}`, found: `${paidEvent.id} @ ${paidEvent.ledger}` });
@@ -449,7 +532,7 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
     else sameEvent = add("merchant", "event", "pass", against);
 
     if (event === null) add("merchant", "event-amounts", "unavailable", null, { why: "no-event" });
-    else if (record === null || invoice === null) add("merchant", "event-amounts", "unavailable", null, { why: missing });
+    else if (record === null || invoice === null) add("merchant", "event-amounts", "unavailable", null, { why: noRecord });
     else if (BigInt(event.net) !== record.net || BigInt(event.fee) !== record.fee) {
       add("merchant", "event-amounts", "mismatch", against, { expected: `${event.net} + ${event.fee}`, found: `${record.net} + ${record.fee}` });
     } else if (BigInt(event.asked) !== invoice.amount) add("merchant", "event-amounts", "mismatch", "merchant", { expected: event.asked, found: text(invoice.amount) });
@@ -508,12 +591,20 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
         // The transaction of a payment is the transfer's own, when the transfer was read.
         const transfer = events?.transfers.find((sent) => positionKey(sent.position) === positionKey(one.reported));
         const ledger = ledgerOf(one.reported);
-        return { amount: one.amount, ledger, tx: transfer === undefined || transfer.txHash === "" ? null : transfer.txHash, source: sourceOf([event.id], [ledger]) };
+        return { amount: one.amount, ledger, tx: transfer !== undefined && isTx(transfer.txHash) ? transfer.txHash : null, source: sourceOf([event.id], [ledger]) };
       }),
     settlement:
       record === null
         ? null
-        : { tx: record.settleTx === "" ? null : record.settleTx, paidAt: Number.isFinite(record.paidAt) ? new Date(record.paidAt).toISOString() : null, net: record.net, fee: record.fee, payout: record.payout, source: paidSource },
+        : {
+            tx: record.settleTx === "" ? null : record.settleTx,
+            ledger: paidEvent?.ledger ?? null,
+            paidAt: Number.isFinite(record.paidAt) ? new Date(record.paidAt).toISOString() : null,
+            net: record.net,
+            fee: record.fee,
+            payout: record.payout,
+            source: paidSource,
+          },
     feeBps,
     code,
     reading: fixture ? NO_READING : readingOf(events),
@@ -553,14 +644,31 @@ export function verifyProof(proof: OrderProof, evidence: LedgerEvidence, deploym
 
 /**
  * Version 2 added the order's steps, and says MATCH where a fixture agrees instead of VERIFIED.
- * Version 3 adds `reading`: the ledgers testnet's RPC was read over, what came of the service's
+ * Version 3 added `reading`: the ledgers testnet's RPC was read over, what came of the service's
  * recording, the ledgers nobody read and when the merchant's record was copied. Its checks may
  * also give the reasons `before-rpc`, `archive-unavailable`, `archive-gap`, `archive-short` and `recorded`.
+ * Version 4 adds `horizon`, what testnet's other public server says of the same transactions, how
+ * many of them it contradicts (`coverage.horizonDiffers`), and the settlement's ledger.
  */
-export const RECEIPT_SCHEMA = "waybill-public-receipt/3";
+export const RECEIPT_SCHEMA = "waybill-public-receipt/4";
 
 /** A layer's verdict as the receipt says it: a fixture that agrees is a match, never verified. */
 export type ReceiptVerdict = Verdict | "MATCH";
+
+/** How many checks there are, and how many agree, differ or were not made. */
+export interface Coverage {
+  checks: number;
+  agree: number;
+  differ: number;
+  unchecked: number;
+}
+
+const coverageOf = (checks: Check[]): Coverage => ({
+  checks: checks.length,
+  agree: checks.filter((check) => check.status === "pass").length,
+  differ: checks.filter((check) => check.status === "mismatch").length,
+  unchecked: checks.filter((check) => check.status === "unavailable").length,
+});
 
 /**
  * What the page shows, prints and exports about a proof. Every field is
@@ -582,7 +690,7 @@ export interface PublicReceipt {
   ledger: {
     invoice: { status: ViewStatus; asked: string; received: string; refunded: string; paidOut: string; source: Source } | null;
     payments: { amount: string; ledger: number; tx: string | null; source: Source }[];
-    settlement: { tx: string | null; paidAt: string | null; net: string; fee: string; payout: string; source: Source } | null;
+    settlement: { tx: string | null; ledger: number | null; paidAt: string | null; net: string; fee: string; payout: string; source: Source } | null;
     feeBps: number | null;
   };
   merchant: MerchantRecord | null;
@@ -595,7 +703,8 @@ export interface PublicReceipt {
    */
   timeline: { key: StepKey; mark: Mark }[] | null;
   checks: Check[];
-  coverage: { checks: number; agree: number; differ: number; unchecked: number };
+  /** The checks, counted, and beside them on how many of the transactions Horizon differs: those are no checks, and make their layer a MISMATCH all the same. */
+  coverage: Coverage & { horizonDiffers: number };
   /**
    * How old each side is. The ledger's side was read again for this receipt:
    * from testnet's RPC over `rpc`, and from the service's recording for what
@@ -610,11 +719,13 @@ export interface PublicReceipt {
     fromArchive: number[];
     merchantSnapshotAt: string | null;
   };
+  /** What Horizon says of the transactions named above. Null until it was asked, and for a simulation, which names none. */
+  horizon: HorizonWitness | null;
 }
 
 export function receiptOf(proof: OrderProof, report: Report, checkedAt: string): PublicReceipt {
   const { facts } = report;
-  const merchant = proof.merchant;
+  const merchant = recordOf(proof.merchant);
   const word = (verdict: Verdict): ReceiptVerdict => (verdict === "VERIFIED" && proof.basis === "fixture" ? "MATCH" : verdict);
   return {
     schema: RECEIPT_SCHEMA,
@@ -643,6 +754,7 @@ export function receiptOf(proof: OrderProof, report: Report, checkedAt: string):
           ? null
           : {
               tx: facts.settlement.tx,
+              ledger: facts.settlement.ledger,
               paidAt: facts.settlement.paidAt,
               net: facts.settlement.net.toString(),
               fee: facts.settlement.fee.toString(),
@@ -651,33 +763,7 @@ export function receiptOf(proof: OrderProof, report: Report, checkedAt: string):
             },
       feeBps: facts.feeBps,
     },
-    merchant:
-      merchant === null
-        ? null
-        : {
-            product: merchant.product,
-            currency: merchant.currency,
-            asked: merchant.asked,
-            state: merchant.state,
-            entitlements: merchant.entitlements,
-            deliveries: merchant.deliveries,
-            acknowledgedAt: merchant.acknowledgedAt,
-            fulfilledAt: merchant.fulfilledAt,
-            review: merchant.review,
-            event:
-              merchant.event === null
-                ? null
-                : {
-                    id: merchant.event.id,
-                    tx: merchant.event.tx,
-                    ledger: merchant.event.ledger,
-                    paidAt: merchant.event.paidAt,
-                    asked: merchant.event.asked,
-                    net: merchant.event.net,
-                    fee: merchant.event.fee,
-                  },
-            recordedAt: merchant.recordedAt,
-          },
+    merchant,
     deployment: { runs: facts.code.runs, build: facts.code.build, kind: facts.code.kind, tag: facts.code.tag, role: facts.code.role },
     verdicts: { ledger: word(report.verdicts.ledger), merchant: word(report.verdicts.merchant), deployment: word(report.verdicts.deployment) },
     timeline: report.model === null || facts.invoice === null ? null : report.model.timeline.map((step) => ({ key: step.key, mark: step.mark })),
@@ -690,12 +776,7 @@ export function receiptOf(proof: OrderProof, report: Report, checkedAt: string):
       expected: check.expected,
       found: check.found,
     })),
-    coverage: {
-      checks: report.checks.length,
-      agree: report.checks.filter((check) => check.status === "pass").length,
-      differ: report.checks.filter((check) => check.status === "mismatch").length,
-      unchecked: report.checks.filter((check) => check.status === "unavailable").length,
-    },
+    coverage: { ...coverageOf(report.checks), horizonDiffers: 0 },
     reading: {
       rpc: facts.reading.rpc === null ? null : [facts.reading.rpc[0], facts.reading.rpc[1]],
       archive:
@@ -710,8 +791,69 @@ export function receiptOf(proof: OrderProof, report: Report, checkedAt: string):
       fromArchive: [...facts.reading.fromArchive],
       merchantSnapshotAt: merchant === null ? null : merchant.recordedAt,
     },
+    horizon: null,
   };
 }
+
+/* ------------------------------------------------------- the whole, in a line */
+
+/**
+ * Whether one thing alone keeps a layer from VERIFIED: the signature of a
+ * release, which no browser checks. Everything else in it was read from the
+ * network and agrees. The verdict is PARTIAL and stays that. The page then
+ * says how many checks it made and names the one it could not, because a bare
+ * "Partial" reads as if something had failed.
+ */
+export function onlySignatureLeft(receipt: PublicReceipt, layer: Layer): boolean {
+  const left = receipt.checks.filter((check) => check.layer === layer && (check.status !== "pass" || check.source === "recorded"));
+  return receipt.verdicts[layer] === "PARTIAL" && left.length > 0 && left.every((check) => check.why === "release-unchecked");
+}
+
+/** How many of one layer's checks agree, differ or were not made. */
+export const layerCoverage = (receipt: PublicReceipt, layer: Layer): Coverage => coverageOf(receipt.checks.filter((check) => check.layer === layer));
+
+/**
+ * The whole check in one line: how many checks agree, and what became of the
+ * rest. It counts and it is no fourth verdict: the three layers stay judged
+ * apart, and the line never says more than the weakest of them.
+ */
+export function summaryOf(receipt: PublicReceipt): { key: string; values: Record<string, number> } {
+  const { checks, agree, differ, unchecked } = receipt.coverage;
+  if (differ > 0) return { key: "proof.sum.differ", values: { differ, checks } };
+  if (receipt.coverage.horizonDiffers > 0) return { key: "proof.sum.horizon", values: {} };
+  if (receipt.basis === "fixture") return { key: "proof.sum.fixture", values: { agree, checks } };
+  if (agree === 0) return { key: "proof.sum.unread", values: { checks } };
+  const recorded = receipt.checks.filter((check) => check.status === "pass" && check.source === "recorded").length;
+  if (recorded > 0) return { key: "proof.sum.recorded", values: { agree, checks, recorded } };
+  // Read from the network and agreeing, but for the one check no browser makes.
+  if (receipt.checks.every((check) => check.status === "pass" || check.why === "release-unchecked")) return { key: "proof.sum.signature", values: { agree, checks } };
+  return { key: "proof.sum.open", values: { agree, checks, unchecked } };
+}
+
+/* --------------------------------------------------------------- the control */
+
+/** A proof with one digit changed in the amount its order asks, and that amount before and after. */
+export interface Altered {
+  proof: OrderProof;
+  from: string;
+  to: string;
+}
+
+/**
+ * The page's control: the same proof with one digit changed in the amount the
+ * shop's order asks, and nothing else. The check is run on it as on any proof,
+ * to show that it answers MISMATCH when something differs. Null when the proof
+ * names no amount, as one of an invoice with no shop order behind it does not.
+ */
+export function alterOneDigit(proof: OrderProof): Altered | null {
+  if (proof.merchant === null) return null;
+  const from = proof.merchant.asked;
+  const to = `${from.startsWith("9") ? 8 : Number(from[0]) + 1}${from.slice(1)}`;
+  return { proof: { ...proof, merchant: { ...proof.merchant, asked: to } }, from, to };
+}
+
+/** Whether the control says anything here: only where the amount it alters was held against the ledger and agreed. */
+export const controllable = (receipt: PublicReceipt): boolean => receipt.checks.some((check) => check.key === "order-amount" && check.status === "pass");
 
 /* ------------------------------------------------------ why, and how old */
 
@@ -837,21 +979,24 @@ export interface Checked {
   run: number;
   checking: boolean;
   receipt: PublicReceipt | null;
+  /** The run `receipt` came from, 0 before there is one. While the next one reads, that is not `run`. */
+  shown: number;
 }
 
 export type Turn = { type: "start"; id: string } | { type: "done"; id: string; run: number; receipt: PublicReceipt };
 
-export const unchecked = (id: string): Checked => ({ id, run: 0, checking: false, receipt: null });
+export const unchecked = (id: string): Checked => ({ id, run: 0, checking: false, receipt: null, shown: 0 });
 
 /**
  * A press of Verify again starts a new run and keeps the last receipt on
  * screen meanwhile. An answer is taken only if it is for this proof and for
  * the newest run: one that comes late, for a run before or for another
- * proof, changes nothing.
+ * proof, changes nothing. A run can answer twice, first from testnet's RPC and
+ * then with Horizon's answer beside it; the second takes the first one's place.
  */
 export function turn(state: Checked, action: Turn): Checked {
   if (action.id !== state.id) return state;
   if (action.type === "start") return { ...state, run: state.run + 1, checking: true };
   if (action.run !== state.run) return state;
-  return { ...state, checking: false, receipt: action.receipt };
+  return { ...state, checking: false, receipt: action.receipt, shown: action.run };
 }

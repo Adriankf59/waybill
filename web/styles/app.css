@@ -320,7 +320,7 @@ button {
 }
 .status[data-s="paid"] {
   background: var(--green-soft);
-  color: var(--green);
+  color: var(--green-ink);
 }
 .status[data-s="partial"] {
   background: var(--amber-soft);
@@ -364,6 +364,15 @@ button {
 }
 .msg > span {
   flex: 1;
+}
+.msg details {
+  margin-top: 6px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.msg summary {
+  width: fit-content;
+  cursor: pointer;
 }
 .msg--good {
   border-color: transparent;
@@ -431,6 +440,13 @@ button {
   font-size: 20px;
   font-weight: 500;
   letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+.invoice__given {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--body);
 }
 .invoice__amount {
   display: flex;
@@ -494,6 +510,9 @@ button {
   font-size: 13px;
   line-height: 1.55;
   color: var(--body);
+}
+.invoice__note + .invoice__note {
+  margin-top: 6px;
 }
 .invoice__actions {
   margin-top: 22px;
@@ -1376,7 +1395,19 @@ dialog form > p {
   grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
+  width: 100%;
   max-width: 1040px;
+  margin: 0 auto;
+}
+.setup__example {
+  margin-top: 24px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+.setup__example p {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--body);
 }
 .setup__card {
   padding: 32px;
@@ -1402,9 +1433,6 @@ dialog form > p {
   color: var(--body);
   overflow-wrap: anywhere;
 }
-.setup__card > .link {
-  margin-top: 20px;
-}
 #open-form {
   display: flex;
   gap: 12px;
@@ -1416,8 +1444,13 @@ dialog form > p {
   margin: 0;
 }
 td.desc.is-missing {
+  color: var(--soft);
+}
+/* What a dash among the descriptions stands for, said once for the whole table. */
+.table__note {
+  padding: 14px 24px 0;
+  font-size: 13px;
   color: var(--body);
-  font-style: italic;
 }
 .activity a {
   color: inherit;
@@ -1757,6 +1790,10 @@ td.desc.is-missing {
   overflow-x: auto;
   font: 13px/1.65 var(--mono);
   tab-size: 2;
+}
+/* The browser's own style for code is another typeface, at another size. */
+.code pre code {
+  font: inherit;
 }
 .code pre:focus-visible {
   outline-offset: -2px;
@@ -2358,7 +2395,7 @@ td.desc.is-missing {
 /* ------------------------------------------------------------ recovery lab */
 /* A recording, replayed. Same cards and type as the shop's order page; the
    only new pieces are the labels that say what is simulated, the controls
-   and the four counts. */
+   and the scoreboard. */
 .lab.shop {
   padding-top: 32px;
 }
@@ -2428,7 +2465,7 @@ td.desc.is-missing {
   font-size: 13px;
   color: var(--body);
 }
-/* Its own line under the labels: what this page is not, and where the real thing is. */
+/* What this page is not, and where the real thing is: a line of its own. */
 .lab__real {
   flex-basis: 100%;
 }
@@ -2484,13 +2521,13 @@ td.desc.is-missing {
 }
 /* Where the order stands, right above the buttons: the buyer's file and the
    three counts a press changes, so a press and what it did are in one view.
-   The cards further down say what each one counts. */
-/* The banner and the scoreboard: one above the other, side by side where
+   The banner and the scoreboard: one above the other, side by side where
    the screen is wide, so the buttons under them stay in the first screen of
-   a laptop. */
+   a laptop. Another case brings the reader back here, with the label above in sight. */
 .lab__console {
   display: grid;
   gap: 12px;
+  scroll-margin-top: 72px;
 }
 @media (min-width: 1100px) {
   .lab__console {
@@ -2536,7 +2573,7 @@ td.desc.is-missing {
 }
 .lab__score [data-access="released"] dd,
 .lab__score [data-rights="1"] dd {
-  color: var(--green);
+  color: var(--green-ink);
 }
 .lab__controls {
   display: flex;
@@ -2620,37 +2657,19 @@ td.desc.is-missing {
   letter-spacing: 0.02em;
   color: var(--body);
 }
-.lab__meter {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
+/* After the two views: what the last press changed in them. */
+.views + .lab__changed {
+  margin-top: 24px;
+}
+/* The other cases and the other ledger part, once the first one has been seen. */
+.lab__cases .lab__about {
+  margin-bottom: 0;
+}
+.lab__stack .lab__real {
   margin-bottom: 14px;
-}
-.lab__meter > div {
-  padding: 18px 20px;
-}
-.lab__meter dt {
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 1.5;
   color: var(--body);
-}
-.lab__meter b {
-  display: block;
-  margin: 8px 0 10px;
-  font-size: 34px;
-  font-weight: 500;
-  line-height: 1;
-  letter-spacing: -0.03em;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.lab__meter small {
-  display: block;
-  font: 400 12px/1.5 var(--mono);
-  letter-spacing: 0.02em;
-  color: var(--body);
-}
-.lab__meter [data-rights="1"] b {
-  color: var(--green);
 }
 .lab__changed {
   display: flex;
@@ -2756,9 +2775,6 @@ td.desc.is-missing {
   border-top: 0;
 }
 @media (max-width: 980px) {
-  .lab__meter {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   /* The file across the top, the three counts under it: four in a row leave the file's status too little room. */
   .lab__score {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2774,7 +2790,7 @@ td.desc.is-missing {
 }
 @media (max-width: 640px) {
   /* The problem and the button that answers it come first on a phone: the
-     lede is set smaller and the scenarios take one row, which scrolls. */
+     lede is set smaller. */
   .lab .shop__head p {
     font-size: 15px;
   }
@@ -2814,19 +2830,6 @@ td.desc.is-missing {
   .lab__score dd {
     font-size: 20px;
   }
-  .lab__meter {
-    gap: 12px;
-  }
-  .lab__meter > div {
-    padding: 16px;
-  }
-  /* Two lines for every label, so the four numbers stand on two lines. */
-  .lab__meter dt {
-    min-height: 39px;
-  }
-  .lab__meter b {
-    font-size: 28px;
-  }
   .lab__status .msg b {
     font-size: 17px;
   }
@@ -2846,6 +2849,18 @@ td.desc.is-missing {
   height: 14px;
   border-color: var(--paper);
   border-right-color: transparent;
+}
+/* Switched off, and kept in the tab order: the two that need a receipt look it, the one that is checking says so with its spinner. */
+.proof__actions .btn[aria-disabled="true"] {
+  cursor: default;
+}
+.proof__actions .btn--blue[aria-disabled="true"]:hover {
+  background: var(--blue);
+}
+.proof__actions .btn--ghost[aria-disabled="true"],
+.proof__actions .btn--ghost[aria-disabled="true"]:hover {
+  border-color: var(--line-strong);
+  opacity: 0.35;
 }
 .proof__verdicts {
   display: grid;
@@ -2874,14 +2889,88 @@ td.desc.is-missing {
   letter-spacing: 0.02em;
   color: var(--body);
 }
+/* Small text too, on the judge page: the ink of that green, which can be read on white. */
 .proof [data-v="VERIFIED"] {
-  color: var(--green);
+  color: var(--green-ink);
 }
 .proof [data-v="MISMATCH"] {
   color: var(--red);
 }
 .proof [data-v="PARTIAL"] {
   color: var(--amber);
+}
+/* Partial for the release's signature alone: nothing failed and nothing is in doubt, so it is not drawn as a warning. */
+.proof [data-v="PARTIAL"][data-left="signature"] {
+  color: var(--ink);
+}
+.proof__verdicts [data-waiting] {
+  color: var(--soft);
+}
+/* The line over the three layers: that nothing below is checked yet, then the result in a sentence with the control
+   beside it, or, while the control is on screen, what was changed for it. */
+.proof__line {
+  display: flex;
+  align-items: center;
+  gap: 12px 20px;
+  margin-top: 24px;
+  padding: 14px 20px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+}
+.proof__line p {
+  flex: 1 1 320px;
+  font-size: 15px;
+  line-height: 1.45;
+}
+.proof__line b {
+  display: block;
+  font-weight: 500;
+}
+.proof__line small {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--body);
+}
+.proof__line .spinner,
+.proof__line .btn {
+  flex: none;
+}
+.proof__line + .proof__receipt .proof__verdicts {
+  margin-top: 16px;
+}
+/* The control is marked over the whole of what it shows, so none of it is taken for the published proof's own result. */
+.proof__line[data-kind="control"] {
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+}
+.proof__line[data-kind="control"] small {
+  color: inherit;
+}
+.proof__line[data-kind="control"] .btn {
+  background: var(--paper);
+  color: var(--ink);
+}
+.proof__line[data-kind="control"] + .proof__receipt {
+  outline: 1px dashed var(--amber-line);
+  outline-offset: 10px;
+}
+.proof__second {
+  margin-top: 14px;
+}
+.proof__checks a {
+  color: var(--blue);
+}
+/* The published records for a reader without scripts. */
+.proof noscript .card {
+  margin-top: 16px;
+}
+.proof noscript h2 {
+  margin-bottom: 18px;
+  font-size: 17px;
+  font-weight: 500;
 }
 .proof__receipt .panel > .lab__side {
   margin-top: 22px;
@@ -2963,6 +3052,20 @@ td.desc.is-missing {
     gap: 12px;
     margin: 20px 0;
   }
+  .proof__line {
+    flex-wrap: wrap;
+    margin-top: 16px;
+    padding: 14px 16px;
+  }
+  .proof__line p {
+    flex-basis: 200px;
+  }
+  .proof__line .btn {
+    flex: 1 1 100%;
+  }
+  .proof__line[data-kind="control"] + .proof__receipt {
+    outline-offset: 6px;
+  }
   .proof__coverage {
     margin-top: 20px;
   }
@@ -2972,119 +3075,89 @@ td.desc.is-missing {
   }
 }
 /* ------------------------------------------------------------- judge page */
-/* What Waybill is for and three ways in, on one screen. Cards, tags and
-   buttons as everywhere else; new are the three numbered paths. */
-.judge .shop__head {
-  max-width: 860px;
-  margin-bottom: 28px;
+/* Three ways to check Waybill, then where each claim is checked. Cards, tags
+   and buttons as everywhere else; new are the numbered ways in, the count
+   above a proof's layers, and the rows that answer the four questions. */
+.judge.shop,
+.judge__foot {
+  max-width: 1200px;
 }
-.judge .shop__head h1 {
-  text-wrap: balance;
+.judge.shop {
+  padding-top: 32px;
+  padding-bottom: 20px;
 }
-.judge__eyebrow {
-  margin-bottom: 12px;
-  font: 400 12px/1.5 var(--mono);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--body);
-}
-.judge__video {
-  margin-top: 18px;
-}
-/* The first screen: the problem, a still from the lab's opening beside it, and the
-   ways in, in order, under it. One column on a phone, the ways in before the still,
-   as in the markup. */
+/* What it is and where the source is, beside the one command that runs it. The ways in come straight under both. */
 .judge__top {
   display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-  grid-template-areas:
-    "head state"
-    "tour state";
-  column-gap: 40px;
-  row-gap: 28px;
-  align-items: start;
-  margin-bottom: 40px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 392px);
+  gap: 24px 48px;
+  align-items: end;
+  margin-bottom: 28px;
 }
 .judge .judge__head {
-  grid-area: head;
+  max-width: none;
   margin-bottom: 0;
 }
-.judge__state {
-  grid-area: state;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 24px;
+/* One line beside the command, in both languages. */
+.judge .judge__head h1 {
+  font-size: clamp(32px, 3.05vw, 44px);
+  text-wrap: balance;
 }
-.judge__state h2 {
-  font-size: 22px;
-  font-weight: 500;
-  line-height: 1.2;
-  letter-spacing: -0.015em;
-}
-/* Who holds what at the opening step, one side per row, each said in words. */
-.judge__status {
-  border-top: 1px solid var(--line);
-}
-.judge__status > div {
-  display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
-  gap: 12px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
-}
-.judge__status dt {
-  padding-top: 2px;
+.judge .judge__eyebrow {
+  margin: 0 0 12px;
   font: 400 12px/1.5 var(--mono);
-  letter-spacing: 0.06em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--soft);
 }
-.judge__status dd {
-  font-size: 14px;
-  line-height: 1.5;
+.judge__cmd pre {
+  font-size: 17px;
+}
+/* A command or a function's name in a line of text. It stays in one piece. */
+.judge :not(pre) > code {
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: var(--ground);
+  font: 400 12px/1.5 var(--mono);
+  letter-spacing: 0.02em;
   color: var(--ink);
+  white-space: nowrap;
 }
-.judge__result {
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--body);
+.judge .panel {
+  padding: 22px 24px;
 }
-.judge__result b {
-  display: block;
-  margin-top: 4px;
+.judge__h {
+  margin-bottom: 14px;
   font-size: 17px;
   font-weight: 500;
-  color: var(--ink);
-}
-.judge__tour {
-  grid-area: tour;
-}
-.judge__tour ol {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 12px;
-}
-.judge__tour .link {
-  margin-left: 6px;
-  font-size: 14px;
-}
-.judge__browser b {
-  font-weight: 500;
-  color: var(--ink);
 }
 .judge__paths {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
-  margin-bottom: 32px;
+  margin-bottom: 16px;
 }
 .judge__paths > li {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 24px;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 20px 24px 24px;
+}
+.judge__paths .judge__n {
+  align-self: stretch;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--soft);
+}
+.judge__n span:first-child {
+  width: 24px;
+  border-radius: 50%;
+  background: var(--ink);
+  line-height: 24px;
+  text-align: center;
+  color: var(--paper);
 }
 .judge__paths h2 {
   font-size: 22px;
@@ -3092,142 +3165,260 @@ td.desc.is-missing {
   line-height: 1.2;
   letter-spacing: -0.015em;
 }
-.judge__paths li > p {
+.judge__paths dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 14px;
   font-size: 14px;
-  line-height: 1.5;
-  color: var(--body);
 }
-.judge__paths .judge__n {
-  font-size: 12px;
-  letter-spacing: 0.14em;
+.judge__paths dt {
+  font: 400 12px/21px var(--mono);
   color: var(--soft);
 }
-.judge__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+/* The labels and the buttons sit on one line across the three cards, whatever the text above them runs to. */
+.judge__paths .lab__tag {
+  margin-top: auto;
 }
-/* The buttons sit on one line across the three cards, whatever the text above them runs to. */
+.judge__paths .btn {
+  width: 100%;
+  justify-content: space-between;
+}
 .judge__go {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-top: auto;
-  padding-top: 6px;
-}
-.judge__go .btn {
-  height: auto;
-  min-height: 48px;
-  padding-top: 10px;
-  padding-bottom: 10px;
-  white-space: normal;
-  text-align: left;
-}
-.judge__proof,
-.judge__demo,
-.judge__board {
-  margin-bottom: 32px;
-}
-.judge__proof .proof__verdicts {
-  margin: 4px 0 14px;
-}
-.judge__proof .judge__go {
+  align-items: center;
+  gap: 10px 14px;
   margin-top: 18px;
 }
-/* As tall as the three verdicts that take its place, so the page does not jump when they arrive. */
+.judge__proof,
+.judge__ask {
+  margin-bottom: 16px;
+}
+/* The proof's name and where it was read; the reading's time and what to press beside them. */
+.judge__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 10px;
+}
+.judge__bar h2 {
+  font-size: 17px;
+  font-weight: 500;
+}
+.judge__bar .judge__go {
+  margin: 0 0 0 auto;
+}
+.judge__proof .panel__lede {
+  margin: 0 0 16px;
+}
+/* How many checks agree, and what became of the rest; beside it each layer with its own count and its own verdict. */
+.judge__checked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px 56px;
+  align-items: center;
+}
+.judge__sum {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+.judge__sum b {
+  font-size: 44px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+.judge__layers > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 104px;
+  align-items: baseline;
+  gap: 4px 16px;
+  padding: 9px 0;
+  font-size: 14px;
+}
+.judge__layers > div + div {
+  border-top: 1px solid var(--line);
+}
+.judge__layers dd {
+  text-align: right;
+}
+.judge__layers .mono {
+  font-size: 13px;
+  color: var(--body);
+}
+.judge__layers [data-v] {
+  font-weight: 500;
+}
+.judge__layers .judge__why {
+  grid-column: 1 / -1;
+  font-size: 13px;
+  text-align: left;
+  color: var(--body);
+}
+/* As tall as the three layers that take its place, so the page does not jump when they arrive. */
 .judge__wait {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 132px;
+  min-height: 119px;
   font-size: 14px;
   color: var(--body);
 }
 .judge__links {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px 22px;
-  margin-top: 18px;
+  gap: 6px 20px;
 }
-.judge__facts {
-  margin-top: 18px;
+/* A table to read, not to click: the dashboard's rows are undone, and its cards on a small screen. */
+.judge__ask .judge__h {
+  margin-bottom: 8px;
 }
-.judge__facts a {
-  color: var(--blue);
+.judge__ask th,
+.judge__ask td {
+  height: auto;
+  padding: 13px 24px 13px 0;
+  border-bottom: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: left;
+  vertical-align: baseline;
 }
-.judge__code {
-  margin: 0 0 14px;
+.judge__ask th {
+  width: 172px;
+  font-weight: 500;
+  color: var(--ink);
 }
-.judge__code pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.judge__ask td {
+  color: var(--body);
+}
+.judge__ask td:last-child {
+  width: 1%;
+  padding-right: 0;
+}
+.judge__ask tbody tr {
+  cursor: auto;
+  border-top: 1px solid var(--line);
+}
+.judge__ask tbody tr:hover {
+  background: none;
+}
+.judge__board {
+  gap: 16px;
+  align-items: stretch;
+}
+.judge__keys > div {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr);
+  gap: 4px 20px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+.judge__keys > div:last-child {
+  padding-bottom: 0;
+}
+.judge__keys dt {
+  grid-row: 1 / span 2;
+  font-weight: 500;
+}
+/* The names of the functions wrap into rows that keep apart. */
+.judge__keys dt + dd {
+  line-height: 25px;
+}
+.judge__keys dd {
+  color: var(--body);
+}
+.judge__from {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 16px 20px;
+  font-size: 14px;
+}
+.judge__from dt {
+  font-weight: 500;
+}
+.judge__from dd {
+  color: var(--body);
+}
+.judge__from dd > * + * {
+  margin-top: 6px;
+}
+.judge__others summary {
+  width: fit-content;
+  font-size: 13px;
+  cursor: pointer;
+}
+.judge__others li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+.judge__foot a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.judge__foot a:hover {
+  color: var(--ink);
 }
 @media (max-width: 980px) {
-  .judge {
-    padding-top: 28px;
+  .judge.shop {
+    padding-top: 24px;
+  }
+  .judge__top,
+  .judge__paths,
+  .judge__checked {
+    grid-template-columns: minmax(0, 1fr);
   }
   .judge__top {
-    grid-template-columns: minmax(0, 1fr);
-    /* On a phone the ways in come straight after the headline, so the one primary action is on the first screen. */
-    grid-template-areas:
-      "head"
-      "tour"
-      "state";
-    row-gap: 16px;
-    margin-bottom: 24px;
-  }
-  .judge__state {
-    gap: 10px;
-    padding: 18px;
-  }
-  /* The first way in across the width, the next two side by side, the playground under them. */
-  .judge__tour ol {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 10px;
-  }
-  .judge__tour li:first-child,
-  .judge__tour li:last-child {
-    grid-column: 1 / -1;
-  }
-  .judge__tour .btn {
-    width: 100%;
-    height: auto;
-    min-height: 48px;
-    padding-top: 10px;
-    padding-bottom: 10px;
-    justify-content: space-between;
-    white-space: normal;
-    text-align: left;
-  }
-  .judge__tour .link {
-    margin-left: 0;
-  }
-  .judge__paths {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
     margin-bottom: 20px;
   }
-  .judge__paths > li {
+  .judge__paths,
+  .judge__board {
+    gap: 12px;
+  }
+  .judge__paths,
+  .judge__proof,
+  .judge__ask {
+    margin-bottom: 12px;
+  }
+  .judge__paths > li,
+  .judge .panel {
     padding: 20px;
   }
-  .judge__go .btn {
-    flex: 1 1 100%;
-    justify-content: space-between;
+  .judge__ask tbody tr {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 6px;
+    padding: 14px 0;
+    border-bottom: 0;
   }
-  .judge__proof,
-  .judge__demo,
-  .judge__board {
-    margin-bottom: 20px;
+  .judge__ask th {
+    padding: 0;
   }
-  .judge__wait {
-    min-height: 0;
-    padding: 18px 0;
+  .judge__ask td:last-child {
+    width: auto;
+  }
+  .judge__keys > div,
+  .judge__from {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .judge__keys dt {
+    grid-row: auto;
+  }
+  .judge__from dd + dt {
+    margin-top: 12px;
   }
 }
 /* Printed, a proof is the receipt and nothing else: no header, no buttons, and links as plain text. */
 @media print {
   .proof__actions,
+  .proof__line .btn,
   .proof__back,
   .proof .lab__real {
     display: none;
@@ -3308,7 +3499,7 @@ td.desc.is-missing {
   color: var(--red);
 }
 .outage__tries li[data-answer="204"] b {
-  color: var(--green);
+  color: var(--green-ink);
 }
 .outage__tries small {
   font-size: 12px;
@@ -3343,6 +3534,111 @@ td.desc.is-missing {
 .outage[data-stage="unheard"] .btn--wait {
   background: var(--paper);
   color: var(--ink);
+}
+/* The outage on one press. On the storefront a line of text and its button; open, with the
+   seconds and the steps to the right, for a run that is going and for a link that asks for it. */
+.run {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 20px 40px;
+  margin-bottom: 40px;
+}
+.run h2 {
+  font-size: 17px;
+  font-weight: 500;
+}
+.run__main > p {
+  max-width: 66ch;
+  margin-top: 6px;
+  font-size: 14px;
+  color: var(--body);
+}
+.run .run__fine {
+  max-width: 60ch;
+  font: 400 12px/1.6 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--body);
+}
+.run > .run__fine {
+  grid-column: 1 / -1;
+}
+.run__do {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+}
+.run__do .msg {
+  flex: 1 1 100%;
+}
+/* Kept in the page when a run is over, for what is read out: only its gap goes. */
+.run__do:empty {
+  margin-top: -20px;
+}
+.run--open {
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  grid-template-rows: auto auto 1fr;
+  align-items: start;
+}
+.run--open > .run__fine {
+  grid-column: 1;
+}
+.run--open .run__list {
+  grid-area: 1 / 2 / 4 / 3;
+}
+/* On the order's page there are two rows to the left: the outage card, and the button under it. */
+.run--order {
+  grid-template-rows: auto 1fr;
+}
+.run--order .run__list {
+  grid-row: 1 / 3;
+}
+.run--order .outage {
+  grid-template-columns: minmax(0, 1fr);
+  margin: 18px 0 0;
+  padding: 22px;
+}
+.run--order .outage__do {
+  justify-items: start;
+}
+.run__clock {
+  margin-bottom: 18px;
+  font-size: 24px;
+  line-height: 1;
+}
+.run__steps li {
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  padding-bottom: 14px;
+  line-height: 1.35;
+}
+.run__steps li small {
+  grid-column: 2 / -1;
+}
+.run__steps li small > span {
+  display: block;
+}
+.run__at {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
+  color: var(--body);
+}
+/* A step's mark in words, for whoever does not see the circle in front of it. */
+.run__mark {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .run[data-state="going"] .run__steps li[data-p="now"]::before {
+    border-right-color: transparent;
+    background: var(--paper);
+    animation: spin 0.9s linear infinite;
+  }
 }
 .views__switch {
   display: none;
@@ -3450,6 +3746,15 @@ td.desc.is-missing {
   }
   .outage__do {
     justify-items: start;
+  }
+  .run,
+  .run--open {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    margin-bottom: 28px;
+  }
+  .run--open .run__list {
+    grid-area: auto;
   }
   .lab__below {
     margin-top: 20px;

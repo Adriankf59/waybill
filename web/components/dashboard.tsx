@@ -14,6 +14,7 @@ import { verify } from "../../packages/reconciler/src/verify.ts";
 import {
   ContractError,
   ledgerOf,
+  PUBLISHED_WASM_HASH,
   Vault,
   VAULT_ERRORS,
   type Invoice,
@@ -29,7 +30,6 @@ import {
   ASSETS,
   assetOf,
   chain,
-  EXAMPLE_VAULT,
   vaultRecording,
   registerVault,
   saveWebhook,
@@ -37,6 +37,7 @@ import {
   vaultWatch,
   webhookNonce,
   webhookStatus,
+  type PutOff,
   type ServiceInfo,
   type WaitingPayout,
   type WebhookStatus,
@@ -45,19 +46,28 @@ import {
   encodeMeta,
   attentionOf,
   findStrays,
+  firstRead,
   History,
   loadInvoices,
   localMeta,
+  matchingMeta,
   metaHash,
+  MOST_INVOICES,
+  onlyPayer,
   payLink,
   toView,
   vaultPrefs,
   withinFunds,
+  type Activity,
   type InvoiceView,
+  type Payers,
   type Stray,
   type ViewStatus,
 } from "../lib/data.ts";
+import { SHOP_VAULT } from "../lib/example.ts";
 import { money, toAmountText, toCsv } from "../lib/format.ts";
+import { loadCatalog, type Catalog } from "../lib/shop.ts";
+import { rowsOf, withoutSentTogether, type SmallStrays } from "../lib/strays.ts";
 import { addTrustline, canReceive } from "../lib/tokens.ts";
 import { invoiceLabel, reason, shortDate, shorten, whatsappLink } from "../lib/ui.ts";
 import { Declined, forgetWallet, restoreWallet, type Wallet } from "../lib/wallet.ts";
@@ -77,6 +87,8 @@ import { AppHeader, ArrowIcon, CopyButton, Message, RightIcon, Spinner, StatusCh
 import { useWalletPicker } from "./wallet-dialog.tsx";
 
 const POLL_MS = 5000;
+/** How long the list of what happened to an invoice may say it is loading. After that it says that it is late; the reads go on. */
+const ACTIVITY_LIMIT_MS = 15_000;
 const FILTERS = ["all", "awaiting", "partial", "paid", "attention"] as const;
 type Filter = (typeof FILTERS)[number];
 /** Whether `invoice` shows under `filter`. "attention" gathers what needs doing, whatever its status. */
@@ -88,7 +100,16 @@ const chipKind = (status: ViewStatus) => (status === "refunded" ? "cancelled" : 
 /** Short name of an invoice's asset, or a shortened contract id for a token the app doesn't know. */
 const codeOf = (contract: string) => assetOf(contract)?.code ?? shorten(contract, 4);
 
-/** The vault named by the link, or the last one opened here when the link names none. */
+/**
+ * The code a new vault runs: the released one, whatever the service names. The
+ * owner signs for it, and somebody who has taken over the service could name
+ * code that keeps what customers pay. Only under `npm run dev` is the service
+ * believed: it has just uploaded the contract built on this machine, if there
+ * is one, so that it can be tried out here.
+ */
+export const vaultCode = (named: string, env: string | undefined = process.env.NODE_ENV): string => (env === "development" ? named : PUBLISHED_WASM_HASH);
+
+/** The vault named by the link, or the last one that was deployed or opened by hand here when the link names none. */
 function chosenVault(params: URLSearchParams): string | null {
   if (params.has("new")) return null;
   const vault = params.get("vault");
@@ -97,18 +118,30 @@ function chosenVault(params: URLSearchParams): string | null {
 }
 
 /**
- * A new dashboard for every vault, so nothing read from one is shown for
- * another. The vault comes from the link or this browser's storage, which the
- * server does not have, so until hydration only the header is drawn.
+ * The vault comes from the link or this browser's storage, which the server
+ * does not have: until hydration only the header is drawn, and for a reader
+ * without scripts what the page is.
  */
 export function DashboardPage() {
-  const hydrated = useHydrated();
-  const params = useSearchParams();
-  const vaultId = useMemo(
-    () => (hydrated ? chosenVault(new URLSearchParams(params.toString())) : null),
-    [hydrated, params],
+  const t = useT();
+  if (useHydrated()) return <Opened />;
+  return (
+    <>
+      <AppHeader current="dashboard" />
+      <noscript>
+        <main className="dash">
+          <h1>{t("dash.title")}</h1>
+          <p>{t("dash.noscript")}</p>
+        </main>
+      </noscript>
+    </>
   );
-  if (!hydrated) return <AppHeader current="dashboard" />;
+}
+
+/** A new dashboard for every vault, so nothing read from one is shown for another. */
+function Opened() {
+  const params = useSearchParams();
+  const vaultId = useMemo(() => chosenVault(new URLSearchParams(params.toString())), [params]);
   return <Dashboard key={vaultId ?? "none"} vaultId={vaultId} />;
 }
 
@@ -116,6 +149,11 @@ interface Data {
   status: "none" | "loading" | "ready" | "missing";
   config: VaultConfig | null;
   invoices: Map<bigint, Invoice>;
+  /** The number the next invoice gets. A vault can have more of them than a page reads. */
+  next: bigint;
+  /** The ledger as of which those are all there were, and the ledger's clock, in unix seconds. */
+  asOf: number;
+  now: number;
   cursor: Position | null;
   /** The checkout key: null when none is set, undefined on vaults without the role. */
   invoicer: string | null | undefined;
@@ -124,6 +162,10 @@ interface Data {
   watched: boolean | null;
   /** A paid invoice that the service cannot settle until an account is put right. */
   waiting: WaitingPayout | null;
+  /** A payment that the service does not settle for now, because of what that costs. */
+  putOff: PutOff | null;
+  /** What ended the service's last pass over the vault, in its own words. */
+  lastError: string | null;
   /** The vault's webhook at the reconciler service, when that service watches the vault. */
   webhook: WebhookStatus | null;
   service: ServiceInfo | null;
@@ -132,12 +174,17 @@ interface Data {
 
 type Notice = { kind: "bad" | "good" | ""; text: string };
 /** Funds outside invoices on their way out: a stray going back to its sender, or the rest to an address the owner types. */
-interface Outgoing {
+export interface Outgoing {
   token: string;
   amount: bigint;
   to: string;
+  /** Who sent them, when only the service's recording says so. The owner is told, and types the address. */
+  recorded: string | null;
+  /** Everyone who sent some, when it is several transfers and no one address can be filled in for them. */
+  payers?: Payers;
 }
-type Open = null | "new" | "key" | "hook" | { refund: InvoiceView; payer: string } | { outgoing: Outgoing };
+/** A refund keeps who had paid when it was opened: what its dialog says of them has to fit the address it started with. */
+type Open = null | "new" | "key" | "hook" | { refund: InvoiceView; payers: Payers } | { outgoing: Outgoing };
 
 function Dashboard({ vaultId }: { vaultId: string | null }) {
   const t = useT();
@@ -152,19 +199,27 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
     status: vault === null ? "none" : "loading",
     config: null,
     invoices: new Map(),
+    next: 1n,
+    asOf: 0,
+    now: 0,
     cursor: null,
     invoicer: undefined,
     outside: new Map(),
     watched: null,
     waiting: null,
+    putOff: null,
+    lastError: null,
     webhook: null,
     service: null,
     serviceChecked: false,
   });
   const dataRef = useRef(data);
   dataRef.current = data;
+  /** The vault's own events, which say what happened to each invoice: still on their way, read, or late and asked for again. */
+  const [events, setEvents] = useState<"reading" | "read" | "late">("reading");
+  /** Whether every transfer into the vault was read as well. That takes the RPC far longer, and only the funds outside invoices need it. */
+  const [transfersRead, setTransfersRead] = useState(false);
   /** Bumped whenever the history has read something new. */
-  const [historyReady, setHistoryReady] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
 
   const [filter, setFilter] = useState<Filter>("all");
@@ -178,48 +233,65 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
   const [open, setOpen] = useState<Open>(null);
   const [verifyOut, setVerifyOut] = useState("");
 
-  const isOwner = wallet !== null && wallet.publicKey() === data.config?.owner;
-  const merchantName = prefs.name ?? (data.config === null ? "" : shorten(data.config.owner, 4));
+  /** The demo shop, once its server has answered: the vault it names is the example to open, and its catalogue says what that vault's invoices are about. */
+  const [shop, setShop] = useState<Catalog | null>(null);
+  useEffect(() => {
+    let live = true;
+    void loadCatalog().then((found) => {
+      if (live) setShop(found);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  const shopHere = shop !== null && shop.vault === vaultId ? shop : null;
 
-  const views = useMemo(
-    () =>
-      vaultId === null
-        ? []
-        : [...data.invoices].map(([id, invoice]) => toView(vaultId, id, invoice, localMeta.get(vaultId, id))),
-    [vaultId, data.invoices],
-  );
+  const isOwner = wallet !== null && wallet.publicKey() === data.config?.owner;
+  const merchantName = prefs.name ?? shopHere?.merchant ?? (data.config === null ? "" : shorten(data.config.owner, 4));
+
+  const views = useMemo(() => {
+    if (vaultId === null) return [];
+    const sold = shopHere === null ? [] : shopHere.products.map((product) => encodeMeta({ merchant: shopHere.merchant, description: product.name }));
+    return [...data.invoices].map(([id, invoice]) => toView(vaultId, id, invoice, localMeta.get(vaultId, id) ?? matchingMeta(invoice, sold)));
+  }, [vaultId, data.invoices, shopHere]);
   const selectedView = views.find((invoice) => invoice.id === selected) ?? null;
 
   // Transfers that reached the vault and no invoice took, as far as the vault can still send them back.
   const strays = useMemo(() => {
-    if (history === null || !historyReady) return { shown: [] as Stray[], other: new Map<string, bigint>() };
+    if (history === null || !transfersRead) return { shown: [] as Stray[], other: new Map<string, bigint>() };
     const found = findStrays({
       transfers: history.incoming(),
       ownEvents: history.events(),
       invoices: data.invoices,
+      from: firstRead(data.next),
+      isRecorded: (position) => history.isRecorded(position),
       cursor: data.cursor,
-      now: Math.floor(Date.now() / 1000),
+      now: data.now,
+      asOf: data.asOf,
       tokens: new Set(data.outside.keys()),
     });
-    return withinFunds(found, data.outside);
+    const strays = withoutSentTogether(found.strays, history.incoming(), history.events());
+    return withinFunds({ ...found, strays }, data.outside);
     // `historyVersion` stands for the history's contents, which change in place.
-  }, [history, historyReady, historyVersion, data.invoices, data.cursor, data.outside]);
+  }, [history, transfersRead, historyVersion, data.invoices, data.next, data.asOf, data.now, data.cursor, data.outside]);
 
   /* ------------------------------------------------------------ the chain */
 
   const refreshService = useCallback(
     async (config: VaultConfig | null) => {
       const service = dataRef.current.service ?? (await serviceInfo());
-      let { watched, waiting } = dataRef.current;
+      let { watched, waiting, putOff, lastError } = dataRef.current;
       if (vaultId !== null && service !== null && config?.reconciler === service.reconciler) {
         const watch = await vaultWatch(vaultId);
         watched = watch?.watched ?? null;
         waiting = watch?.waiting ?? null;
+        putOff = watch?.putOff ?? null;
+        lastError = watch?.lastError ?? null;
         // A vault that names this reconciler but isn't on its list yet: add it.
         if (watched === false) watched = await registerVault(vaultId);
       }
       const webhook = vaultId !== null && watched === true ? await webhookStatus(vaultId) : null;
-      setData((now) => ({ ...now, service, watched, waiting, webhook, serviceChecked: true }));
+      setData((now) => ({ ...now, service, watched, waiting, putOff, lastError, webhook, serviceChecked: true }));
     },
     [vaultId],
   );
@@ -234,24 +306,25 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
       if (config === null) {
         try {
           config = await vault.config();
-          vaultPrefs.setLast(vaultId);
+          vaultPrefs.opened(vaultId, true);
         } catch (error) {
           // A contract id with no vault behind it. Network trouble just retries.
           if (/MissingValue|not found|non-existent/i.test(reason(error)) || error instanceof ContractError) {
             setData((now) => ({ ...now, status: "missing" }));
-            vaultPrefs.setLast(null);
+            vaultPrefs.opened(vaultId, false);
             return false;
           }
           throw error;
         }
       }
-      const [invoices, cursor, invoicer] = await Promise.all([loadInvoices(vault), vault.cursor(), vault.invoicer()]);
+      const [numbered, clock] = await Promise.all([vault.numbering(), chain.now()]);
+      const [invoices, cursor, invoicer] = await Promise.all([loadInvoices(vault, numbered), vault.cursor(), vault.invoicer()]);
       // Only the tokens the app knows and the ones this vault bills in: anyone
       // can point a made-up token's events at a vault.
       const tokens = new Set([...ASSETS.map((asset) => asset.contract), ...[...invoices.values()].map((invoice) => invoice.asset)]);
       const amounts = await Promise.all([...tokens].map((token) => vault.unallocated(token).catch(() => 0n)));
       const outside = new Map([...tokens].map((token, index) => [token, amounts[index] ?? 0n]));
-      setData((now) => ({ ...now, status: "ready", config, invoices, cursor, invoicer, outside }));
+      setData((now) => ({ ...now, status: "ready", config, invoices, next: numbered.next, asOf: numbered.ledger, now: clock, cursor, invoicer, outside }));
       setSelected((now) => now ?? [...invoices.keys()].at(-1) ?? null);
       return true;
     } catch {
@@ -262,25 +335,50 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
     }
   }, [vault, vaultId, refreshService]);
 
-  const historyRunning = useRef(false);
+  const transfersRunning = useRef(false);
+  const refreshTransfers = useCallback(async () => {
+    if (history === null || transfersRunning.current) return;
+    transfersRunning.current = true;
+    try {
+      if (await history.refreshTransfers()) setHistoryVersion((version) => version + 1);
+      setTransfersRead(true);
+    } catch {
+      /* the next tick tries again */
+    } finally {
+      transfersRunning.current = false;
+    }
+  }, [history]);
+
+  const eventsRunning = useRef(false);
   const recordingAsked = useRef<History | null>(null);
   const refreshHistory = useCallback(async () => {
-    if (history === null || vaultId === null || historyRunning.current) return;
-    historyRunning.current = true;
+    if (history === null || vaultId === null || eventsRunning.current) return;
+    eventsRunning.current = true;
     try {
       // Once per vault: what the RPC no longer serves comes from the service's recording, if it has one.
       if (recordingAsked.current !== history) {
         recordingAsked.current = history;
         history.useRecording(await vaultRecording(vaultId));
       }
-      if (await history.refresh()) setHistoryVersion((version) => version + 1);
-      setHistoryReady(true);
+      if (await history.refreshEvents()) setHistoryVersion((version) => version + 1);
+      setEvents("read");
+      // On its own from here: what happened to an invoice does not wait for it.
+      void refreshTransfers();
     } catch {
-      /* the next tick tries again */
+      // The next tick tries again. What was read before stays on the page.
+      setEvents((now) => (now === "read" ? now : "late"));
     } finally {
-      historyRunning.current = false;
+      eventsRunning.current = false;
     }
-  }, [history, vaultId]);
+  }, [history, vaultId, refreshTransfers]);
+
+  // The events are asked for once the vault itself has been read. A first answer that takes too long is said to be late.
+  const waiting = events === "reading" && data.status === "ready";
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setEvents((now) => (now === "reading" ? "late" : now)), ACTIVITY_LIMIT_MS);
+    return () => clearTimeout(timer);
+  }, [waiting]);
 
   usePoll(async () => {
     if (vault === null) return refreshService(null);
@@ -468,23 +566,8 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
 
   let request: SendRequest | null = null;
   if (open !== null && typeof open === "object") {
-    if ("refund" in open) {
-      request = {
-        title: t("refund.title", { amount: money(open.refund.held), asset: codeOf(open.refund.asset) }),
-        hint: t("refund.toHint"),
-        button: t("refund.send"),
-        to: open.payer,
-      };
-    } else {
-      const { token, amount, to } = open.outgoing;
-      const vars = { amount: money(amount), asset: codeOf(token) };
-      request = {
-        title: t(to ? "stray.backTitle" : "stray.withdrawTitle", vars),
-        hint: t(to ? "stray.backHint" : "stray.withdrawHint"),
-        button: t("stray.send"),
-        to,
-      };
-    }
+    if ("refund" in open) request = refundRequest(t, open.refund, open.payers);
+    else request = outgoingRequest(t, open.outgoing);
   }
 
   const saveKey = (address: string | null) => {
@@ -519,7 +602,7 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
     if (!isAddress(payout)) return;
     const deployed = await send(async (signer) => {
       setBusy(t("setup.deploying"));
-      return Vault.deploy(chain, signer, Buffer.from(service.wasmHash, "hex"), {
+      return Vault.deploy(chain, signer, Buffer.from(vaultCode(service.wasmHash), "hex"), {
         owner: owner.publicKey(),
         payout,
         reconciler: service.reconciler,
@@ -529,6 +612,7 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
     }, owner);
     if (deployed === null) return;
     vaultPrefs.set(deployed.vault.id, { name: input.name, fromLedger: deployed.receipt.ledger });
+    vaultPrefs.setLast(deployed.vault.id);
     await registerVault(deployed.vault.id);
     router.push(dashboardHref(deployed.vault.id));
   };
@@ -536,13 +620,21 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
   /* --------------------------------------------------------------- render */
 
   const waitingFor = views.find((invoice) => invoice.id.toString() === data.waiting?.invoice) ?? null;
+  // A vault can have more invoices than the page reads: this one is named all the same, and then has no row to show.
+  const putOffFor = views.find((invoice) => invoice.id.toString() === data.putOff?.invoice) ?? null;
+  const showInvoice = (id: bigint) => {
+    setFilter("all");
+    setQuery("");
+    setSelected(id);
+  };
   const board = data.status === "ready" || data.status === "loading";
   const setup = data.status === "none" || data.status === "missing";
   const config = data.config;
 
   let terms = data.serviceChecked ? t("setup.noService") : t("common.loading");
   if (data.service !== null) {
-    terms = t("setup.terms", { reconciler: shorten(data.service.reconciler, 4), fee: data.service.feeBps / 100 });
+    const { reconciler, feeBps, wasmHash } = data.service;
+    terms = t("setup.terms", { reconciler: shorten(reconciler, 4), fee: feeBps / 100, code: vaultCode(wasmHash).slice(0, 8) });
   }
 
   const walletSlot =
@@ -589,12 +681,11 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
             key={`${waitingFor.id} ${wallet?.publicKey() ?? ""}`}
             look={whoCannotReceive}
             off={busy !== null}
-            onShow={() => {
-              setFilter("all");
-              setQuery("");
-              setSelected(waitingFor.id);
-            }}
+            onShow={() => showInvoice(waitingFor.id)}
           />
+        )}
+        {data.putOff === null ? null : (
+          <PutOffBanner putOff={data.putOff} words={data.lastError} onShow={putOffFor === null ? null : () => showInvoice(putOffFor.id)} />
         )}
         <div aria-live="polite">
           {busy !== null ? (
@@ -618,9 +709,12 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
             canCreate={data.service !== null && busy === null}
             connected={wallet !== null}
             missing={data.status === "missing" && notice === null}
-            exampleHref={dashboardHref(EXAMPLE_VAULT)}
+            exampleHref={dashboardHref(shop?.vault ?? SHOP_VAULT)}
             onCreate={(input) => void deploy(input)}
-            onOpen={(id) => router.push(dashboardHref(id))}
+            onOpen={(id) => {
+              vaultPrefs.typed(id);
+              router.push(dashboardHref(id));
+            }}
           />
         ) : null}
 
@@ -651,6 +745,8 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
                   onQuery={setQuery}
                   onSelect={setSelected}
                   onExport={exportCsv}
+                  fromCatalogue={shopHere !== null}
+                  unread={firstRead(data.next) - 1n}
                 />
                 <Outside
                   strays={strays.shown}
@@ -678,12 +774,15 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
                     vaultId={vaultId}
                     merchant={merchantName}
                     invoice={selectedView}
-                    activity={historyReady ? (history?.of(selectedView.id) ?? []) : null}
+                    activity={events === "read" ? (history?.of(selectedView.id) ?? []) : events}
                     recordedBefore={history?.recordedBefore ?? null}
                     isOwner={isOwner}
                     busy={busy !== null}
                     lang={lang}
-                    onRefund={() => setOpen({ refund: selectedView, payer: history?.lastPayer(selectedView.id) ?? "" })}
+                    onRefund={() => {
+                      const invoice = data.invoices.get(selectedView.id);
+                      if (history !== null && invoice !== undefined) setOpen({ refund: selectedView, payers: history.payers(selectedView.id, invoice) });
+                    }}
                     onCancel={() => cancel(selectedView)}
                   />
                 )}
@@ -710,9 +809,12 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
               {t("hook.footer", { value: data.webhook.host ?? t("key.none") })}
             </button>
           ) : null}
-          <Link className="link" href="/dashboard/?new">
-            {t("dash.switch")}
-          </Link>
+          {/* With no vault open the ways to open one are the page itself. */}
+          {board ? (
+            <Link className="link" href="/dashboard/?new">
+              {t("dash.switch")}
+            </Link>
+          ) : null}
         </span>
       </footer>
 
@@ -720,6 +822,7 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
       <NewInvoiceDialog
         open={open === "new"}
         assets={ASSETS.map(({ code, contract }) => ({ code, contract }))}
+        payout={config !== null && config.payout !== wallet?.publicKey() ? config.payout : null}
         onClose={() => setOpen(null)}
         onCheck={checkAsset}
         onCreate={createInvoice}
@@ -744,6 +847,40 @@ function Dashboard({ vaultId }: { vaultId: string | null }) {
       />
     </>
   );
+}
+
+/**
+ * What the refund dialog says and starts with. A refund sends everything held
+ * for the invoice to one address, so it is filled in only when that one paid
+ * all of it. Otherwise the owner chooses, and sees who paid what. Nor is it
+ * filled in from the service's recording: the owner signs this, and the
+ * recording is the word of a server.
+ */
+export function refundRequest(t: ReturnType<typeof useT>, invoice: InvoiceView, payers: Payers): SendRequest {
+  const payer = onlyPayer(payers);
+  const vars = { amount: money(invoice.held), asset: codeOf(invoice.asset), n: payers.from.length };
+  return {
+    title: t("refund.title", vars),
+    hint: t(payer !== null ? "refund.toHint" : payers.recorded ? "refund.toRecorded" : payers.unknown === 0n ? "refund.toMany" : "refund.toUnknown", vars),
+    button: t("refund.send"),
+    to: payer ?? "",
+    senders: payer !== null ? [] : payers.from.map(({ address, amount }) => ({ address, amount: `${money(amount)} ${vars.asset}` })),
+    recorded: payers.recorded,
+  };
+}
+
+/** The same for funds outside invoices: a transfer that goes back, or what the owner takes out. */
+export function outgoingRequest(t: ReturnType<typeof useT>, { token, amount, to, recorded, payers }: Outgoing): SendRequest {
+  const from = payers?.from ?? (recorded ? [{ address: recorded, amount }] : []);
+  const vars = { amount: money(amount), asset: codeOf(token), n: from.length };
+  return {
+    title: t(to || from.length > 0 ? "stray.backTitle" : "stray.withdrawTitle", vars),
+    hint: t(from.length > 1 ? "stray.backMany" : from.length === 1 ? "stray.backRecorded" : to ? "stray.backHint" : "stray.withdrawHint", vars),
+    button: t("stray.send"),
+    to,
+    senders: from.map((sender) => ({ address: sender.address, amount: `${money(sender.amount)} ${vars.asset}` })),
+    recorded: recorded !== null || payers?.recorded === true,
+  };
 }
 
 function reconLine(data: Data, t: ReturnType<typeof useT>): string {
@@ -813,6 +950,35 @@ function WaitingBanner(props: {
   );
 }
 
+/**
+ * A payment that has arrived and that the service does not settle for now,
+ * and why: what settling it costs. There is nothing for the owner to put
+ * right, only to know, and that every payment after it waits as well.
+ */
+export function PutOffBanner({ putOff, words, onShow }: { putOff: PutOff; words: string | null; onShow: (() => void) | null }) {
+  const t = useT();
+  return (
+    <div className="msg msg--warn banner" role="status">
+      <span>
+        <b>{t("putOff.title", { n: invoiceLabel(Number(putOff.invoice)) })}</b>
+        {t(`putOff.${putOff.by}`)} {t("putOff.rest")}
+        {words === null ? null : (
+          <details>
+            <summary>{t("putOff.words")}</summary>
+            <span lang="en">{words}</span>
+          </details>
+        )}
+      </span>
+      {onShow === null ? null : (
+        <button type="button" className="link" onClick={onShow}>
+          {t("wait.show")}
+          <RightIcon />
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** Totals per asset: amounts in different assets are never added together. */
 function Summary({ all }: { all: InvoiceView[] }) {
   const t = useT();
@@ -844,7 +1010,7 @@ function Summary({ all }: { all: InvoiceView[] }) {
   );
 }
 
-function InvoiceTable(props: {
+export function InvoiceTable(props: {
   all: InvoiceView[];
   loading: boolean;
   filter: Filter;
@@ -854,6 +1020,10 @@ function InvoiceTable(props: {
   onQuery: (query: string) => void;
   onSelect: (id: bigint) => void;
   onExport: () => void;
+  /** This is the demo shop's vault, and what its invoices are about was told apart with the shop's public catalogue. */
+  fromCatalogue: boolean;
+  /** How many older invoices the vault has that were not read. */
+  unread: bigint;
 }) {
   const t = useT();
   const { lang } = useLanguage();
@@ -867,6 +1037,8 @@ function InvoiceTable(props: {
     )
     .sort((a, b) => (a.id < b.id ? 1 : -1));
   const empty = props.loading ? t("dash.loading") : all.length === 0 ? t("dash.empty") : t("dash.none");
+  // What a dash stands for, said once under the table rather than in every row.
+  const note = visible.some((invoice) => invoice.meta === null) ? "dash.noDescNote" : props.fromCatalogue && visible.length > 0 ? "dash.catalogueNote" : null;
 
   return (
     <section className="card">
@@ -928,7 +1100,7 @@ function InvoiceTable(props: {
                   }}
                 >
                   <td className="no">{invoiceLabel(invoice.id)}</td>
-                  <td className={`desc${description === undefined ? " is-missing" : ""}`}>{description ?? t("dash.noDesc")}</td>
+                  <td className={`desc${description === undefined ? " is-missing" : ""}`}>{description ?? <span title={t("dash.noDesc")}>—</span>}</td>
                   <td className="num amount">
                     {money(invoice.amount)} <small>{codeOf(invoice.asset)}</small>
                   </td>
@@ -946,6 +1118,8 @@ function InvoiceTable(props: {
           )}
         </tbody>
       </table>
+      {note === null ? null : <p className="table__note">{t(note)}</p>}
+      {props.unread > 0n ? <p className="table__note">{t("dash.unreadNote", { most: MOST_INVOICES, n: props.unread })}</p> : null}
       <p className="table__foot">
         <span>{t("dash.total", { n: all.length })}</span>
         <button type="button" className="link" disabled={all.length === 0} onClick={props.onExport}>
@@ -962,15 +1136,44 @@ const STRAY_KEYS: Record<Stray["reason"], string> = {
   "wrong asset": "stray.wrongAsset",
   "invoice closed": "stray.closed",
   "invoice expired": "stray.expired",
+  "too small to count": "stray.small",
+  "sent before the invoice": "stray.early",
   "passed over": "stray.passed",
 };
 
+/** What goes out when a stray is sent back. The address stays empty when only the recording says whose it is. */
+export const sendBack = ({ token, amount, from, recorded }: Stray): Outgoing => ({ token, amount, to: recorded ? "" : from, recorded: recorded ? from : null });
+
+/** The same for the small ones of an invoice, which go out in one transfer. When several sent them, the owner chooses where to. */
+export function sendBackSmall({ token, amount, payers }: SmallStrays): Outgoing {
+  const payer = onlyPayer(payers);
+  return payer !== null ? { token, amount, to: payer, recorded: null } : { token, amount, to: "", recorded: null, payers };
+}
+
+function OutsideRow(props: { what: string; from: string; address?: string; amount: bigint; token: string; action: string; off: boolean; onSend: () => void }) {
+  return (
+    <li>
+      <span>
+        {props.what}
+        <small title={props.address}>{props.from}</small>
+      </span>
+      <b>
+        {money(props.amount)} <small>{codeOf(props.token)}</small>
+      </b>
+      <button type="button" className="btn btn--ghost btn--small" disabled={props.off} onClick={props.onSend}>
+        {props.action}
+      </button>
+    </li>
+  );
+}
+
 /**
  * Funds the vault holds that belong to no invoice: each transfer that was
- * not counted, with why, and a way to send it back. Drawn only when there is
- * something to show.
+ * not counted, with why, and a way to send it back. Those too small to count
+ * are one row for each invoice, with what they come to. Drawn only when there
+ * is something to show.
  */
-function Outside(props: {
+export function Outside(props: {
   strays: Stray[];
   /** Per token: funds outside invoices that no listed transfer explains. */
   other: [token: string, amount: bigint][];
@@ -987,38 +1190,30 @@ function Outside(props: {
         <p>{t("stray.lede")}</p>
       </div>
       <ul>
-        {props.strays.map((stray) => (
-          <li key={stray.key}>
-            <span>
-              {t(STRAY_KEYS[stray.reason], { id: stray.muxId === null ? "" : invoiceLabel(stray.muxId) })}
-              <small title={stray.from}>{t("stray.from", { who: shorten(stray.from, 4), ledger: stray.ledger })}</small>
-            </span>
-            <b>
-              {money(stray.amount)} <small>{codeOf(stray.token)}</small>
-            </b>
-            <button
-              type="button"
-              className="btn btn--ghost btn--small"
-              disabled={props.off}
-              onClick={() => props.onSend({ token: stray.token, amount: stray.amount, to: stray.from })}
-            >
-              {t("stray.sendBack")}
-            </button>
-          </li>
-        ))}
+        {rowsOf(props.strays).map((row) => {
+          const id = row.muxId === null ? "" : invoiceLabel(row.muxId);
+          const shared = { amount: row.amount, token: row.token, action: t("stray.sendBack"), off: props.off };
+          if (!("payers" in row)) {
+            const from = t(row.recorded ? "stray.fromRecorded" : "stray.from", { who: shorten(row.from, 4), ledger: row.ledger });
+            return <OutsideRow key={row.key} what={t(STRAY_KEYS[row.reason], { id })} from={from} address={row.from} onSend={() => props.onSend(sendBack(row))} {...shared} />;
+          }
+          const { from: senders, recorded } = row.payers;
+          const only = senders.length === 1 ? senders[0]?.address : undefined;
+          const who = only === undefined ? t("stray.addresses", { n: senders.length }) : shorten(only, 4);
+          const from = t(recorded ? "stray.fromRecorded" : "stray.from", { who, ledger: row.ledgers });
+          return <OutsideRow key={row.key} what={t("stray.smalls", { n: row.count, id })} from={from} address={only} onSend={() => props.onSend(sendBackSmall(row))} {...shared} />;
+        })}
         {props.other.map(([token, amount]) => (
-          <li key={token}>
-            <span>
-              {t("stray.other")}
-              <small>{t("stray.otherSub")}</small>
-            </span>
-            <b>
-              {money(amount)} <small>{codeOf(token)}</small>
-            </b>
-            <button type="button" className="btn btn--ghost btn--small" disabled={props.off} onClick={() => props.onSend({ token, amount, to: "" })}>
-              {t("stray.withdraw")}
-            </button>
-          </li>
+          <OutsideRow
+            key={token}
+            what={t("stray.other")}
+            from={t("stray.otherSub")}
+            amount={amount}
+            token={token}
+            action={t("stray.withdraw")}
+            off={props.off}
+            onSend={() => props.onSend({ token, amount, to: "", recorded: null })}
+          />
         ))}
       </ul>
       {props.isOwner ? null : <p className="outside__foot">{t("dash.ownerOnly")}</p>}
@@ -1026,13 +1221,13 @@ function Outside(props: {
   );
 }
 
-function Detail(props: {
+export function Detail(props: {
   vaultId: string;
   /** The business name, for the message that goes with a shared pay link. */
   merchant: string;
   invoice: InvoiceView;
-  /** Null while the history is still being read. */
-  activity: ReturnType<History["of"]> | null;
+  /** What happened to it, oldest first; or that this is still being read, or late. */
+  activity: Activity[] | "reading" | "late";
   /** Entries from ledgers before this one come from the service's recording. Null when none do. */
   recordedBefore: number | null;
   isOwner: boolean;
@@ -1043,7 +1238,8 @@ function Detail(props: {
 }) {
   const t = useT();
   const { invoice } = props;
-  const share = Number((invoice.received * 100n) / invoice.amount);
+  // The released contract takes no invoice of nothing. Another one can say that it has one, and dividing by it throws.
+  const share = invoice.amount > 0n ? Number((invoice.received * 100n) / invoice.amount) : 0;
   const open = invoice.status === "awaiting" || invoice.status === "partial";
   const right = !open
     ? t(`status.${invoice.status}`)
@@ -1074,7 +1270,8 @@ function Detail(props: {
           label={invoice.status === "awaiting" ? t("status.awaitingPayment") : t(`status.${invoice.status}`)}
         />
       </div>
-      <h2>{invoice.meta?.description ?? t("dash.noDesc")}</h2>
+      {/* Without a description the invoice is its number, which stands above. */}
+      {description === undefined ? null : <h2>{description}</h2>}
       <p className="detail__amount">
         {money(invoice.amount)} <small>{codeOf(invoice.asset)}</small>
       </p>
@@ -1113,38 +1310,7 @@ function Detail(props: {
       </div>
       <hr />
       <h3>{t("dash.activity")}</h3>
-      <ol className="activity">
-        {props.activity === null ? (
-          <li>{t("common.loading")}</li>
-        ) : (
-          [...props.activity].reverse().map((entry, index) => {
-            let title = t("dash.actCreated");
-            let extra = "";
-            if (entry.type === "received") {
-              title = t("dash.actReceived", { amount: money(entry.amount), asset: codeOf(invoice.asset) });
-              if (entry.from !== null) extra = ` · ${t("dash.from", { who: shorten(entry.from, 4) })}`;
-            } else if (entry.type === "paid") {
-              title = t("dash.actPaid", { amount: money(entry.net), asset: codeOf(invoice.asset) });
-              extra = ` · ${t("dash.fee", { amount: money(entry.fee) })}`;
-            } else if (entry.type === "refunded") {
-              title = t("dash.actRefunded", { amount: money(entry.amount), asset: codeOf(invoice.asset) });
-              extra = ` · ${shorten(entry.to, 4)}`;
-            } else if (entry.type === "cancelled") title = t("dash.actCancelled");
-            return (
-              <li key={`${entry.ledger}-${entry.type}-${index}`}>
-                {title}
-                <small>
-                  ledger {entry.ledger}
-                  {extra}
-                </small>
-              </li>
-            );
-          })
-        )}
-      </ol>
-      {props.recordedBefore !== null && props.activity?.some((entry) => entry.ledger < (props.recordedBefore ?? 0)) ? (
-        <p className="detail__recorded">{t("dash.activityRecorded")}</p>
-      ) : null}
+      <ActivityList activity={props.activity} asset={codeOf(invoice.asset)} recordedBefore={props.recordedBefore} />
       {canRefund || open ? (
         <>
           <hr />
@@ -1163,6 +1329,50 @@ function Detail(props: {
           </div>
         </>
       ) : null}
+    </>
+  );
+}
+
+/**
+ * What happened to one invoice, newest first. It never just goes on loading:
+ * a read that is late, and an invoice whose events nobody serves any more, are
+ * each said in a sentence.
+ */
+export function ActivityList({ activity, asset, recordedBefore }: { activity: Activity[] | "reading" | "late"; asset: string; recordedBefore: number | null }) {
+  const t = useT();
+  if (typeof activity === "string") return <p className="detail__empty">{t(activity === "reading" ? "common.loading" : "dash.activityLate")}</p>;
+  if (activity.length === 0) return <p className="detail__empty">{t("dash.activityNone")}</p>;
+  const line = (entry: Activity): [title: string, extra: string] => {
+    switch (entry.type) {
+      case "created":
+        return [t("dash.actCreated"), ""];
+      case "received":
+        return [t("dash.actReceived", { amount: money(entry.amount), asset }), entry.from === null ? "" : t("dash.from", { who: shorten(entry.from, 4) })];
+      case "paid":
+        return [t("dash.actPaid", { amount: money(entry.net), asset }), t("dash.fee", { amount: money(entry.fee) })];
+      case "refunded":
+        return [t("dash.actRefunded", { amount: money(entry.amount), asset }), shorten(entry.to, 4)];
+      case "cancelled":
+        return [t("dash.actCancelled"), ""];
+    }
+  };
+  return (
+    <>
+      <ol className="activity">
+        {[...activity].reverse().map((entry, index) => {
+          const [title, extra] = line(entry);
+          return (
+            <li key={`${entry.ledger}-${entry.type}-${index}`}>
+              {title}
+              <small>
+                ledger {entry.ledger}
+                {extra === "" ? null : ` · ${extra}`}
+              </small>
+            </li>
+          );
+        })}
+      </ol>
+      {activity.some((entry) => entry.ledger < (recordedBefore ?? 0)) ? <p className="detail__recorded">{t("dash.activityRecorded")}</p> : null}
     </>
   );
 }
