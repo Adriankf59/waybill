@@ -1,6 +1,9 @@
 # The demo's outage on Stellar testnet, every six hours: a vault made for the
 # run, a real payment while the shop's server is down, and the order shipping
-# once it is back. Then everything the README cites is looked up again.
+# once it is back. Then everything the README cites is looked up again: an id
+# that is not there, or a transaction that failed, ends the run red. The live
+# site's pages are asked for too, but its CDN turns some runners away, and a
+# page that could not be asked for is printed as NOT CHECKED and ends nothing.
 # Neither command takes a key: what the first one needs on testnet it makes for
 # itself, with money from testnet's faucet.
 #
@@ -66,6 +69,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           ended=0
-          npm run --silent verify:evidence -- --strict 2>&1 | tee "$RUNNER_TEMP/evidence.txt" || ended=$?
-          { echo "## npm run verify:evidence -- --strict"; echo '```text'; cat "$RUNNER_TEMP/evidence.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          npm run --silent verify:evidence 2>&1 | tee "$RUNNER_TEMP/evidence.txt" || ended=$?
+          { echo "## npm run verify:evidence"; echo '```text'; cat "$RUNNER_TEMP/evidence.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$ended"

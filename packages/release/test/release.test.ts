@@ -1313,7 +1313,8 @@ test("the testnet demo runs every six hours and by hand, may only read, and trie
 
   const { scripts } = JSON.parse(readFileSync("package.json", "utf8")) as { scripts: Record<string, string> };
   const named = [...code.matchAll(/^\s*npm run --silent ([\w:-]+)(.*?) 2>&1 \| tee /gm)].map(([, script, rest]) => `${script}${rest}`);
-  assert.deepEqual(named, ["demo:outage", "verify:evidence -- --strict"]);
+  // Without --strict: the site's CDN turns some runners away, and a page nobody could ask for is no broken promise.
+  assert.deepEqual(named, ["demo:outage", "verify:evidence"]);
   for (const command of named) assert.ok((command.split(" ")[0] as string) in scripts, command);
   // Neither end is lost: a pipe's first failure counts, and it is what the step ends with.
   assert.match(code, /^ {8}shell: bash$/m);
